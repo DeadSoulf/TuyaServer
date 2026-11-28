@@ -205,3 +205,41 @@ def relay_switch(did, cid, expected, value):
                 c.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=? AND cid=?",(did,cid))
             db.event("Команда Zigbee не подтверждена: "+did+"/"+cid)
             raise RuntimeError("Команда не подтверждена. Проверьте фактическое состояние.") from None
+
+def capture_scene_reports(did):
+    """User-started, bounded gateway listen. No DP writes or scene execution."""
+    if not valid_id(did):
+        raise ValueError("Некорректный шлюз")
+    if not registry.registry_lock.acquire(timeout=2):
+        raise RuntimeError("Шлюз занят. Повторите диагностику.")
+    reports=[]
+    try:
+        r=gateway(did)
+        with db.connect() as c:
+            nodes=[dict(n) for n in c.execute("SELECT * FROM zigbee_nodes WHERE gateway_id=?",(did,))]
+        known={n["cid"]:n for n in nodes if zigbee_observations.is_scene(n)}
+        if not known:
+            raise ValueError("У шлюза нет распознанных сценических выключателей")
+        with tuya.io_lock,tuya.connect_device(*registry.unpack(r)) as gw:
+            gw.set_socketPersistent(True)
+            result=gw.heartbeat(nowait=True)
+            if isinstance(result,dict) and ("Error" in result or "Err" in result):
+                raise RuntimeError("Не удалось подключиться к шлюзу")
+            gw.set_socketTimeout(0.7)
+            deadline=time.monotonic()+12
+            while time.monotonic()<deadline and len(reports)<100:
+                payload=gw.receive()
+                if isinstance(payload,dict) and ("Error" in payload or "Err" in payload):
+                    raise RuntimeError("Приём сообщений шлюза прерван")
+                parsed=zigbee_observations.report_values(payload,known)
+                if parsed:
+                    cid,values=parsed
+                    stamp=int(time.time())
+                    with db.connect() as c:
+                        zigbee_observations.record_report(c,did,cid,values,stamp)
+                    reports.append({"cid":cid,"name":known[cid]["name"] or cid,"ts":stamp,"values":values})
+                elif payload is None:
+                    time.sleep(0.02)
+        return {"reports":reports,"duration_seconds":12,"mode":"diagnostic_only"}
+    finally:
+        registry.registry_lock.release()

@@ -504,6 +504,12 @@ def save_device_label(body:DeviceLabelBody):
     except ValueError as e:raise HTTPException(400,str(e))
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
 
+@app.post("/api/zigbee/{did}/capture-scenes",dependencies=[Depends(require)])
+def zigbee_capture_scenes(did:str):
+    try:return zigbee.capture_scene_reports(did)
+    except ValueError as e:raise HTTPException(400,str(e))
+    except RuntimeError as e:raise HTTPException(503,str(e))
+
 @app.get("/api/zigbee-observations",dependencies=[Depends(require)])
 def zigbee_observation_list():
     return zigbee_observations.listing()
