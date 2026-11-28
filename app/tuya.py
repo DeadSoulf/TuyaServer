@@ -1,4 +1,4 @@
-import ipaddress, os, threading
+import ipaddress, os, threading, time
 from contextlib import contextmanager
 import tinytuya
 from tinytuya import scanner
@@ -51,6 +51,28 @@ def checked_status(d):
 def read_dps(did,address,version,key):
     with io_lock, connect_device(did,address,version,key) as d:
         return checked_status(d)
+
+def read_sys_phase(did,address,version,key):
+    """Read-only request for an asynchronous metering report, never CONTROL."""
+    from .profiles import decode_sys_phase
+    with io_lock, connect_device(did,address,version,key) as d:
+        d.set_socketPersistent(True)
+        status=checked_status(d)
+        if decode_sys_phase(status.get("6")):
+            return status["6"],status.get("16")
+        d.set_socketTimeout(0.5)
+        deadline=time.monotonic()+1.5
+        response=d.updatedps([6],nowait=True)
+        while True:
+            if isinstance(response,dict):
+                values=response.get("dps")
+                if isinstance(values,dict) and decode_sys_phase(values.get("6")):
+                    return values["6"],status.get("16")
+                if "Error" in response or "Err" in response:
+                    return None
+            if time.monotonic()>=deadline:
+                return None
+            response=d.receive()
 
 class StateChanged(RuntimeError):
     pass

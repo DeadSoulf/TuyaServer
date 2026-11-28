@@ -1,5 +1,5 @@
 """Read-only telemetry history. Never adds overlapping meter totals."""
-import time,math,logging
+import time,math,logging,json
 from datetime import datetime,timezone
 from . import db,profiles,registry,device_labels
 
@@ -78,7 +78,12 @@ def sample():
         try:ts=int(datetime.fromisoformat(r["checked_at"]).replace(tzinfo=timezone.utc).timestamp())
         except (ValueError,TypeError):continue
         if not 0<=now-ts<=90:continue
-        prepared.append((r["id"],p["kind"],ts,p["metrics"]))
+        metrics=p["metrics"]
+        if p["kind"]=="smart_meter":
+            phase=registry.phase_status({**r,"dps":json.dumps(r["dps"])})
+            if not phase or phase["age_seconds"]>10:
+                metrics=[m for m in metrics if not m["dp"].startswith("6.")]
+        prepared.append((r["id"],p["kind"],ts,metrics))
     with db.connect() as c:
         for args in prepared:captured+=store(c,*args)
     return captured

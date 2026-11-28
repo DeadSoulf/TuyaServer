@@ -106,6 +106,7 @@ def devices():
         r["mapping"]=json.loads(r["mapping"] or "{}")
         r["switches"]=registry.switches(r)
         r["profile"]=profiles.describe(r)
+        if profiles.control_dp(r)=="16":r["profile"]["phase_report"]=registry.phase_status({**r,"dps":json.dumps(r["dps"])})
         r["pilot"]=pilot.describe(r)
     labels=device_labels.all_labels()
     return [device_labels.decorate(r,"wifi:"+r["id"],labels) for r in rows]

@@ -159,7 +159,7 @@ def describe(row):
             summary=["6.voltage","6.current","6.power"]
             note="Энергия, частота и температура — в подробностях."
         else:
-            note="DP6 не получен. Ток, напряжение и мощность недоступны."
+            note="Нет свежего DP6. Напряжение, ток и мощность появятся после получения измерительного пакета."
     elif row.get("product")=="mm4hdd42e4kd6oh3" and row.get("model")=="CKM-T" and row.get("category")=="ckmkzq":
         kind="gate_candidate"
         provisional=True

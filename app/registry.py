@@ -1,8 +1,12 @@
 import json, re, threading, time
-from . import db, auth, tuya
+from . import db, auth, tuya, profiles
 
 registry_lock=threading.RLock()
 wake=threading.Event()
+# Separate time-bounded cache: a normal status reply does not refresh DP6's age.
+phase_lock=threading.Lock()
+phase_reports={}
+PHASE_TTL=30
 def row(did):
     with db.connect() as c:
         r=c.execute("SELECT * FROM devices WHERE id=?",(did,)).fetchone()
@@ -12,12 +16,42 @@ def unpack(r):
     return (r["id"],r["address"],r["version"],auth.cipher().decrypt(r["local_key"]).decode())
 
 def cached(r):
-    return json.loads(r["dps"] or "{}")
+    values=json.loads(r["dps"] or "{}")
+    if profiles.control_dp(r)=="16":
+        values.pop("6",None)
+        with phase_lock:
+            sample=phase_reports.get(r.get("id"))
+        if sample and r.get("connection")=="online" and type(values.get("16")) is bool and values["16"] is sample[2] and 0<=time.monotonic()-sample[0]<=PHASE_TTL:
+            values["6"]=sample[1]
+    return values
+
+def phase_status(r):
+    with phase_lock:
+        sample=phase_reports.get(r.get("id"))
+    if sample and "6" in cached(r):
+        return {"age_seconds":max(0,round(time.monotonic()-sample[0],1)),"max_age_seconds":PHASE_TTL}
+    return None
+
+def refresh_phase(did):
+    with registry_lock:
+        r=row(did)
+        if not r or profiles.control_dp(r)!="16" or not r.get("local_key") or r.get("connection")!="online":
+            return False
+        report=tuya.read_sys_phase(*unpack(r))
+        if report is None:return False
+        raw,state=report
+        if type(state) is not bool or json.loads(r["dps"] or "{}").get("16") is not state:return False
+        with phase_lock:phase_reports[did]=(time.monotonic(),raw,state)
+        return True
 
 def switches(r):
     return json.loads(r["switches"] or "[]")
 
 def mark(did,dps=None):
+    with phase_lock:
+        sample=phase_reports.get(did)
+        if sample and (dps is None or dps.get("16") is not sample[2]):
+            phase_reports.pop(did,None)
     with db.connect() as c:
         if dps is None:
             c.execute("UPDATE devices SET connection='offline',checked_at=CURRENT_TIMESTAMP WHERE id=?",(did,))
@@ -42,6 +76,7 @@ def worker(stop):
     next_scan=0
     gateway_schedule={}
     relay_schedule={}
+    phase_schedule={}
     from . import zigbee
     fast_models={"TO-Q-SY1-JWT","TO-Q-SYS-JWT","KWS-306WF"}
     while not stop.is_set():
@@ -98,6 +133,19 @@ def worker(stop):
                 delay=min(300,max(15,delay*2))
                 next_due=time.monotonic()+delay
             relay_schedule[key]=(next_due,delay)
+            break
+        # At most one targeted metering request per cycle; no rapid retries.
+        with db.connect() as c:
+            phase_ids=[x[0] for x in c.execute("SELECT id FROM devices WHERE category='dlq' AND product='npz3qtdolailwnw3' AND model='TO-Q-SYS-JWT' AND connection='online' AND local_key IS NOT NULL AND address IS NOT NULL")]
+        for did in list(phase_schedule):
+            if did not in phase_ids:
+                phase_schedule.pop(did,None)
+        for did in sorted(phase_ids,key=lambda k:phase_schedule.get(k,0)):
+            if stop.is_set():return
+            if time.monotonic()<phase_schedule.get(did,0):continue
+            try:ok=refresh_phase(did)
+            except Exception:ok=False
+            phase_schedule[did]=time.monotonic()+(10 if ok else 15)
             break
         if time.monotonic()>=next_scan and not stop.is_set():
             next_scan=time.monotonic()+120
