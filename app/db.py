@@ -86,7 +86,9 @@ def initialize():
         db.execute("""CREATE TABLE IF NOT EXISTS card_preferences(
             source TEXT PRIMARY KEY, hidden_json TEXT, revision INTEGER NOT NULL) WITHOUT ROWID""")
         db.execute("CREATE TABLE IF NOT EXISTS device_favorites(source TEXT PRIMARY KEY) WITHOUT ROWID")
-        db.execute("PRAGMA user_version=19")
+        db.execute("""CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('admin','operator','viewer')), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), password TEXT NOT NULL, revision INTEGER NOT NULL) WITHOUT ROWID""")
+        db.execute("CREATE TABLE IF NOT EXISTS user_favorites(username TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(username,source)) WITHOUT ROWID")
+        db.execute("PRAGMA user_version=20")
 
 def event(message):
     with connect() as db:

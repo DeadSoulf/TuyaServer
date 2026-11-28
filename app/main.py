@@ -54,9 +54,39 @@ async def headers(request, call_next):
     response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     return response
 
+# All non-admin access is deny-by-default, using matched route templates.
+READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account","/api/energy","/api/energy/history","/api/energy/consumption","/api/energy/topology","/api/energy/balance","/api/energy/outdoor","/api/climate","/api/climate/history","/api/device-order","/api/card-preferences","/api/favorites"}
+COMMON_POST={"/api/logout","/api/favorites"}
+OPERATOR_POST={"/api/devices/{did}/switch","/api/zigbee/{did}/relay-switch","/api/devices/{did}/status","/api/zigbee/{did}/read"}
 def require(request:Request):
-    if not auth.valid(request.cookies.get("tuya_session")):
-        raise HTTPException(401,"Требуется вход")
+    user=auth.principal(request.cookies.get("tuya_session"))
+    if not user:raise HTTPException(401,"Требуется вход")
+    route=request.scope["route"].path
+    if user["role"]!="admin":
+        allowed=route in READ_ROUTES if request.method=="GET" else route in COMMON_POST or (user["role"]=="operator" and route in OPERATOR_POST)
+        if not allowed:raise HTTPException(403,"Недостаточно прав")
+    request.state.user=user
+    return user
+
+def redact_device(row,role):
+    if role=="admin":return row
+    # No raw secret/unknown DP, mappings, local addresses or technical settings for other roles.
+    r=dict(row);p=dict(r.get("profile") or {})
+    dp=(r.get("pilot") or {}).get("dp")
+    r["dps"]={dp:r["dps"][dp]} if dp and type((r.get("dps") or {}).get(dp)) is bool else {}
+    r.pop("mapping",None);r.pop("switches",None);r.pop("address",None)
+    p["details"]=[];p["labels"]={};r["profile"]=p
+    r["pilot"]={**(r.get("pilot") or {}),"permitted":role=="operator" and bool((r.get("pilot") or {}).get("permitted"))}
+    return r
+
+def redact_zigbee(data,role):
+    if role=="admin":return data
+    nodes=[]
+    for n in data["nodes"]:
+        n=dict(n);n["dps"]={"1":n["dps"]["1"]} if n.get("profile",{}).get("kind")=="relay" and type((n.get("dps") or {}).get("1")) is bool else {}
+        p=dict(n.get("profile") or {});p["labels"]={};p["details"]=[];p["unmapped"]=[];n["profile"]=p
+        n["relay_control"]={**(n.get("relay_control") or {}),"permitted":role=="operator" and bool((n.get("relay_control") or {}).get("permitted"))};nodes.append(n)
+    return {**data,"nodes":nodes,"gateways":[{k:v for k,v in g.items() if k not in {"address","local_key","mapping","dps"}} for g in data["gateways"]]}
 
 @app.get("/",response_class=HTMLResponse)
 def home():
@@ -77,19 +107,22 @@ def health():
 
 @app.get("/api/session")
 def session(request:Request):
-    return {"authenticated":auth.valid(request.cookies.get("tuya_session"))}
+    user=auth.principal(request.cookies.get("tuya_session"))
+    return {"authenticated":bool(user),"user":user}
 
 class Login(BaseModel):
+    username: Annotated[str,Field(min_length=1,max_length=40)]="admin"
     password: Annotated[str,Field(min_length=1,max_length=256)]
 
 @app.post("/api/login")
 def login(body:Login, request:Request,response:Response):
     if not auth.permit_login(): raise HTTPException(429,"Подождите минуту")
-    if not auth.verify(body.password): raise HTTPException(401,"Неверный пароль или администратор не настроен")
-    token=auth.issue()
+    result=auth.authenticate(body.username,body.password)
+    if not result:raise HTTPException(401,"Неверный логин или пароль")
+    token,user=result
     response.set_cookie("tuya_session",token,httponly=True,samesite="strict",secure=request.url.scheme=="https",max_age=43200)
-    db.event("Вход администратора")
-    return {"ok":True}
+    db.event("Вход пользователя: "+user["username"])
+    return {"ok":True,"user":user}
 
 @app.post("/api/logout",dependencies=[Depends(require)])
 def logout(request:Request,response:Response):
@@ -106,7 +139,7 @@ def diagnostics():
     return {"version":VERSION,"database":check,"devices":count,"tinytuya":version("tinytuya"),"mode":"local","networks":[str(n) for n in tuya.NETWORKS]}
 
 @app.get("/api/devices",dependencies=[Depends(require)])
-def devices():
+def devices(request:Request):
     with db.connect() as c:
         rows=[dict(r) for r in c.execute("SELECT id,name,address,version,last_seen,category,product,model,mapping,cloud_synced,dps,connection,checked_at,switches,local_key IS NOT NULL AS has_key FROM devices ORDER BY name")]
     gateway_info={g["id"]:g for g in zigbee.inventory()["gateways"]}
@@ -119,7 +152,7 @@ def devices():
         if profiles.control_dp(r)=="16":r["profile"]["phase_report"]=registry.phase_status({**r,"dps":json.dumps(r["dps"])})
         r["pilot"]=pilot.describe(r)
     labels=device_labels.all_labels()
-    return [device_labels.decorate(r,"wifi:"+r["id"],labels) for r in rows]
+    return [redact_device(device_labels.decorate(r,"wifi:"+r["id"],labels),request.state.user["role"]) for r in rows]
 
 class Device(BaseModel):
     id: Annotated[str,Field(min_length=1,max_length=128,pattern=r"^[a-zA-Z0-9_-]+$")]
@@ -150,11 +183,14 @@ def scan():
     except Exception: raise HTTPException(503,"Ошибка поиска. Проверьте UDP порты и сеть.")
 
 @app.post("/api/devices/{did}/status",dependencies=[Depends(require)])
-def status(did:str):
+def status(did:str,request:Request):
     r=registry.row(did)
     if not r: raise HTTPException(404,"Устройство не найдено")
     if not r["local_key"]: raise HTTPException(400,"Не задан Local Key")
-    try: return registry.refresh_manual(did)
+    try:
+        result=registry.refresh_manual(did)
+        if request.state.user["role"]!="admin":result.pop("dps",None)
+        return result
     except Exception: raise HTTPException(502,"Нет корректного ответа. Проверьте IP, версию, Local Key и доступность.")
 
 @app.post("/api/discovery/merge",dependencies=[Depends(require)])
@@ -208,7 +244,7 @@ class SwitchValue(BaseModel):
     expected: Annotated[bool,Field(strict=True)]
 
 @app.post("/api/devices/{did}/switch",dependencies=[Depends(require)])
-def switch(did:str,body:SwitchValue):
+def switch(did:str,body:SwitchValue,request:Request):
     if not pilot.permitted_ids(): raise HTTPException(503,"Управление Wi-Fi реле отключено")
     with registry.registry_lock:
         r=registry.row(did)
@@ -218,7 +254,7 @@ def switch(did:str,body:SwitchValue):
             raise HTTPException(403,"Управление этим устройством не разрешено")
         if type(registry.cached(r).get(dp)) is not bool or registry.cached(r).get(dp) is not body.expected or body.expected is body.value:
             raise HTTPException(409,"Состояние изменилось или устарело. Обновите данные.")
-        db.event("Запрошена ручная команда: "+did+" DP "+dp)
+        db.event("Запрошена ручная команда: "+did+" DP "+dp+" · "+request.state.user["username"])
         try:
             result=tuya.write_switch(*registry.unpack(r),dp,body.value,expected=body.expected,guard=guard_sys_relay if dp=="16" else None)
             registry.mark(did,result)
@@ -233,7 +269,7 @@ def switch(did:str,body:SwitchValue):
             db.event("Команда Wi-Fi не подтверждена: "+did)
             raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние.")
         db.event("Команда подтверждена: "+did+" DP "+dp)
-        return {"dps":result}
+        return {"dps":result if request.state.user["role"]=="admin" else {dp:result[dp]}}
 
 class FactorySetting(BaseModel):
     dp: Annotated[str,Field(pattern=r"^[1-9][0-9]{0,2}$")]
@@ -286,15 +322,15 @@ def smartlife_cancel(request:Request):
     return {"ok":True}
 
 @app.get("/api/zigbee",dependencies=[Depends(require)])
-def zigbee_inventory():
+def zigbee_inventory(request:Request):
     data=zigbee.inventory();labels=device_labels.all_labels()
-    return {**data,"gateways":[device_labels.decorate(g,"wifi:"+g["id"],labels) for g in data["gateways"]],
-            "nodes":[device_labels.decorate(n,"zigbee:"+n["gateway_id"]+"/"+n["cid"],labels,n["name"] or "Узел "+n["cid"]) for n in data["nodes"]]}
+    return redact_zigbee({**data,"gateways":[device_labels.decorate(g,"wifi:"+g["id"],labels) for g in data["gateways"]],
+            "nodes":[device_labels.decorate(n,"zigbee:"+n["gateway_id"]+"/"+n["cid"],labels,n["name"] or "Узел "+n["cid"]) for n in data["nodes"]]},request.state.user["role"])
 
 @app.get("/api/cards/live",dependencies=[Depends(require)])
-def live_cards():
+def live_cards(request:Request):
     """Read cached telemetry only; no gateway or cloud calls."""
-    return {"wifi":devices(),"zigbee":zigbee_inventory()}
+    return {"wifi":devices(request),"zigbee":zigbee_inventory(request)}
 
 @app.post("/api/zigbee/{did}/scan",dependencies=[Depends(require)])
 def zigbee_scan(did:str):
@@ -306,8 +342,10 @@ class ZigbeeNode(BaseModel):
     cid: Annotated[str,Field(min_length=1,max_length=128)]
 
 @app.post("/api/zigbee/{did}/read",dependencies=[Depends(require)])
-def zigbee_read(did:str,body:ZigbeeNode):
-    try: return zigbee.read_node(did,body.cid)
+def zigbee_read(did:str,body:ZigbeeNode,request:Request):
+    try:
+        result=zigbee.read_node(did,body.cid)
+        return result if request.state.user["role"]=="admin" else {"dps":{}}
     except ValueError as e: raise HTTPException(400,str(e))
     except RuntimeError as e: raise HTTPException(502,str(e))
 
@@ -316,8 +354,11 @@ class ZigbeeRelaySwitch(ZigbeeNode):
     value: Annotated[bool,Field(strict=True)]
 
 @app.post("/api/zigbee/{did}/relay-switch",dependencies=[Depends(require)])
-def zigbee_relay_switch(did:str,body:ZigbeeRelaySwitch):
-    try: return zigbee.relay_switch(did,body.cid,body.expected,body.value)
+def zigbee_relay_switch(did:str,body:ZigbeeRelaySwitch,request:Request):
+    try:
+        result=zigbee.relay_switch(did,body.cid,body.expected,body.value)
+        db.event("Команда Zigbee подтверждена для пользователя "+request.state.user["username"]+": "+did+"/"+body.cid)
+        return result if request.state.user["role"]=="admin" else {"dps":{"1":result["dps"]["1"]}}
     except PermissionError as e: raise HTTPException(403,str(e))
     except ValueError as e: raise HTTPException(400,str(e))
     except tuya.StateChanged as e: raise HTTPException(409,str(e))
@@ -334,10 +375,10 @@ def yandex_check():
     except RuntimeError as e: raise HTTPException(409,str(e))
 
 @app.get("/api/yandex/account",dependencies=[Depends(require)])
-def yandex_account():
+def yandex_account(request:Request):
     try:
         data=yandex_selection.account();labels=device_labels.all_labels()
-        return {**data,"devices":[device_labels.decorate(d,"yandex:"+d["id"],labels,default_location=d.get("room","")) for d in data["devices"]]}
+        return {**data,"devices":[device_labels.decorate(d,"yandex:"+d["id"],labels,default_location=d.get("room","")) for d in data["devices"] if request.state.user["role"]=="admin" or d.get("visible") is True]}
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
 
 @app.post("/api/yandex/sync",dependencies=[Depends(require)])
@@ -589,11 +630,30 @@ class FavoriteBody(BaseModel):
     enabled: Annotated[bool,Field(strict=True)]
 
 @app.get("/api/favorites",dependencies=[Depends(require)])
-def favorite_listing():
-    return favorites.listing()
+def favorite_listing(request:Request):
+    return favorites.listing(request.state.user["username"])
 
 @app.post("/api/favorites",dependencies=[Depends(require)])
-def favorite_save(body:FavoriteBody):
-    try:return favorites.save(body.source,body.enabled)
+def favorite_save(body:FavoriteBody,request:Request):
+    try:return favorites.save(body.source,body.enabled,request.state.user["username"])
     except ValueError as e:raise HTTPException(400,str(e))
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
+
+class UserBody(BaseModel):
+    username: Annotated[str,Field(min_length=3,max_length=40)]
+    role: Annotated[str,Field(pattern="^(admin|operator|viewer)$")]
+    enabled: Annotated[bool,Field(strict=True)]=True
+    password: Annotated[str,Field(max_length=256)]=""
+    create: Annotated[bool,Field(strict=True)]=False
+
+@app.get("/api/users",dependencies=[Depends(require)])
+def users_list():
+    return {"users":auth.list_users()}
+
+@app.post("/api/users",dependencies=[Depends(require)])
+def users_save(body:UserBody,request:Request):
+    actor=request.state.user["username"]
+    try:result=auth.save_user(**body.model_dump(),actor=actor)
+    except ValueError as e:raise HTTPException(400,str(e))
+    db.event("Изменена учётная запись: "+auth.normalize(body.username)+" (администратор "+actor+")")
+    return result

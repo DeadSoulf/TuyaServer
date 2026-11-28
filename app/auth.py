@@ -1,4 +1,4 @@
-import hashlib, hmac, secrets, time, threading
+import hashlib, hmac, secrets, time, threading, re
 from .db import connect
 from .config import DATA_DIR
 from cryptography.fernet import Fernet
@@ -7,15 +7,74 @@ def password_hash(password):
     salt = secrets.token_bytes(16)
     return salt.hex()+":"+hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
 
-def verify(password):
-    with connect() as db:
-        row = db.execute("SELECT password FROM admin WHERE id=1").fetchone()
-    if not row or len(password)>256:
-        return False
-    salt, expected = row[0].split(":")
-    result = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=32768,r=8,p=1,maxmem=64*1024*1024).hex()
+ROLES={"admin","operator","viewer"}
+OWNER="admin"
+
+def verify_hash(password, stored):
+    if len(password)>256:return False
+    salt,expected=stored.split(":")
+    result=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=32768,r=8,p=1,maxmem=64*1024*1024).hex()
     return hmac.compare_digest(result,expected)
 
+def account(c,username):
+    if username==OWNER:
+        r=c.execute("SELECT password FROM admin WHERE id=1").fetchone()
+        return {"username":OWNER,"role":"admin","enabled":True,"password":r[0],"revision":0} if r else None
+    r=c.execute("SELECT username,role,enabled,password,revision FROM users WHERE username=?",(username,)).fetchone()
+    return dict(r) if r else None
+
+def public_account(r):
+    return {"username":r["username"],"role":r["role"],"enabled":bool(r["enabled"]),"owner":r["username"]==OWNER}
+
+def normalize(username):
+    return username.strip().lower()
+
+def verify(password):
+    with connect() as c:
+        r=account(c,OWNER)
+    return bool(r and verify_hash(password,r["password"]))
+
+def authenticate(username,password):
+    username=normalize(username)
+    with connect() as c:r=account(c,username)
+    # Unknown/disabled names still incur one scrypt computation.
+    stored=r["password"] if r else "0"*32+":"+"0"*128
+    valid_password=verify_hash(password,stored)
+    if not r or not r["enabled"] or not valid_password:return None
+    token=secrets.token_urlsafe(32)
+    with lock:
+        now=time.monotonic()
+        for k,v in list(sessions.items()):
+            if v[0]<=now:sessions.pop(k,None)
+        sessions[token]=(now+43200,username,r["revision"],r["password"])
+    return token,public_account(r)
+
+def list_users():
+    with connect() as c:
+        owner=account(c,OWNER)
+        rows=[public_account(r) for r in c.execute("SELECT username,role,enabled FROM users ORDER BY username")]
+    return ([public_account(owner)] if owner else [])+rows
+
+def save_user(username,role,enabled,password,actor,create=False):
+    username=normalize(username)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,39}",username) or username==OWNER or username==actor:
+        raise ValueError("Недопустимое имя или изменение собственной/основной учётной записи")
+    if role not in ROLES or type(enabled) is not bool:raise ValueError("Некорректная роль или состояние")
+    if (create or password) and not 12<=len(password)<=256:raise ValueError("Пароль: от 12 до 256 символов")
+    hashed=password_hash(password) if password else None
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        r=account(c,username)
+        if create:
+            if r:raise ValueError("Пользователь уже существует")
+            c.execute("INSERT INTO users(username,role,enabled,password,revision) VALUES(?,?,?,?,1)",(username,role,int(enabled),hashed))
+        else:
+            if not r:raise ValueError("Пользователь не найден")
+            c.execute("UPDATE users SET role=?,enabled=?,password=COALESCE(?,password),revision=revision+1 WHERE username=?",(role,int(enabled),hashed,username))
+    with lock:
+        for k,v in list(sessions.items()):
+            if v[1]==username:sessions.pop(k,None)
+    return {"ok":True}
 def configured():
     with connect() as db:
         return bool(db.execute("SELECT 1 FROM admin WHERE id=1").fetchone())
@@ -44,19 +103,17 @@ def permit_login():
         attempts.append(now)
         return True
 
-def issue():
-    token=secrets.token_urlsafe(32)
+def principal(token):
     with lock:
-        now=time.monotonic()
-        for k,v in list(sessions.items()):
-            if v<now: sessions.pop(k,None)
-        sessions[token]=now+43200
-    return token
+        s=sessions.get(token)
+        if not s or s[0]<=time.monotonic():return None
+    with connect() as c:r=account(c,s[1])
+    if not r or not r["enabled"] or r["revision"]!=s[2] or not hmac.compare_digest(r["password"],s[3]):
+        revoke(token);return None
+    return public_account(r)
 
 def valid(token):
-    with lock:
-        return bool(token and sessions.get(token,0)>time.monotonic())
+    return principal(token) is not None
 
 def revoke(token):
-    with lock:
-        sessions.pop(token,None)
+    with lock:sessions.pop(token,None)
