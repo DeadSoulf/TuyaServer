@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
-from . import sys_settings
+from . import sys_settings, mobile
 import threading, json, os
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -60,7 +60,16 @@ def require(request:Request):
 
 @app.get("/",response_class=HTMLResponse)
 def home():
-    return (ROOT/"app"/"index.html").read_text(encoding="utf-8")
+    return (ROOT/"app"/"index.html").read_text(encoding="utf-8").replace("__TUYA_VERSION__",VERSION)
+
+@app.get("/manifest.webmanifest")
+def mobile_manifest():
+    return JSONResponse(mobile.manifest(),media_type="application/manifest+json")
+
+@app.get("/app-icon-{size}.png")
+def mobile_icon(size:int):
+    if size not in (192,512):raise HTTPException(404,"Icon not found")
+    return Response(mobile.icon(size),media_type="image/png")
 
 @app.get("/api/health")
 def health():
