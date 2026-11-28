@@ -1,0 +1,177 @@
+import json, re, threading, time
+from . import db, auth, tuya
+
+registry_lock=threading.RLock()
+wake=threading.Event()
+def row(did):
+    with db.connect() as c:
+        r=c.execute("SELECT * FROM devices WHERE id=?",(did,)).fetchone()
+    return dict(r) if r else None
+
+def unpack(r):
+    return (r["id"],r["address"],r["version"],auth.cipher().decrypt(r["local_key"]).decode())
+
+def cached(r):
+    return json.loads(r["dps"] or "{}")
+
+def switches(r):
+    return json.loads(r["switches"] or "[]")
+
+def mark(did,dps=None):
+    with db.connect() as c:
+        if dps is None:
+            c.execute("UPDATE devices SET connection='offline',checked_at=CURRENT_TIMESTAMP WHERE id=?",(did,))
+        else:
+            c.execute("UPDATE devices SET connection='online',checked_at=CURRENT_TIMESTAMP,last_seen=CURRENT_TIMESTAMP,dps=? WHERE id=?",(json.dumps(dps),did))
+
+def refresh(did):
+    with registry_lock:
+        r=row(did)
+        if not r or not r["local_key"] or not r["address"] or r["version"] not in tuya.VERSIONS:
+            raise ValueError("Не заданы IP, протокол или Local Key")
+        try:
+            dps=tuya.read_dps(*unpack(r))
+        except Exception:
+            mark(did)
+            raise
+        mark(did,dps)
+        return dps
+
+def worker(stop):
+    schedule={}
+    next_scan=0
+    gateway_schedule={}
+    relay_schedule={}
+    from . import zigbee
+    while not stop.is_set():
+        with db.connect() as c:
+            ids=[r[0] for r in c.execute("SELECT id FROM devices WHERE local_key IS NOT NULL AND address IS NOT NULL AND version IS NOT NULL AND COALESCE(category,'')!='wg2'")]
+        for did in list(schedule):
+            if did not in ids: schedule.pop(did,None)
+        for did in ids:
+            if stop.is_set(): return
+            due,delay=schedule.get(did,(0,15))
+            if time.monotonic()<due: continue
+            try:
+                refresh(did)
+                delay=15
+            except Exception:
+                delay=min(300,delay*2)
+            schedule[did]=(time.monotonic()+delay,delay)
+        with db.connect() as c:
+            gateways=[r[0] for r in c.execute("SELECT id FROM devices WHERE category='wg2' AND local_key IS NOT NULL AND address IS NOT NULL AND version IS NOT NULL")]
+        for did in list(gateway_schedule):
+            if did not in gateways:gateway_schedule.pop(did,None)
+        for did in gateways:
+            if stop.is_set():return
+            due,delay=gateway_schedule.get(did,(0,90))
+            if time.monotonic()<due:continue
+            try:
+                zigbee.scan(did,log_event=False)
+                delay=90
+            except Exception:
+                delay=min(300,delay*2)
+            gateway_schedule[did]=(time.monotonic()+delay,delay)
+        # Poll only the exact mains-powered relay profile. No automatic battery polling.
+        with db.connect() as c:
+            relays=[tuple(r) for r in c.execute("""SELECT n.gateway_id,n.cid FROM zigbee_nodes n
+                JOIN devices d ON d.id=n.gateway_id WHERE d.category='wg2' AND d.local_key IS NOT NULL
+                AND n.category='kg' AND n.product='LnAjU2Xj3hTvIHQ1' AND n.online=1""")]
+        for key in list(relay_schedule):
+            if key not in relays:relay_schedule.pop(key,None)
+        for key in relays:
+            if stop.is_set():return
+            due,delay=relay_schedule.get(key,(0,60))
+            if time.monotonic()<due:continue
+            try:
+                zigbee.read_node(*key)
+                delay=60
+            except Exception:
+                delay=min(300,delay*2)
+            relay_schedule[key]=(time.monotonic()+delay,delay)
+            break
+        if time.monotonic()>=next_scan and not stop.is_set():
+            next_scan=time.monotonic()+120
+            with db.connect() as c:
+                needs_recovery=c.execute("""SELECT 1 FROM devices WHERE connection='offline' AND local_key IS NOT NULL AND COALESCE(category,'')!='wg2' LIMIT 1""").fetchone()
+            if needs_recovery:
+                try: recover_addresses(tuya.discover())
+                except Exception: pass
+        wake.wait(3)
+        wake.clear()
+
+def recover_addresses(items):
+    """Only update addresses for offline authenticated protocol 3.4/3.5 devices after a successful read."""
+    changed=0
+    for item in items:
+        did=item.get("id","")
+        addr=item.get("address","")
+        ver=item.get("version","")
+        if not tuya.address_ok(addr) or ver not in {"3.4","3.5"}: continue
+        with registry_lock:
+            r=row(did)
+            if not r or r["connection"]!="offline" or not r["local_key"] or r["category"]=="wg2":
+                continue
+            if addr==r["address"] or r["version"]!=ver:
+                continue
+            try:
+                dps=tuya.read_dps(did,addr,ver,auth.cipher().decrypt(r["local_key"]).decode())
+                if not dps: continue
+            except Exception:
+                continue
+            with db.connect() as c:
+                c.execute("UPDATE devices SET address=? WHERE id=?",(addr,did))
+            mark(did,dps)
+            db.event("Восстановлен локальный адрес: "+did)
+            changed+=1
+    return changed
+
+def discovery_merge(items):
+    added=0
+    with registry_lock, db.connect() as c:
+        for d in items:
+            did=d.get("id","")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",did) or not tuya.address_ok(d.get("address","")): continue
+            ver=d.get("version")
+            if ver not in tuya.VERSIONS: ver=None
+            prior=c.execute("SELECT id FROM devices WHERE id=?",(did,)).fetchone()
+            if not prior:
+                c.execute("INSERT INTO devices(id,name,protocol,address,version,product) VALUES (?,?,'wifi',?,?,?)",(did,did,d["address"],ver,d.get("product","")[:128]))
+                added+=1
+            else:
+                # Do not silently change an already configured device's address or protocol.
+                c.execute("UPDATE devices SET product=COALESCE(NULLIF(product,''),?),address=COALESCE(address,?),version=COALESCE(version,?) WHERE id=?",(d.get("product","")[:128],d["address"],ver,did))
+    wake.set()
+    return added
+
+def import_keys(items):
+    imported=0
+    skipped=0
+    with registry_lock,db.connect() as c:
+        for d in items:
+            if not isinstance(d,dict): skipped+=1;continue
+            did=d.get("id")
+            key=d.get("key") or d.get("local_key")
+            if not isinstance(did,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",did) or not isinstance(key,str) or len(key.encode())!=16:
+                skipped+=1;continue
+            old=c.execute("SELECT * FROM devices WHERE id=?",(did,)).fetchone()
+            # Ignore remote addresses, and never assume a protocol.
+            address=d.get("ip")
+            if not isinstance(address,str) or not tuya.address_ok(address): address=None
+            version=str(d.get("version") or "")
+            if version not in tuya.VERSIONS: version=None
+            name=str(d.get("name") or did)[:100]
+            category=str(d.get("category") or "")[:64]
+            product=str(d.get("product_name") or d.get("product_id") or "")[:128]
+            token=auth.cipher().encrypt(key.encode())
+            c.execute("""INSERT INTO devices(id,name,protocol,address,version,local_key,category,product)
+            VALUES (?,?,'wifi',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            name=CASE WHEN devices.name=devices.id THEN excluded.name ELSE devices.name END,
+            local_key=excluded.local_key, address=COALESCE(devices.address,excluded.address),
+            version=COALESCE(devices.version,excluded.version), category=COALESCE(NULLIF(excluded.category,''),devices.category),
+            product=COALESCE(NULLIF(excluded.product,''),devices.product),
+            dps=NULL,connection=NULL,checked_at=NULL,switches=NULL""",(did,name,address,version,token,category,product))
+            imported+=1
+    wake.set()
+    db.event(f"Импорт ключей: {imported}, пропущено: {skipped}")
+    return {"imported":imported,"skipped":skipped}

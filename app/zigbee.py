@@ -1,0 +1,124 @@
+"""Read-only local gateway inventory, with optional exact cloud metadata matching."""
+import json,re,time,logging
+log=logging.getLogger('uvicorn.error')
+import tinytuya
+from . import db,registry,tuya,zigbee_profiles,zigbee_observations
+def valid_id(v):
+    return isinstance(v,str) and bool(re.fullmatch(r"[A-Za-z0-9_:-]{1,128}",v))
+
+def gateway(did):
+    r=registry.row(did)
+    if not r or r["category"]!="wg2" or not r["local_key"] or not tuya.address_ok(r["address"]):
+        raise ValueError("Шлюз не настроен")
+    return r
+
+def parse_status(response):
+    if not isinstance(response,dict) or response.get("reqType") not in {"subdev_online_stat_query","subdev_online_stat_report"} or not isinstance(response.get("data"),dict):
+        raise RuntimeError("Нет ответа списка узлов")
+    d=response["data"]
+    out={}
+    for key,online in (("online",1),("offline",0)):
+        values=d.get(key)
+        if not isinstance(values,list) or len(values)>1000 or any(not valid_id(x) for x in values):
+            raise RuntimeError("Некорректный список узлов")
+        for cid in values:
+            if cid in out and out[cid]!=online: raise RuntimeError("Противоречивый статус узла")
+            out[cid]=online
+    return out
+
+def store_scan(did,states):
+    with db.connect() as c:
+        c.execute("UPDATE zigbee_nodes SET online=NULL WHERE gateway_id=?",(did,))
+        for cid,online in states.items():
+            c.execute("""INSERT INTO zigbee_nodes(gateway_id,cid,online,seen_at) VALUES(?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(gateway_id,cid) DO UPDATE SET online=excluded.online,seen_at=excluded.seen_at""",(did,cid,online))
+        c.execute("""INSERT INTO zigbee_gateways VALUES(?,CURRENT_TIMESTAMP,'ok')
+            ON CONFLICT(gateway_id) DO UPDATE SET checked_at=CURRENT_TIMESTAMP,result='ok'""",(did,))
+    return {"found":len(states),"online":sum(states.values())}
+
+def scan(did,log_event=True):
+    with registry.registry_lock:
+        r=gateway(did)
+        states=None
+        for attempt in range(2):
+            try:
+                with tuya.io_lock,tuya.connect_device(*registry.unpack(r)) as gw:
+                    states=parse_status(gw.subdev_query())
+                break
+            except Exception as e:
+                log.warning("Zigbee gateway scan attempt=%d exception=%s",attempt+1,type(e).__name__)
+                if attempt==0:time.sleep(1)
+        if states is None:
+            with db.connect() as c:
+                c.execute("""INSERT INTO zigbee_gateways VALUES(?,CURRENT_TIMESTAMP,'error')
+                    ON CONFLICT(gateway_id) DO UPDATE SET checked_at=CURRENT_TIMESTAMP,result='error'""",(did,))
+                c.execute("UPDATE zigbee_nodes SET online=NULL WHERE gateway_id=?",(did,))
+            raise RuntimeError("Не получен список узлов шлюза")
+        result=store_scan(did,states)
+        if log_event:db.event("Шлюз Zigbee: обнаружено "+str(result["found"]))
+        return result
+
+def inventory():
+    with db.connect() as c:
+        gs=[dict(r) for r in c.execute("""SELECT d.id,d.name,d.model,d.address,g.checked_at,g.result
+          FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.category='wg2'""")]
+        nodes=[dict(r) for r in c.execute("""SELECT n.* FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id
+            WHERE d.category='wg2' ORDER BY COALESCE(n.name,n.cid)""")]
+    for n in nodes:
+        n["dps"]=json.loads(n["dps"] or "{}")
+        n["profile"]=zigbee_profiles.describe(n)
+    return {"gateways":gs,"nodes":nodes}
+
+def match_cloud(items):
+    matched=0
+    unmatched=0
+    with db.connect() as c:
+        known=[dict(r) for r in c.execute("""SELECT n.gateway_id,n.cid FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id
+          WHERE d.category='wg2' AND n.online IS NOT NULL""")]
+        for d in items:
+            if d.get("sub") is not True or not valid_id(d.get("id")):continue
+            candidates={d.get(k) for k in ("node_id","cid","uuid") if valid_id(d.get(k))}
+            parent=d.get("gateway_id") or d.get("parent_id")
+            matches=[r for r in known if r["cid"] in candidates and (not parent or parent==r["gateway_id"])]
+            if len(matches)!=1:
+                unmatched+=1
+                continue
+            r=matches[0]
+            existing=c.execute("SELECT cloud_id FROM zigbee_nodes WHERE gateway_id=? AND cid=?",(r["gateway_id"],r["cid"])).fetchone()
+            if existing[0] and existing[0]!=d["id"]:
+                unmatched+=1
+                continue
+            if c.execute("SELECT 1 FROM zigbee_nodes WHERE cloud_id=? AND (gateway_id!=? OR cid!=?)",(d["id"],r["gateway_id"],r["cid"])).fetchone():
+                unmatched+=1
+                continue
+            c.execute("""UPDATE zigbee_nodes SET cloud_id=?,name=?,model=?,category=?,product=? WHERE gateway_id=? AND cid=?""",
+                (d["id"],str(d.get("name") or "")[:100],str(d.get("model") or d.get("product_name") or "")[:128],str(d.get("category") or "")[:64],str(d.get("product_id") or "")[:128],r["gateway_id"],r["cid"]))
+            matched+=1
+    return {"zigbee_matched":matched,"zigbee_unmatched":unmatched}
+
+def read_node(did,cid):
+    if not valid_id(cid): raise ValueError("Некорректный CID")
+    with registry.registry_lock:
+        r=gateway(did)
+        with db.connect() as c:
+            node=c.execute("SELECT * FROM zigbee_nodes WHERE gateway_id=? AND cid=?",(did,cid)).fetchone()
+        if not node: raise ValueError("Узел не найден")
+        try:
+            with tuya.io_lock,tuya.connect_device(*registry.unpack(r)) as gw:
+                gw.set_socketPersistent(True)
+                child=tinytuya.Device(node["cloud_id"] or cid,cid=cid,parent=gw)
+                response=child.status()
+                if not isinstance(response,dict) or not isinstance(response.get("dps"),dict) or not response["dps"]:
+                    raise RuntimeError("Нет DP")
+                # A child reply must explicitly identify the requested node.
+                if response.get("cid")!=cid and response.get("device") is not child:
+                    raise RuntimeError("Ответ не идентифицирован")
+                values=response["dps"]
+            with db.connect() as c:
+                c.execute("UPDATE zigbee_nodes SET dps=?,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=? AND cid=?",(json.dumps(values),did,cid))
+                zigbee_observations.record(c,node,values)
+            return {"dps":values}
+        except Exception:
+            with db.connect() as c:
+                c.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=? AND cid=?",(did,cid))
+            raise RuntimeError("Нет подтверждённого ответа DP дочернего узла") from None
