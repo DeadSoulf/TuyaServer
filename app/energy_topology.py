@@ -1,8 +1,7 @@
 """User-defined metering tree, separate from physical device settings."""
 import json,time,threading,math
 from datetime import datetime
-from zoneinfo import ZoneInfo
-from . import db,energy
+from . import db,energy,time_settings
 
 _lock=threading.RLock()
 
@@ -69,7 +68,7 @@ def balance(period="today",now=None):
     if period not in ("today","month","year"):raise ValueError("Неизвестный период")
     s=config();root=s["root_id"];parents=s["parents"];ids={d["id"] for d in s["devices"]}
     end=int(time.time()) if now is None else int(now)
-    dt=datetime.fromtimestamp(end,ZoneInfo("Europe/Kyiv"))
+    dt=datetime.fromtimestamp(end,time_settings.zone())
     first=dt.replace(hour=0,minute=0,second=0,microsecond=0)
     if period=="month":first=first.replace(day=1)
     if period=="year":first=first.replace(month=1,day=1)

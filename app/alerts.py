@@ -1,10 +1,8 @@
 """Local read-only rule evaluation. No device actions or external messages."""
 import math,time,logging,re
 from datetime import datetime
-from zoneinfo import ZoneInfo
-from . import db,climate,energy,zigbee,device_labels
+from . import db,climate,energy,zigbee,device_labels,time_settings
 
-TZ=ZoneInfo("Europe/Kyiv")
 INTERVAL=30
 LOG=logging.getLogger("uvicorn.error")
 
@@ -41,12 +39,12 @@ def listing():
         rules=[dict(r) for r in c.execute("SELECT * FROM alert_rules ORDER BY id")]
         events=[dict(r) for r in c.execute("SELECT * FROM alert_events ORDER BY id DESC LIMIT 100")]
         unread=c.execute("SELECT COUNT(*) FROM alert_events WHERE acknowledged=0").fetchone()[0]
-    return {"rules":rules,"events":events,"unread":unread,"interval":INTERVAL,"timezone":"Europe/Kyiv"}
+    return {"rules":rules,"events":events,"unread":unread,"interval":INTERVAL,"timezone":time_settings.name()}
 
 def validate(name,kind,source,metric,op,threshold,hold_seconds,daily_time):
     if not name.strip() or len(name)>100:raise ValueError("Укажите название правила")
     if kind=="daily":
-        if not isinstance(daily_time,str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",daily_time):raise ValueError("Укажите время по Киеву")
+        if not isinstance(daily_time,str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",daily_time):raise ValueError("Укажите действительное время")
         return (name.strip(),kind,"","","",None,0,daily_time)
     if kind!="threshold":raise ValueError("Неизвестный тип правила")
     if op not in ("gt","lt") or type(threshold) not in (int,float) or not math.isfinite(threshold) or abs(threshold)>1e9:raise ValueError("Некорректное условие")
@@ -87,9 +85,9 @@ def emit(c,r,now,kind,message):
 def evaluate(now=None,values=None):
     now=int(time.time()) if now is None else now
     current=values if values is not None else {(m["source"],m["metric"]):m for m in catalog(now)}
-    local=datetime.fromtimestamp(now,TZ);day=local.date().isoformat();clock=local.strftime("%H:%M")
     with db.connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        local=datetime.fromtimestamp(now,time_settings.zone(c));day=local.date().isoformat()
         for row in c.execute("SELECT * FROM alert_rules WHERE enabled=1").fetchall():
             r=dict(row);pending=r["pending_at"];active=r["active"];last_day=r["last_day"];value=None
             if r["kind"]=="daily":

@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
-from . import sys_settings, mobile, favorites
+from . import sys_settings, mobile, favorites, time_settings
 import threading, json, os, hashlib, base64, re, ipaddress
 from urllib.parse import urlsplit
 from fastapi.exceptions import RequestValidationError
@@ -89,7 +89,7 @@ async def headers(request, call_next):
     return response
 
 # All non-admin access is deny-by-default, using matched route templates.
-READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account","/api/energy","/api/energy/history","/api/energy/consumption","/api/energy/topology","/api/energy/balance","/api/energy/outdoor","/api/climate","/api/climate/history","/api/device-order","/api/card-preferences","/api/favorites"}
+READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account","/api/energy","/api/energy/history","/api/energy/consumption","/api/energy/topology","/api/energy/balance","/api/energy/outdoor","/api/climate","/api/climate/history","/api/device-order","/api/card-preferences","/api/favorites","/api/timezone"}
 COMMON_POST={"/api/logout","/api/favorites"}
 OPERATOR_POST={"/api/devices/{did}/switch","/api/zigbee/{did}/relay-switch","/api/devices/{did}/status","/api/zigbee/{did}/read"}
 def require(request:Request):
@@ -513,6 +513,7 @@ def energy_balance(period:str="today"):
 
 class OutdoorReading(BaseModel):
     local_time: Annotated[str,Field(min_length=16,max_length=16)]
+    timezone: Annotated[str,Field(max_length=100)] | None = None
     phase_a: Annotated[float,Field(strict=True,ge=0,le=1e12,allow_inf_nan=False)]
     phase_b: Annotated[float,Field(strict=True,ge=0,le=1e12,allow_inf_nan=False)]
     phase_c: Annotated[float,Field(strict=True,ge=0,le=1e12,allow_inf_nan=False)]
@@ -525,7 +526,7 @@ def outdoor_readings():
 
 @app.post("/api/energy/outdoor",dependencies=[Depends(require)])
 def outdoor_save(body:OutdoorReading):
-    try:return outdoor_meter.save(body.local_time,body.phase_a,body.phase_b,body.phase_c,body.note,body.reading_id)
+    try:return outdoor_meter.save(body.local_time,body.phase_a,body.phase_b,body.phase_c,body.note,body.reading_id,body.timezone)
     except ValueError as e:raise HTTPException(400,str(e))
 
 class AlertRuleBody(BaseModel):
@@ -704,4 +705,20 @@ def users_save(body:UserBody,request:Request):
     try:result=auth.save_user(**body.model_dump(),actor=actor)
     except ValueError as e:raise HTTPException(400,str(e))
     db.event("Изменена учётная запись: "+auth.normalize(body.username)+" (администратор "+actor+")")
+    return result
+
+class TimezoneBody(BaseModel):
+    timezone: Annotated[str,Field(min_length=1,max_length=100)]
+
+@app.get("/api/timezone",dependencies=[Depends(require)])
+def timezone_get(request:Request):
+    data={"timezone":time_settings.name()}
+    if request.state.user["role"]=="admin" and request.query_params.get("options")=="1":data["options"]=time_settings.options()
+    return data
+
+@app.post("/api/timezone",dependencies=[Depends(require)])
+def timezone_save(body:TimezoneBody,request:Request):
+    try:result=time_settings.save(body.timezone)
+    except ValueError as e:raise HTTPException(400,str(e))
+    db.event("Изменён часовой пояс · "+request.state.user["username"])
     return result

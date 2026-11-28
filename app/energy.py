@@ -1,7 +1,7 @@
 """Read-only telemetry history. Never adds overlapping meter totals."""
 import time,math,logging,json
 from datetime import datetime,timezone
-from . import db,profiles,registry,device_labels
+from . import db,profiles,registry,device_labels,time_settings
 
 INTERVAL=300
 MAX_GAP=900
@@ -121,9 +121,7 @@ def history(did,metric,period):
 
 # Calendar consumption, separate device rows; no total of overlapping circuits.
 def consumption(now=None):
-    from zoneinfo import ZoneInfo
-    from datetime import timedelta
-    tz=ZoneInfo("Europe/Kyiv")
+    tz=time_settings.zone()
     end=int(time.time()) if now is None else int(now)
     local=datetime.fromtimestamp(end,tz)
     starts={"today":local.replace(hour=0,minute=0,second=0,microsecond=0),
@@ -140,4 +138,4 @@ def consumption(now=None):
                     WHERE device_id=? AND metric='usage' AND ts>=? AND ts<=? AND ts-span_s>=?""",(r["id"],start,end,start)).fetchone()
                 totals[k]={"kwh":x[0],"covered_seconds":x[1],"count":x[2],"elapsed_seconds":end-start}
             result.append({"id":r["id"],"name":r["name"],"kind":p["kind"],"method":method(p["kind"]),"periods":totals})
-    return {"timezone":"Europe/Kyiv","devices":sorted(result,key=lambda d:(d["kind"]!="three_phase_meter",d["name"]))}
+    return {"timezone":tz.key,"devices":sorted(result,key=lambda d:(d["kind"]!="three_phase_meter",d["name"]))}

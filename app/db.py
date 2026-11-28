@@ -88,7 +88,12 @@ def initialize():
         db.execute("CREATE TABLE IF NOT EXISTS device_favorites(source TEXT PRIMARY KEY) WITHOUT ROWID")
         db.execute("""CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('admin','operator','viewer')), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), password TEXT NOT NULL, revision INTEGER NOT NULL) WITHOUT ROWID""")
         db.execute("CREATE TABLE IF NOT EXISTS user_favorites(username TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(username,source)) WITHOUT ROWID")
-        db.execute("PRAGMA user_version=20")
+        previous_version=db.execute("PRAGMA user_version").fetchone()[0]
+        db.execute("CREATE TABLE IF NOT EXISTS system_timezone(id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)")
+        if 0<previous_version<=20:
+            # Preserve the previous calendar semantics during upgrades.
+            db.execute("INSERT OR IGNORE INTO system_timezone VALUES(1,?)",("Europe/Kyiv",))
+        db.execute("PRAGMA user_version=21")
 
 def event(message):
     with connect() as db:
