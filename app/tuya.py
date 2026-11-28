@@ -52,7 +52,7 @@ def read_dps(did,address,version,key):
     with io_lock, connect_device(did,address,version,key) as d:
         return checked_status(d)
 
-def read_sys_phase(did,address,version,key):
+def read_sys_phase(did,address,version,key,wait_seconds=1.5):
     """Read-only request for an asynchronous metering report, never CONTROL."""
     from .profiles import decode_sys_phase
     with io_lock, connect_device(did,address,version,key) as d:
@@ -61,12 +61,14 @@ def read_sys_phase(did,address,version,key):
         if decode_sys_phase(status.get("6")):
             return status["6"],status.get("16")
         d.set_socketTimeout(0.5)
-        deadline=time.monotonic()+1.5
+        deadline=time.monotonic()+min(5,max(0.5,wait_seconds))
         response=d.updatedps([6],nowait=True)
         while True:
             if isinstance(response,dict):
                 values=response.get("dps")
                 if isinstance(values,dict) and decode_sys_phase(values.get("6")):
+                    if "16" in values and values["16"] is not status.get("16"):
+                        return None
                     return values["6"],status.get("16")
                 if "Error" in response or "Err" in response:
                     return None

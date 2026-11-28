@@ -32,12 +32,12 @@ def phase_status(r):
         return {"age_seconds":max(0,round(time.monotonic()-sample[0],1)),"max_age_seconds":PHASE_TTL}
     return None
 
-def refresh_phase(did):
+def refresh_phase(did,wait_seconds=1.5):
     with registry_lock:
         r=row(did)
         if not r or profiles.control_dp(r)!="16" or not r.get("local_key") or r.get("connection")!="online":
             return False
-        report=tuya.read_sys_phase(*unpack(r))
+        report=tuya.read_sys_phase(*unpack(r),wait_seconds=wait_seconds)
         if report is None:return False
         raw,state=report
         if type(state) is not bool or json.loads(r["dps"] or "{}").get("16") is not state:return False
@@ -70,6 +70,19 @@ def refresh(did):
             raise
         mark(did,dps)
         return dps
+
+def refresh_manual(did):
+    """Read status and, for the exact meter, explicitly request a fresh phase report."""
+    with registry_lock:
+        values=refresh(did)
+        r=row(did)
+        result={"dps":values}
+        if profiles.control_dp(r)=="16":
+            try:received=refresh_phase(did,wait_seconds=4)
+            except Exception:received=False
+            result["phase_received"]=received
+            result["dps"]=cached(row(did))
+        return result
 
 def worker(stop):
     schedule={}
@@ -145,7 +158,7 @@ def worker(stop):
             if time.monotonic()<phase_schedule.get(did,0):continue
             try:ok=refresh_phase(did)
             except Exception:ok=False
-            phase_schedule[did]=time.monotonic()+(10 if ok else 15)
+            phase_schedule[did]=time.monotonic()+(5 if ok else 10)
             break
         if time.monotonic()>=next_scan and not stop.is_set():
             next_scan=time.monotonic()+120

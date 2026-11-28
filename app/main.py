@@ -145,9 +145,8 @@ def status(did:str):
     r=registry.row(did)
     if not r: raise HTTPException(404,"Устройство не найдено")
     if not r["local_key"]: raise HTTPException(400,"Не задан Local Key")
-    try: result=registry.refresh(did)
+    try: return registry.refresh_manual(did)
     except Exception: raise HTTPException(502,"Нет корректного ответа. Проверьте IP, версию, Local Key и доступность.")
-    return {"dps":result}
 
 @app.post("/api/discovery/merge",dependencies=[Depends(require)])
 def merge():
