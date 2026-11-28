@@ -1,16 +1,18 @@
-"""Single-device opt-in for manual relay testing; disabled by default."""
-import os
+"""Explicit Wi-Fi relay allowlist; disabled by default."""
+import os,re
 from . import profiles
 
-def permitted_id():
-    if os.getenv("TUYA_ENABLE_CONTROL")!="1": return None
-    return os.getenv("TUYA_PILOT_DEVICE_ID") or None
+def permitted_ids():
+    if os.getenv("TUYA_ENABLE_CONTROL")!="1":
+        return set()
+    return {v.strip() for v in os.getenv("TUYA_WIFI_RELAY_ALLOWLIST","").split(",")
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,128}",v.strip())}
 
 def eligible(r):
     return bool(r and profiles.matched(r) and r.get("address") and r.get("version") in {"3.4","3.5"} and (r.get("has_key") or r.get("local_key")))
 
 def allowed(r):
-    return bool(eligible(r) and r["id"]==permitted_id())
+    return bool(eligible(r) and r["id"] in permitted_ids())
 
 def describe(r):
-    return {"eligible":eligible(r),"permitted":allowed(r),"mode":"single_device","dp":"1" if eligible(r) else None}
+    return {"eligible":eligible(r),"permitted":allowed(r),"mode":"allowlist","dp":"1" if eligible(r) else None}

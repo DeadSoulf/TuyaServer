@@ -63,7 +63,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"status":"ok","version":VERSION,"setup_required":not auth.configured(),"control_enabled":bool(pilot.permitted_id()),"zigbee_control_enabled":bool(zigbee.relay_allowlist())}
+    return {"status":"ok","version":VERSION,"setup_required":not auth.configured(),"control_enabled":bool(pilot.permitted_ids()),"zigbee_control_enabled":bool(zigbee.relay_allowlist())}
 
 @app.get("/api/session")
 def session(request:Request):
@@ -168,28 +168,6 @@ def delete(did:str):
     db.event("Устройство удалено: "+did)
     return {"ok":True}
 
-class SwitchConfig(BaseModel):
-    dp: Annotated[str,Field(pattern=r"^[1-9][0-9]{0,2}$")]
-    enabled: bool
-
-@app.post("/api/devices/{did}/switch-config",dependencies=[Depends(require)])
-def switch_config(did:str,body:SwitchConfig):
-    with registry.registry_lock:
-        r=registry.row(did)
-        if not r: raise HTTPException(404,"Устройство не найдено")
-        active=set(registry.switches(r))
-        if body.enabled:
-            if not pilot.allowed(r) or body.dp!="1":
-                raise HTTPException(400,"Управление доступно только для подтверждённого профиля DP1")
-            if not profiles.fresh(r) or type(registry.cached(r).get(body.dp)) is not bool:
-                raise HTTPException(400,"Нужен подтверждённый логический DP")
-            active.add(body.dp)
-        else: active.discard(body.dp)
-        with db.connect() as c:
-            c.execute("UPDATE devices SET switches=? WHERE id=?",(json.dumps(sorted(active)),did))
-    db.event("Настройка переключателя: "+did+" DP "+body.dp)
-    return {"ok":True}
-
 @app.post("/api/devices/{did}/preflight",dependencies=[Depends(require)])
 def preflight(did:str):
     with registry.registry_lock:
@@ -213,27 +191,26 @@ class SwitchValue(BaseModel):
 
 @app.post("/api/devices/{did}/switch",dependencies=[Depends(require)])
 def switch(did:str,body:SwitchValue):
-    if not pilot.permitted_id(): raise HTTPException(503,"Режим теста отключён")
+    if not pilot.permitted_ids(): raise HTTPException(503,"Управление Wi-Fi реле отключено")
     with registry.registry_lock:
         r=registry.row(did)
         if not r: raise HTTPException(404,"Устройство не найдено")
-        if not pilot.allowed(r) or body.dp!="1" or body.dp not in registry.switches(r):
+        if not pilot.allowed(r) or body.dp!="1":
             raise HTTPException(403,"Управление этим устройством не разрешено")
-        if not profiles.fresh(r) or registry.cached(r).get("1") is not body.expected or body.expected is body.value:
+        if type(registry.cached(r).get("1")) is not bool or registry.cached(r).get("1") is not body.expected or body.expected is body.value:
             raise HTTPException(409,"Состояние изменилось или устарело. Обновите данные.")
         db.event("Запрошена ручная команда: "+did+" DP 1")
         try:
             result=tuya.write_switch(*registry.unpack(r),body.dp,body.value,expected=body.expected)
             registry.mark(did,result)
         except tuya.StateChanged:
+            try: registry.refresh(did)
+            except Exception: registry.mark(did)
             raise HTTPException(409,"Состояние изменилось. Команда не отправлена.")
         except Exception:
-            mark=registry.mark
-            mark(did)
-            with db.connect() as c:
-                c.execute("UPDATE devices SET switches=NULL WHERE id=?",(did,))
-            db.event("Команда не подтверждена; допуск DP снят: "+did)
-            raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние. Допуск снят.")
+            registry.mark(did)
+            db.event("Команда Wi-Fi не подтверждена: "+did)
+            raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние.")
         db.event("Команда подтверждена: "+did+" DP 1")
         return {"dps":result}
 
