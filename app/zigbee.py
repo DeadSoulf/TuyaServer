@@ -125,8 +125,6 @@ def read_node(did,cid):
             raise RuntimeError("Нет подтверждённого ответа DP дочернего узла") from None
 
 # Explicit server-side allowlist of gateway/CID pairs; no wildcard or default access.
-_relay_armed = {}
-ARM_SECONDS = 900
 
 def relay_allowlist():
     if os.getenv("TUYA_ENABLE_ZIGBEE_CONTROL") != "1":
@@ -145,9 +143,7 @@ def relay_info(n):
     key = (n["gateway_id"], n["cid"])
     eligible = relay_eligible(n)
     permitted = eligible and key in relay_allowlist()
-    with registry.registry_lock:
-        armed = permitted and _relay_armed.get(key, 0) > time.monotonic()
-    return {"eligible":eligible, "permitted":permitted, "armed":armed, "dp":"1" if eligible else None}
+    return {"eligible":eligible, "permitted":permitted, "dp":"1" if eligible else None}
 
 def _relay_node(did, cid):
     if not valid_id(did) or not valid_id(cid):
@@ -175,27 +171,10 @@ def _relay_values(child, cid):
         raise RuntimeError("DP1 не подтверждён как логическое состояние")
     return values
 
-def relay_arm(did, cid, enabled):
-    key = (did,cid)
-    with registry.registry_lock:
-        _relay_armed.pop(key, None)
-        if not enabled:
-            db.event("Ручной допуск Zigbee снят: "+did+"/"+cid)
-            return {"armed":False}
-        _relay_allowed(did,cid)
-        values = read_node(did,cid)["dps"]
-        if type(values.get("1")) is not bool:
-            raise RuntimeError("DP1 не подтверждён")
-        _relay_armed[key] = time.monotonic() + ARM_SECONDS
-        db.event("Ручной допуск Zigbee на 15 минут: "+did+"/"+cid)
-        return {"armed":True,"relay":values["1"]}
-
 def relay_switch(did, cid, expected, value):
     key = (did,cid)
     with registry.registry_lock:
         n = _relay_allowed(did,cid)
-        if _relay_armed.get(key,0) <= time.monotonic():
-            raise PermissionError("Ручной допуск отсутствует или истёк")
         if type(expected) is not bool or type(value) is not bool or expected is value:
             raise ValueError("Некорректная команда")
         r = gateway(did)
@@ -206,9 +185,11 @@ def relay_switch(did, cid, expected, value):
                 child = tinytuya.Device(n["cloud_id"] or cid,cid=cid,parent=gw,send_retry_limit=0)
                 before = _relay_values(child,cid)
                 if before["1"] is not expected:
+                    with db.connect() as c:
+                        c.execute("UPDATE zigbee_nodes SET dps=?,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=? AND cid=?",(json.dumps(before),did,cid))
                     raise tuya.StateChanged("Состояние изменилось; команда не отправлена")
-                if _relay_armed.get(key,0) <= time.monotonic() or key not in relay_allowlist():
-                    raise PermissionError("Допуск истёк до отправки")
+                if key not in relay_allowlist():
+                    raise PermissionError("Управление этим реле не разрешено")
                 child.set_value(1,value)
                 after = _relay_values(child,cid)
                 if after["1"] is not value:
@@ -217,12 +198,10 @@ def relay_switch(did, cid, expected, value):
                 c.execute("UPDATE zigbee_nodes SET dps=?,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=? AND cid=?",(json.dumps(after),did,cid))
             db.event("Подтверждена ручная команда Zigbee DP1: "+did+"/"+cid)
             return {"dps":after}
-        except tuya.StateChanged:
-            _relay_armed.pop(key,None)
+        except (tuya.StateChanged, PermissionError):
             raise
         except Exception:
-            _relay_armed.pop(key,None)
             with db.connect() as c:
                 c.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=? AND cid=?",(did,cid))
-            db.event("Команда Zigbee не подтверждена; допуск снят: "+did+"/"+cid)
-            raise RuntimeError("Команда не подтверждена. Проверьте фактическое состояние; допуск снят.") from None
+            db.event("Команда Zigbee не подтверждена: "+did+"/"+cid)
+            raise RuntimeError("Команда не подтверждена. Проверьте фактическое состояние.") from None

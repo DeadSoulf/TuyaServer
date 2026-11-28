@@ -38,7 +38,7 @@ def describe(n,now=None):
     elif kind in ("scene2","scene3"):
         note="Нажатия являются событиями, а не положением выключателя. DP пока не расшифрованы."
     elif kind=="relay":
-        note="DP1 читается локально. Ручные команды доступны только после индивидуального допуска; физическая работа требует стендовой проверки."
+        note="DP1 читается локально. Ручное управление доступно для реле, разрешённых в конфигурации сервера."
     else:
         note="Карта DP по совпадающему Product ID; заряд вне 0–100 не интерпретируется как процент. Сверьте температуру с экраном датчика."
     return {"kind":kind,"title":title,"metrics":metrics,"unmapped":[dp for dp in d if dp not in used],"expected":expected,"fresh":fresh,"note":note,"source":source,"control":False}

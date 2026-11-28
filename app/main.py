@@ -288,19 +288,9 @@ def zigbee_read(did:str,body:ZigbeeNode):
     except ValueError as e: raise HTTPException(400,str(e))
     except RuntimeError as e: raise HTTPException(502,str(e))
 
-class ZigbeeRelayArm(ZigbeeNode):
-    enabled: Annotated[bool,Field(strict=True)]
-
 class ZigbeeRelaySwitch(ZigbeeNode):
     expected: Annotated[bool,Field(strict=True)]
     value: Annotated[bool,Field(strict=True)]
-
-@app.post("/api/zigbee/{did}/relay-arm",dependencies=[Depends(require)])
-def zigbee_relay_arm(did:str,body:ZigbeeRelayArm):
-    try: return zigbee.relay_arm(did,body.cid,body.enabled)
-    except PermissionError as e: raise HTTPException(403,str(e))
-    except ValueError as e: raise HTTPException(400,str(e))
-    except RuntimeError as e: raise HTTPException(502,str(e))
 
 @app.post("/api/zigbee/{did}/relay-switch",dependencies=[Depends(require)])
 def zigbee_relay_switch(did:str,body:ZigbeeRelaySwitch):
