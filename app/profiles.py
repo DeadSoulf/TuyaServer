@@ -13,6 +13,13 @@ METERS={
 def matched(row):
     return row.get("product")==PROFILE_ID and row.get("model")=="TO-Q-SY1-JWT"
 
+def control_dp(row):
+    if matched(row):
+        return "1"
+    if row.get("category")=="dlq" and row.get("product")=="npz3qtdolailwnw3" and row.get("model")=="TO-Q-SYS-JWT":
+        return "16"
+    return None
+
 def fresh(row):
     try:
         t=datetime.fromisoformat(row["checked_at"]).replace(tzinfo=timezone.utc)
@@ -117,4 +124,4 @@ def describe(row):
     return {"matched":source is not None,"kind":kind,"fresh":fresh(row),"metrics":metrics,
             "summary_metrics":[m for m in metrics if m["dp"] in summary],
             "relay":relay,"source":source,"labels":labels,"note":note,
-            "control_profile":matched(row),"provisional":provisional,"details":details,"reference_sources":([SYS_RAW_SOURCE] if kind=="smart_meter" else [GATE_SOURCE] if provisional else [])}
+            "control_profile":control_dp(row) is not None,"provisional":provisional,"details":details,"reference_sources":([SYS_RAW_SOURCE] if kind=="smart_meter" else [GATE_SOURCE] if provisional else [])}

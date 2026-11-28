@@ -55,7 +55,10 @@ def read_dps(did,address,version,key):
 class StateChanged(RuntimeError):
     pass
 
-def write_switch(did,address,version,key,dp,value,expected=None):
+class SwitchBlocked(RuntimeError):
+    pass
+
+def write_switch(did,address,version,key,dp,value,expected=None,guard=None):
     with io_lock, connect_device(did,address,version,key) as d:
         before=checked_status(d)
         if type(before.get(dp)) is not bool:
@@ -64,6 +67,8 @@ def write_switch(did,address,version,key,dp,value,expected=None):
             raise StateChanged("State changed before command")
         if before[dp] is value:
             return before
+        if guard is not None:
+            guard(before,value)
         d.set_value(int(dp),value)
         after=checked_status(d)
         if after.get(dp) is not value:

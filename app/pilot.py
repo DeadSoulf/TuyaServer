@@ -9,10 +9,10 @@ def permitted_ids():
             if re.fullmatch(r"[A-Za-z0-9_-]{1,128}",v.strip())}
 
 def eligible(r):
-    return bool(r and profiles.matched(r) and r.get("address") and r.get("version") in {"3.4","3.5"} and (r.get("has_key") or r.get("local_key")))
+    return bool(r and profiles.control_dp(r) and r.get("address") and r.get("version") in {"3.4","3.5"} and (r.get("has_key") or r.get("local_key")))
 
 def allowed(r):
     return bool(eligible(r) and r["id"] in permitted_ids())
 
 def describe(r):
-    return {"eligible":eligible(r),"permitted":allowed(r),"mode":"allowlist","dp":"1" if eligible(r) else None}
+    return {"eligible":eligible(r),"permitted":allowed(r),"mode":"allowlist","dp":profiles.control_dp(r) if eligible(r) else None}

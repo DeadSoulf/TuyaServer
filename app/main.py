@@ -174,15 +174,23 @@ def preflight(did:str):
         r=registry.row(did)
         if not r: raise HTTPException(404,"Устройство не найдено")
         if not pilot.eligible(r):
-            raise HTTPException(400,"Подтверждённый профиль DP1 недоступен")
+            raise HTTPException(400,"Подтверждённый профиль реле недоступен")
+        dp=profiles.control_dp(r)
         try:
             values=registry.refresh(did)
         except Exception:
             raise HTTPException(502,"Локальное чтение не удалось")
-        if type(values.get("1")) is not bool:
-            raise HTTPException(409,"DP1 не подтверждён как логическое состояние")
-        db.event("Предварительная проверка чтения DP1: "+did)
-        return {"ready":True,"relay":values["1"],"permitted":pilot.allowed(r),"mode":"read_only"}
+        if type(values.get(dp)) is not bool:
+            raise HTTPException(409,"DP реле не подтверждён как логическое состояние")
+        db.event("Предварительная проверка чтения DP "+dp+": "+did)
+        return {"ready":True,"relay":values[dp],"dp":dp,"permitted":pilot.allowed(r),"mode":"read_only"}
+
+def guard_sys_relay(before,value):
+    # Never re-energize a circuit after a trip, unknown event or nonremote mode.
+    if value and (before.get("108") not in {"Full_Control","Remote_Mode"}
+                  or before.get("110") not in {"Normal","Manual_ON","Manual_OFF","Remote_ON","Remote_OFF","Timing_switch_ON","Timing_switch_OFF"}
+                  or before.get("11") is not False):
+        raise tuya.SwitchBlocked("Включение заблокировано: проверьте режим, защиту и предоплату на устройстве.")
 
 class SwitchValue(BaseModel):
     dp: Annotated[str,Field(pattern=r"^[1-9][0-9]{0,2}$")]
@@ -195,14 +203,17 @@ def switch(did:str,body:SwitchValue):
     with registry.registry_lock:
         r=registry.row(did)
         if not r: raise HTTPException(404,"Устройство не найдено")
-        if not pilot.allowed(r) or body.dp!="1":
+        dp=profiles.control_dp(r)
+        if not pilot.allowed(r) or body.dp!=dp:
             raise HTTPException(403,"Управление этим устройством не разрешено")
-        if type(registry.cached(r).get("1")) is not bool or registry.cached(r).get("1") is not body.expected or body.expected is body.value:
+        if type(registry.cached(r).get(dp)) is not bool or registry.cached(r).get(dp) is not body.expected or body.expected is body.value:
             raise HTTPException(409,"Состояние изменилось или устарело. Обновите данные.")
-        db.event("Запрошена ручная команда: "+did+" DP 1")
+        db.event("Запрошена ручная команда: "+did+" DP "+dp)
         try:
-            result=tuya.write_switch(*registry.unpack(r),body.dp,body.value,expected=body.expected)
+            result=tuya.write_switch(*registry.unpack(r),dp,body.value,expected=body.expected,guard=guard_sys_relay if dp=="16" else None)
             registry.mark(did,result)
+        except tuya.SwitchBlocked as e:
+            raise HTTPException(409,str(e))
         except tuya.StateChanged:
             try: registry.refresh(did)
             except Exception: registry.mark(did)
@@ -211,7 +222,7 @@ def switch(did:str,body:SwitchValue):
             registry.mark(did)
             db.event("Команда Wi-Fi не подтверждена: "+did)
             raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние.")
-        db.event("Команда подтверждена: "+did+" DP 1")
+        db.event("Команда подтверждена: "+did+" DP "+dp)
         return {"dps":result}
 
 @app.get("/api/events",dependencies=[Depends(require)])
