@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
+from . import sys_settings
 import threading, json, os
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -225,6 +226,26 @@ def switch(did:str,body:SwitchValue):
             raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние.")
         db.event("Команда подтверждена: "+did+" DP "+dp)
         return {"dps":result}
+
+class FactorySetting(BaseModel):
+    dp: Annotated[str,Field(pattern=r"^[1-9][0-9]{0,2}$")]
+    value: Annotated[int,Field(strict=True)] | Annotated[bool,Field(strict=True)] | Annotated[str,Field(max_length=32,strict=True)]
+    expected: Annotated[int,Field(strict=True)] | Annotated[bool,Field(strict=True)] | Annotated[str,Field(max_length=32,strict=True)]
+
+@app.post("/api/devices/{did}/factory-settings/read",dependencies=[Depends(require)])
+def factory_read(did:str):
+    try:return sys_settings.read(did)
+    except sys_settings.Denied as e:raise HTTPException(403,str(e))
+    except Exception:raise HTTPException(502,"Не удалось прочитать настройки устройства")
+
+@app.post("/api/devices/{did}/factory-settings/write",dependencies=[Depends(require)])
+def factory_write(did:str,body:FactorySetting):
+    try:return sys_settings.write(did,body.dp,body.value,body.expected)
+    except sys_settings.Denied as e:raise HTTPException(403,str(e))
+    except sys_settings.Conflict as e:raise HTTPException(409,str(e))
+    except ValueError as e:raise HTTPException(400,str(e))
+    except sys_settings.Unconfirmed as e:raise HTTPException(502,str(e))
+    except Exception:raise HTTPException(502,"Ошибка связи. Обновите настройки перед повтором.")
 
 @app.get("/api/events",dependencies=[Depends(require)])
 def events():
