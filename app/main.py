@@ -63,7 +63,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"status":"ok","version":VERSION,"setup_required":not auth.configured(),"control_enabled":bool(pilot.permitted_id())}
+    return {"status":"ok","version":VERSION,"setup_required":not auth.configured(),"control_enabled":bool(pilot.permitted_id()),"zigbee_control_enabled":bool(zigbee.relay_allowlist())}
 
 @app.get("/api/session")
 def session(request:Request):
@@ -286,6 +286,28 @@ class ZigbeeNode(BaseModel):
 def zigbee_read(did:str,body:ZigbeeNode):
     try: return zigbee.read_node(did,body.cid)
     except ValueError as e: raise HTTPException(400,str(e))
+    except RuntimeError as e: raise HTTPException(502,str(e))
+
+class ZigbeeRelayArm(ZigbeeNode):
+    enabled: Annotated[bool,Field(strict=True)]
+
+class ZigbeeRelaySwitch(ZigbeeNode):
+    expected: Annotated[bool,Field(strict=True)]
+    value: Annotated[bool,Field(strict=True)]
+
+@app.post("/api/zigbee/{did}/relay-arm",dependencies=[Depends(require)])
+def zigbee_relay_arm(did:str,body:ZigbeeRelayArm):
+    try: return zigbee.relay_arm(did,body.cid,body.enabled)
+    except PermissionError as e: raise HTTPException(403,str(e))
+    except ValueError as e: raise HTTPException(400,str(e))
+    except RuntimeError as e: raise HTTPException(502,str(e))
+
+@app.post("/api/zigbee/{did}/relay-switch",dependencies=[Depends(require)])
+def zigbee_relay_switch(did:str,body:ZigbeeRelaySwitch):
+    try: return zigbee.relay_switch(did,body.cid,body.expected,body.value)
+    except PermissionError as e: raise HTTPException(403,str(e))
+    except ValueError as e: raise HTTPException(400,str(e))
+    except tuya.StateChanged as e: raise HTTPException(409,str(e))
     except RuntimeError as e: raise HTTPException(502,str(e))
 
 @app.get("/api/yandex",dependencies=[Depends(require)])

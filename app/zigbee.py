@@ -1,5 +1,5 @@
-"""Read-only local gateway inventory, with optional exact cloud metadata matching."""
-import json,re,time,logging
+"""Local gateway inventory and explicitly permitted manual relay control."""
+import json,re,time,logging,os
 log=logging.getLogger('uvicorn.error')
 import tinytuya
 from . import db,registry,tuya,zigbee_profiles,zigbee_observations
@@ -67,6 +67,7 @@ def inventory():
     for n in nodes:
         n["dps"]=json.loads(n["dps"] or "{}")
         n["profile"]=zigbee_profiles.describe(n)
+        n["relay_control"]=relay_info(n)
     return {"gateways":gs,"nodes":nodes}
 
 def match_cloud(items):
@@ -122,3 +123,106 @@ def read_node(did,cid):
             with db.connect() as c:
                 c.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=? AND cid=?",(did,cid))
             raise RuntimeError("Нет подтверждённого ответа DP дочернего узла") from None
+
+# Explicit server-side allowlist of gateway/CID pairs; no wildcard or default access.
+_relay_armed = {}
+ARM_SECONDS = 900
+
+def relay_allowlist():
+    if os.getenv("TUYA_ENABLE_ZIGBEE_CONTROL") != "1":
+        return set()
+    entries = set()
+    for entry in os.getenv("TUYA_ZIGBEE_RELAY_ALLOWLIST", "").split(","):
+        pair = entry.strip().split("/")
+        if len(pair) == 2 and all(valid_id(x) for x in pair):
+            entries.add(tuple(pair))
+    return entries
+
+def relay_eligible(n):
+    return n.get("category") == "kg" and n.get("product") == "LnAjU2Xj3hTvIHQ1"
+
+def relay_info(n):
+    key = (n["gateway_id"], n["cid"])
+    eligible = relay_eligible(n)
+    permitted = eligible and key in relay_allowlist()
+    with registry.registry_lock:
+        armed = permitted and _relay_armed.get(key, 0) > time.monotonic()
+    return {"eligible":eligible, "permitted":permitted, "armed":armed, "dp":"1" if eligible else None}
+
+def _relay_node(did, cid):
+    if not valid_id(did) or not valid_id(cid):
+        raise ValueError("Некорректный идентификатор узла")
+    with db.connect() as c:
+        n = c.execute("SELECT * FROM zigbee_nodes WHERE gateway_id=? AND cid=?", (did,cid)).fetchone()
+    if n is None:
+        raise ValueError("Узел не найден")
+    return dict(n)
+
+def _relay_allowed(did, cid):
+    n = _relay_node(did, cid)
+    if not relay_info(n)["permitted"]:
+        raise PermissionError("Узел отсутствует в списке разрешённых реле")
+    return n
+
+def _relay_values(child, cid):
+    response = child.status()
+    if not isinstance(response, dict) or not isinstance(response.get("dps"), dict):
+        raise RuntimeError("Нет ответа DP реле")
+    if response.get("cid") != cid and response.get("device") is not child:
+        raise RuntimeError("Ответ не идентифицирован")
+    values = response["dps"]
+    if type(values.get("1")) is not bool:
+        raise RuntimeError("DP1 не подтверждён как логическое состояние")
+    return values
+
+def relay_arm(did, cid, enabled):
+    key = (did,cid)
+    with registry.registry_lock:
+        _relay_armed.pop(key, None)
+        if not enabled:
+            db.event("Ручной допуск Zigbee снят: "+did+"/"+cid)
+            return {"armed":False}
+        _relay_allowed(did,cid)
+        values = read_node(did,cid)["dps"]
+        if type(values.get("1")) is not bool:
+            raise RuntimeError("DP1 не подтверждён")
+        _relay_armed[key] = time.monotonic() + ARM_SECONDS
+        db.event("Ручной допуск Zigbee на 15 минут: "+did+"/"+cid)
+        return {"armed":True,"relay":values["1"]}
+
+def relay_switch(did, cid, expected, value):
+    key = (did,cid)
+    with registry.registry_lock:
+        n = _relay_allowed(did,cid)
+        if _relay_armed.get(key,0) <= time.monotonic():
+            raise PermissionError("Ручной допуск отсутствует или истёк")
+        if type(expected) is not bool or type(value) is not bool or expected is value:
+            raise ValueError("Некорректная команда")
+        r = gateway(did)
+        db.event("Запрошена ручная команда Zigbee DP1: "+did+"/"+cid)
+        try:
+            with tuya.io_lock, tuya.connect_device(*registry.unpack(r)) as gw:
+                gw.set_socketPersistent(True)
+                child = tinytuya.Device(n["cloud_id"] or cid,cid=cid,parent=gw,send_retry_limit=0)
+                before = _relay_values(child,cid)
+                if before["1"] is not expected:
+                    raise tuya.StateChanged("Состояние изменилось; команда не отправлена")
+                if _relay_armed.get(key,0) <= time.monotonic() or key not in relay_allowlist():
+                    raise PermissionError("Допуск истёк до отправки")
+                child.set_value(1,value)
+                after = _relay_values(child,cid)
+                if after["1"] is not value:
+                    raise RuntimeError("Команда не подтверждена")
+            with db.connect() as c:
+                c.execute("UPDATE zigbee_nodes SET dps=?,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=? AND cid=?",(json.dumps(after),did,cid))
+            db.event("Подтверждена ручная команда Zigbee DP1: "+did+"/"+cid)
+            return {"dps":after}
+        except tuya.StateChanged:
+            _relay_armed.pop(key,None)
+            raise
+        except Exception:
+            _relay_armed.pop(key,None)
+            with db.connect() as c:
+                c.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=? AND cid=?",(did,cid))
+            db.event("Команда Zigbee не подтверждена; допуск снят: "+did+"/"+cid)
+            raise RuntimeError("Команда не подтверждена. Проверьте фактическое состояние; допуск снят.") from None
