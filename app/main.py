@@ -250,6 +250,11 @@ def zigbee_inventory():
     return {**data,"gateways":[device_labels.decorate(g,"wifi:"+g["id"],labels) for g in data["gateways"]],
             "nodes":[device_labels.decorate(n,"zigbee:"+n["gateway_id"]+"/"+n["cid"],labels,n["name"] or "Узел "+n["cid"]) for n in data["nodes"]]}
 
+@app.get("/api/cards/live",dependencies=[Depends(require)])
+def live_cards():
+    """Read cached telemetry only; no gateway or cloud calls."""
+    return {"wifi":devices(),"zigbee":zigbee_inventory()}
+
 @app.post("/api/zigbee/{did}/scan",dependencies=[Depends(require)])
 def zigbee_scan(did:str):
     try: return zigbee.scan(did)

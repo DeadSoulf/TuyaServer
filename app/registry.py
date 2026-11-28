@@ -43,21 +43,27 @@ def worker(stop):
     gateway_schedule={}
     relay_schedule={}
     from . import zigbee
+    fast_models={"TO-Q-SY1-JWT","TO-Q-SYS-JWT","KWS-306WF"}
     while not stop.is_set():
         with db.connect() as c:
-            ids=[r[0] for r in c.execute("SELECT id FROM devices WHERE local_key IS NOT NULL AND address IS NOT NULL AND version IS NOT NULL AND COALESCE(category,'')!='wg2'")]
+            targets={r[0]:(1 if r[1] in fast_models else 15) for r in c.execute("SELECT id,model FROM devices WHERE local_key IS NOT NULL AND address IS NOT NULL AND version IS NOT NULL AND COALESCE(category,'')!='wg2' ORDER BY id")}
+        ids=list(targets)
         for did in list(schedule):
             if did not in ids: schedule.pop(did,None)
         for did in ids:
             if stop.is_set(): return
-            due,delay=schedule.get(did,(0,15))
+            due,delay=schedule.get(did,(0,targets[did]))
             if time.monotonic()<due: continue
+            started=time.monotonic()
             try:
                 refresh(did)
-                delay=15
+                delay=targets[did]
+                next_due=max(started+delay,time.monotonic()+0.05)
             except Exception:
-                delay=min(300,delay*2)
-            schedule[did]=(time.monotonic()+delay,delay)
+                delay=min(300,max(15,delay*2))
+                next_due=time.monotonic()+delay
+            schedule[did]=(next_due,delay)
+            if stop.wait(0.05): return
         with db.connect() as c:
             gateways=[r[0] for r in c.execute("SELECT id FROM devices WHERE category='wg2' AND local_key IS NOT NULL AND address IS NOT NULL AND version IS NOT NULL")]
         for did in list(gateway_schedule):
@@ -79,16 +85,19 @@ def worker(stop):
                 AND n.category='kg' AND n.product='LnAjU2Xj3hTvIHQ1' AND n.online=1""")]
         for key in list(relay_schedule):
             if key not in relays:relay_schedule.pop(key,None)
-        for key in relays:
+        for key in sorted(relays,key=lambda k:relay_schedule.get(k,(0,5))[0]):
             if stop.is_set():return
-            due,delay=relay_schedule.get(key,(0,60))
+            due,delay=relay_schedule.get(key,(0,5))
             if time.monotonic()<due:continue
+            started=time.monotonic()
             try:
                 zigbee.read_node(*key)
-                delay=60
+                delay=5
+                next_due=max(started+delay,time.monotonic()+0.05)
             except Exception:
-                delay=min(300,delay*2)
-            relay_schedule[key]=(time.monotonic()+delay,delay)
+                delay=min(300,max(15,delay*2))
+                next_due=time.monotonic()+delay
+            relay_schedule[key]=(next_due,delay)
             break
         if time.monotonic()>=next_scan and not stop.is_set():
             next_scan=time.monotonic()+120
@@ -97,7 +106,7 @@ def worker(stop):
             if needs_recovery:
                 try: recover_addresses(tuya.discover())
                 except Exception: pass
-        wake.wait(3)
+        wake.wait(0.2)
         wake.clear()
 
 def recover_addresses(items):
