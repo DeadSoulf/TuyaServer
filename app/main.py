@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
-from . import sys_settings, mobile
+from . import sys_settings, mobile, favorites
 import threading, json, os
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -583,3 +583,17 @@ def card_preferences_save(body:CardPreferencesBody):
     try:return card_preferences.save(**body.model_dump())
     except card_preferences.Conflict as e:raise HTTPException(409,str(e))
     except ValueError as e:raise HTTPException(400,str(e))
+
+class FavoriteBody(BaseModel):
+    source: Annotated[str,Field(min_length=1,max_length=300)]
+    enabled: Annotated[bool,Field(strict=True)]
+
+@app.get("/api/favorites",dependencies=[Depends(require)])
+def favorite_listing():
+    return favorites.listing()
+
+@app.post("/api/favorites",dependencies=[Depends(require)])
+def favorite_save(body:FavoriteBody):
+    try:return favorites.save(body.source,body.enabled)
+    except ValueError as e:raise HTTPException(400,str(e))
+    except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
