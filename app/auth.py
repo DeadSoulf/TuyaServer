@@ -41,7 +41,8 @@ def verify(password):
         r=account(c,OWNER)
     return bool(r and verify_hash(password,r["password"]))
 
-def authenticate(username,password,secure=False):
+def authenticate(username,password,secure=False,audience='web'):
+    if audience not in ('web','mobile') or (audience=='mobile' and not secure):return None
     username=normalize(username)
     with connect() as c:r=account(c,username)
     # Unknown/disabled names still incur one scrypt computation.
@@ -63,7 +64,7 @@ def authenticate(username,password,secure=False):
         for k,v in list(sessions.items()):
             if v[0]<=now:sessions.pop(k,None)
         if len(sessions)>=512:sessions.pop(min(sessions,key=lambda k:sessions[k][0]),None)
-        sessions[token_digest(token)]=(now+43200,username,r["revision"],password_digest(r["password"]),bool(secure))
+        sessions[token_digest(token)]=(now+43200,username,r["revision"],password_digest(r["password"]),bool(secure),audience)
     return token,public_account(r)
 
 def list_users():
@@ -140,11 +141,11 @@ def token_digest(token):
 def password_digest(stored):
     return hashlib.sha256(stored.encode()).hexdigest()
 
-def principal(token,secure=None):
+def principal(token,secure=None,audience="web"):
     if not token or len(token)>128:return None
     with lock:
         s=sessions.get(token_digest(token))
-        if not s or s[0]<=time.monotonic() or (secure is not None and s[4]!=secure):return None
+        if not s or s[0]<=time.monotonic() or s[5]!=audience or (secure is not None and s[4]!=secure):return None
     with connect() as c:r=account(c,s[1])
     if not r or not r["enabled"] or r["revision"]!=s[2] or not hmac.compare_digest(password_digest(r["password"]),s[3]):
         revoke(token);return None
@@ -156,3 +157,9 @@ def valid(token):
 def revoke(token):
     if token:
         with lock:sessions.pop(token_digest(token),None)
+
+def revoke_mobile(username=None):
+    with lock:
+        keys=[k for k,v in sessions.items() if v[5]=="mobile" and (username is None or v[1]==username)]
+        for k in keys:sessions.pop(k,None)
+    return len(keys)

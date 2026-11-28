@@ -73,7 +73,12 @@ def same_origin(request):
 
 @app.middleware("http")
 async def headers(request, call_next):
-    if REQUIRE_HTTPS and not secure_transport(request) and request.url.path!="/api/health":
+    # The dedicated remote proxy sets this marker itself; never trust it as authentication.
+    if request.headers.get('x-tuya-ingress')=='mobile' and not request.url.path.startswith('/api/v1/'):
+        response=JSONResponse({'detail':'Not found'},status_code=404)
+    elif request.url.path.startswith('/api/v1/') and not secure_transport(request):
+        response=JSONResponse({'detail':'Требуется HTTPS'},status_code=403)
+    elif REQUIRE_HTTPS and not secure_transport(request) and request.url.path!="/api/health":
         response=JSONResponse({"detail":"Требуется HTTPS"},status_code=403)
     elif request.method=="POST" and (request.headers.get("x-tuya-request")!="1" or request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json" or not same_origin(request)):
         response=JSONResponse({"detail":"Некорректный запрос"},status_code=403)
@@ -722,3 +727,13 @@ def timezone_save(body:TimezoneBody,request:Request):
     except ValueError as e:raise HTTPException(400,str(e))
     db.event("Изменён часовой пояс · "+request.state.user["username"])
     return result
+
+# Separate mobile contract: no administrative endpoints or web cookies.
+from . import mobile_api
+app.include_router(mobile_api.router)
+
+@app.post("/api/mobile-sessions/revoke",dependencies=[Depends(require)])
+def revoke_mobile_sessions(request:Request):
+    count=auth.revoke_mobile()
+    db.event("Отозваны мобильные сессии · "+request.state.user["username"])
+    return {"revoked":count}

@@ -1,0 +1,19 @@
+# Mobile API v1 — first native client contract
+
+The existing browser API and cookie sessions remain unchanged. The same server process and database serve both interfaces; never start a second worker instance on the same database. All v1 routes require HTTPS, including health/login. Native POST requests use JSON and X-Tuya-Request: 1. Authenticated requests send Authorization: Bearer <access_token>. Never put credentials in URLs or logs. Access tokens last 12 hours, are random and stored as digests in RAM, and do not authenticate browser routes. Restart, logout, password/role change, account disabling and administrative revocation invalidate them. No refresh token yet; reauthenticate after expiry. A future APK must use Android Keystore-backed storage and validate TLS normally.
+
+| Method | Path relative to /api/v1 | Purpose |
+| --- | --- | --- |
+| GET | /health | API version |
+| POST | /auth/login | username/password → access_token, expires_in, user |
+| GET | /auth/session | current account, timezone, control status |
+| POST | /auth/logout | revoke this token (empty JSON object) |
+| GET | /devices | typed device list, interpreted readings, fresh flag, actions |
+| GET / POST | /favorites | per-account favorites; POST source/enabled |
+| POST | /devices/switch | source, expected, value (strict booleans) |
+| GET | /energy, /energy/consumption, /energy/history | energy data, history parameters did/metric/period |
+| GET | /climate, /climate/history | climate data, history parameters did/metric/period |
+
+IDs use wifi:<id>, zigbee:<gateway>/<cid>, yandex:<id>. These are current source identifiers, not permanent migration IDs. No raw DP, keys, tokens, IP addresses or factory settings in mobile device list. Yandex records are read-only and only selected devices are shown. No unverified commands. Mobile control off by default (TUYA_MOBILE_CONTROL=1 only after secure ingress validation); current hardware allowlists still apply. No granular room permissions yet, all family accounts can see the existing selected inventory. Do not grant access to outsiders until granular permissions are implemented.
+
+Admin web POST /api/mobile-sessions/revoke (normal cookie+CSRF rules, empty JSON) revokes all mobile sessions. It is not exposed in v1. Remote ingress sample in deploy/mobile-api.nginx.example: separate VPN TLS listener, only v1 paths, deny everything else, overwrite ingress marker, strip cookies. Existing network binding is unchanged for now. Marker only narrows routing; it is not an access credential. Production must bind the backend to loopback, restrict listeners/firewall, configure trusted proxy, and test from LAN/VPN/outside before closing existing web access. No APK, actual VPN/TLS, refresh tokens or per-device family permissions in this release.
