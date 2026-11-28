@@ -18,3 +18,13 @@ app-v*/
 stage*/
 next/
 backups/
+
+*.enc
+*.p12
+*.pfx
+*.jks
+*.keystore
+devices.json
+tinytuya.json
+snapshot.json
+*.env

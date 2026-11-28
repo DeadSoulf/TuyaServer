@@ -1,20 +1,27 @@
-import hashlib, hmac, secrets, time, threading, re
+import hashlib, hmac, secrets, time, threading, re, os, stat, tempfile
 from .db import connect
 from .config import DATA_DIR
 from cryptography.fernet import Fernet
 
+HASH_PREFIX="scrypt-v2"
 def password_hash(password):
-    salt = secrets.token_bytes(16)
-    return salt.hex()+":"+hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+    salt=secrets.token_bytes(16)
+    return HASH_PREFIX+":"+salt.hex()+":"+hashlib.scrypt(password.encode(),salt=salt,n=32768,r=8,p=3,maxmem=64*1024*1024).hex()
 
 ROLES={"admin","operator","viewer"}
 OWNER="admin"
 
 def verify_hash(password, stored):
     if len(password)>256:return False
-    salt,expected=stored.split(":")
-    result=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=32768,r=8,p=1,maxmem=64*1024*1024).hex()
-    return hmac.compare_digest(result,expected)
+    try:
+        parts=stored.split(":")
+        if len(parts)==3 and parts[0]==HASH_PREFIX:_,salt,expected=parts;p=3
+        elif len(parts)==2:salt,expected=parts;p=1
+        else:return False
+        if not re.fullmatch(r"[0-9a-f]{32}",salt) or not re.fullmatch(r"[0-9a-f]{128}",expected):return False
+        result=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=32768,r=8,p=p,maxmem=64*1024*1024).hex()
+        return hmac.compare_digest(result,expected)
+    except (ValueError,TypeError):return False
 
 def account(c,username):
     if username==OWNER:
@@ -34,19 +41,29 @@ def verify(password):
         r=account(c,OWNER)
     return bool(r and verify_hash(password,r["password"]))
 
-def authenticate(username,password):
+def authenticate(username,password,secure=False):
     username=normalize(username)
     with connect() as c:r=account(c,username)
     # Unknown/disabled names still incur one scrypt computation.
-    stored=r["password"] if r else "0"*32+":"+"0"*128
+    stored=r["password"] if r else HASH_PREFIX+":"+"0"*32+":"+"0"*128
     valid_password=verify_hash(password,stored)
     if not r or not r["enabled"] or not valid_password:return None
+    if not stored.startswith(HASH_PREFIX+":"):
+        new=password_hash(password)
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            current=account(c,username)
+            if not current or not current["enabled"] or current["password"]!=stored or current["revision"]!=r["revision"]:return None
+            if username==OWNER:c.execute("UPDATE admin SET password=? WHERE id=1",(new,))
+            else:c.execute("UPDATE users SET password=? WHERE username=?",(new,username))
+            r["password"]=new
     token=secrets.token_urlsafe(32)
     with lock:
         now=time.monotonic()
         for k,v in list(sessions.items()):
             if v[0]<=now:sessions.pop(k,None)
-        sessions[token]=(now+43200,username,r["revision"],r["password"])
+        if len(sessions)>=512:sessions.pop(min(sessions,key=lambda k:sessions[k][0]),None)
+        sessions[token_digest(token)]=(now+43200,username,r["revision"],password_digest(r["password"]),bool(secure))
     return token,public_account(r)
 
 def list_users():
@@ -60,7 +77,7 @@ def save_user(username,role,enabled,password,actor,create=False):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,39}",username) or username==OWNER or username==actor:
         raise ValueError("Недопустимое имя или изменение собственной/основной учётной записи")
     if role not in ROLES or type(enabled) is not bool:raise ValueError("Некорректная роль или состояние")
-    if (create or password) and not 12<=len(password)<=256:raise ValueError("Пароль: от 12 до 256 символов")
+    if (create or password) and not 15<=len(password)<=256:raise ValueError("Пароль: от 15 до 256 символов")
     hashed=password_hash(password) if password else None
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -83,14 +100,28 @@ def set_password(password):
     with connect() as db:
         db.execute("INSERT INTO admin VALUES (1,?) ON CONFLICT(id) DO UPDATE SET password=excluded.password",(password_hash(password),))
 
+cipher_lock=threading.Lock()
 def cipher():
     p=DATA_DIR/"master.key"
-    try:
-        with p.open("xb") as f:
-            f.write(Fernet.generate_key())
-    except FileExistsError:
-        pass
-    return Fernet(p.read_bytes())
+    with cipher_lock:
+        if not p.exists():
+            # Refuse to silently replace a missing encryption key for existing secrets.
+            with connect() as c:
+                has_devices=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").fetchone()
+                existing=has_devices and c.execute("SELECT 1 FROM devices WHERE local_key IS NOT NULL LIMIT 1").fetchone()
+            if existing or any(DATA_DIR.glob("*.enc")):raise RuntimeError("Ключ хранилища отсутствует; требуется восстановление резервной копии")
+            fd,tmp=tempfile.mkstemp(dir=DATA_DIR,prefix=".master-")
+            try:
+                with os.fdopen(fd,"wb") as out:
+                    out.write(Fernet.generate_key());out.flush();os.fsync(out.fileno())
+                try:os.link(tmp,p)
+                except FileExistsError:pass
+            finally:os.unlink(tmp)
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+        with os.fdopen(fd,"rb") as key_file:
+            st=os.fstat(key_file.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:raise RuntimeError("Небезопасные права ключа хранилища")
+            return Fernet(key_file.read(128))
 
 sessions={}
 attempts=[]
@@ -103,12 +134,19 @@ def permit_login():
         attempts.append(now)
         return True
 
-def principal(token):
+def token_digest(token):
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+def password_digest(stored):
+    return hashlib.sha256(stored.encode()).hexdigest()
+
+def principal(token,secure=None):
+    if not token or len(token)>128:return None
     with lock:
-        s=sessions.get(token)
-        if not s or s[0]<=time.monotonic():return None
+        s=sessions.get(token_digest(token))
+        if not s or s[0]<=time.monotonic() or (secure is not None and s[4]!=secure):return None
     with connect() as c:r=account(c,s[1])
-    if not r or not r["enabled"] or r["revision"]!=s[2] or not hmac.compare_digest(r["password"],s[3]):
+    if not r or not r["enabled"] or r["revision"]!=s[2] or not hmac.compare_digest(password_digest(r["password"]),s[3]):
         revoke(token);return None
     return public_account(r)
 
@@ -116,4 +154,5 @@ def valid(token):
     return principal(token) is not None
 
 def revoke(token):
-    with lock:sessions.pop(token,None)
+    if token:
+        with lock:sessions.pop(token_digest(token),None)

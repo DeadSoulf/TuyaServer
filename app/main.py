@@ -6,7 +6,8 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
 from . import sys_settings, mobile, favorites
-import threading, json, os
+import threading, json, os, hashlib, base64, re, ipaddress
+from urllib.parse import urlsplit
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from .config import ROOT, VERSION
@@ -41,17 +42,50 @@ app=FastAPI(title="TuyaServer",version=VERSION,lifespan=lifespan,docs_url=None,r
 async def invalid(request, exc):
     return JSONResponse({"detail":"Некорректные поля запроса"},status_code=422)
 
+def rendered_home():
+    return (ROOT/"app"/"index.html").read_text(encoding="utf-8").replace("__TUYA_VERSION__",VERSION)
+
+# Exact inline script is trusted; injected inline scripts and event handlers are not.
+SCRIPT_HASH=base64.b64encode(hashlib.sha256(re.search(r"<script>([\s\S]*?)</script>",rendered_home()).group(1).encode()).digest()).decode()
+REQUIRE_HTTPS=os.getenv("TUYA_REQUIRE_HTTPS")=="1"
+def secure_transport(request):
+    return request.url.scheme=="https"
+
+def local_ssh_transport(request):
+    try:
+        return bool(request.client and ipaddress.ip_address(request.client.host).is_loopback and request.url.hostname in ("localhost","127.0.0.1","::1"))
+    except ValueError:return False
+
+def secret_transport(request):
+    return secure_transport(request) or local_ssh_transport(request)
+
+def require_secret_transport(request):
+    if not secret_transport(request):raise HTTPException(403,"Для ввода ключей и новых паролей используйте HTTPS или локальный SSH-туннель.")
+
+def same_origin(request):
+    origin=request.headers.get("origin")
+    if request.headers.get("sec-fetch-site")=="cross-site":return False
+    if not origin:return True
+    try:
+        u=urlsplit(origin)
+        return u.scheme==request.url.scheme and u.netloc.lower()==request.url.netloc.lower() and not u.path and not u.query and not u.fragment
+    except ValueError:return False
+
 @app.middleware("http")
 async def headers(request, call_next):
-    if request.method=="POST" and (request.headers.get("x-tuya-request")!="1" or not request.headers.get("content-type","").startswith("application/json")):
-        from fastapi.responses import JSONResponse
+    if REQUIRE_HTTPS and not secure_transport(request) and request.url.path!="/api/health":
+        response=JSONResponse({"detail":"Требуется HTTPS"},status_code=403)
+    elif request.method=="POST" and (request.headers.get("x-tuya-request")!="1" or request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json" or not same_origin(request)):
         response=JSONResponse({"detail":"Некорректный запрос"},status_code=403)
     else:
         response=await call_next(request)
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["X-Frame-Options"]="DENY"
-    response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self' 'sha256-"+SCRIPT_HASH+"'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
+    if secure_transport(request) and REQUIRE_HTTPS:response.headers["Strict-Transport-Security"]="max-age=31536000"
     return response
 
 # All non-admin access is deny-by-default, using matched route templates.
@@ -59,7 +93,7 @@ READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account
 COMMON_POST={"/api/logout","/api/favorites"}
 OPERATOR_POST={"/api/devices/{did}/switch","/api/zigbee/{did}/relay-switch","/api/devices/{did}/status","/api/zigbee/{did}/read"}
 def require(request:Request):
-    user=auth.principal(request.cookies.get("tuya_session"))
+    user=auth.principal(request.cookies.get("tuya_session"),secure_transport(request))
     if not user:raise HTTPException(401,"Требуется вход")
     route=request.scope["route"].path
     if user["role"]!="admin":
@@ -68,7 +102,12 @@ def require(request:Request):
     request.state.user=user
     return user
 
+def public_dps(values,profile):
+    # Exact TO-Q-SYS-JWT DP106 is a device password; never send it to any client.
+    return {k:v for k,v in (values or {}).items() if not (profile=="smart_meter" and k=="106")}
+
 def redact_device(row,role):
+    row={**row,"dps":public_dps(row.get("dps"),(row.get("profile") or {}).get("kind"))}
     if role=="admin":return row
     # No raw secret/unknown DP, mappings, local addresses or technical settings for other roles.
     r=dict(row);p=dict(r.get("profile") or {})
@@ -90,7 +129,7 @@ def redact_zigbee(data,role):
 
 @app.get("/",response_class=HTMLResponse)
 def home():
-    return (ROOT/"app"/"index.html").read_text(encoding="utf-8").replace("__TUYA_VERSION__",VERSION)
+    return rendered_home()
 
 @app.get("/manifest.webmanifest")
 def mobile_manifest():
@@ -107,8 +146,8 @@ def health():
 
 @app.get("/api/session")
 def session(request:Request):
-    user=auth.principal(request.cookies.get("tuya_session"))
-    return {"authenticated":bool(user),"user":user}
+    user=auth.principal(request.cookies.get("tuya_session"),secure_transport(request))
+    return {"authenticated":bool(user),"user":user,"secure_transport":secure_transport(request),"secret_transport":secret_transport(request)}
 
 class Login(BaseModel):
     username: Annotated[str,Field(min_length=1,max_length=40)]="admin"
@@ -117,18 +156,21 @@ class Login(BaseModel):
 @app.post("/api/login")
 def login(body:Login, request:Request,response:Response):
     if not auth.permit_login(): raise HTTPException(429,"Подождите минуту")
-    result=auth.authenticate(body.username,body.password)
+    result=auth.authenticate(body.username,body.password,secure=secure_transport(request))
     if not result:raise HTTPException(401,"Неверный логин или пароль")
     token,user=result
+    old_token=request.cookies.get("tuya_session")
+    if old_token:
+        smartlife.cancel(old_token);auth.revoke(old_token)
     response.set_cookie("tuya_session",token,httponly=True,samesite="strict",secure=request.url.scheme=="https",max_age=43200)
     db.event("Вход пользователя: "+user["username"])
-    return {"ok":True,"user":user}
+    return {"ok":True,"user":user,"secure_transport":secure_transport(request),"secret_transport":secret_transport(request)}
 
 @app.post("/api/logout",dependencies=[Depends(require)])
 def logout(request:Request,response:Response):
     smartlife.cancel(request.cookies.get("tuya_session"))
     auth.revoke(request.cookies.get("tuya_session"))
-    response.delete_cookie("tuya_session")
+    response.delete_cookie("tuya_session",httponly=True,samesite="strict",secure=secure_transport(request))
     return {"ok":True}
 
 @app.get("/api/diagnostics",dependencies=[Depends(require)])
@@ -162,7 +204,8 @@ class Device(BaseModel):
     local_key: Annotated[str,Field(max_length=64)]=""
 
 @app.post("/api/devices",dependencies=[Depends(require)])
-def save(body:Device):
+def save(body:Device,request:Request):
+    if body.local_key:require_secret_transport(request)
     if not tuya.address_ok(body.address) or body.version not in tuya.VERSIONS:
         raise HTTPException(400,"IP вне разрешённой сети или неверная версия")
     if body.local_key and len(body.local_key.encode())!=16:
@@ -190,6 +233,7 @@ def status(did:str,request:Request):
     try:
         result=registry.refresh_manual(did)
         if request.state.user["role"]!="admin":result.pop("dps",None)
+        else:result["dps"]=public_dps(result.get("dps"),"smart_meter" if r.get("product")=="npz3qtdolailwnw3" and r.get("model")=="TO-Q-SYS-JWT" else "")
         return result
     except Exception: raise HTTPException(502,"Нет корректного ответа. Проверьте IP, версию, Local Key и доступность.")
 
@@ -204,7 +248,8 @@ class ImportBody(BaseModel):
     devices: Annotated[list[dict],Field(max_length=1000)]
 
 @app.post("/api/import",dependencies=[Depends(require)])
-def import_devices(body:ImportBody):
+def import_devices(body:ImportBody,request:Request):
+    require_secret_transport(request)
     return registry.import_keys(body.devices)
 
 @app.post("/api/devices/{did}/delete",dependencies=[Depends(require)])
@@ -269,7 +314,7 @@ def switch(did:str,body:SwitchValue,request:Request):
             db.event("Команда Wi-Fi не подтверждена: "+did)
             raise HTTPException(502,"Команда не подтверждена. Проверьте фактическое состояние.")
         db.event("Команда подтверждена: "+did+" DP "+dp)
-        return {"dps":result if request.state.user["role"]=="admin" else {dp:result[dp]}}
+        return {"dps":public_dps(result,"smart_meter" if dp=="16" else "") if request.state.user["role"]=="admin" else {dp:result[dp]}}
 
 class FactorySetting(BaseModel):
     dp: Annotated[str,Field(pattern=r"^[1-9][0-9]{0,2}$")]
@@ -305,12 +350,14 @@ class SmartLifeCode(BaseModel):
 
 @app.post("/api/smartlife/start",dependencies=[Depends(require)])
 def smartlife_start(body:SmartLifeCode,request:Request):
+    require_secret_transport(request)
     try: return smartlife.start(request.cookies.get("tuya_session"),body.user_code.strip())
     except ValueError as e: raise HTTPException(400,str(e))
     except Exception: raise HTTPException(502,"Не удалось получить QR-код от Tuya. Проверьте User Code и доступ в интернет.")
 
 @app.post("/api/smartlife/finish",dependencies=[Depends(require)])
 def smartlife_finish(request:Request):
+    require_secret_transport(request)
     try: return smartlife.finish(request.cookies.get("tuya_session"))
     except ValueError as e: raise HTTPException(400,str(e))
     except RuntimeError as e: raise HTTPException(502,str(e))
@@ -652,6 +699,7 @@ def users_list():
 
 @app.post("/api/users",dependencies=[Depends(require)])
 def users_save(body:UserBody,request:Request):
+    if body.create or body.password:require_secret_transport(request)
     actor=request.state.user["username"]
     try:result=auth.save_user(**body.model_dump(),actor=actor)
     except ValueError as e:raise HTTPException(400,str(e))
