@@ -6,7 +6,7 @@ use std::path::Path;
 fn principal(app:&App,c:&Connection,t:&str)->std::result::Result<PublicAccount,ApiError>{
     app.sessions.principal(c,t).map_err(internal)?.ok_or_else(unauthorized)
 }
-fn cloud(app:&App,c:&Connection,user:&str)->Option<Value>{
+pub(in crate::http) fn cloud(app:&App,c:&Connection,user:&str)->Option<Value>{
     let (key,path)=app.cloud.as_ref()?;
     let vault=crate::vault::Vault::open(key).ok()?;
     crate::cloud_cache::inventory_in(c,&vault,path,user).ok()
@@ -109,11 +109,11 @@ macro_rules! handler{($n:ident,$v:ident)=>{async fn $n(State(a):State<Shared>,h:
 handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Favorite{source:String,enabled:bool}
-fn source_valid(s:&str)->bool{
+pub(in crate::http) struct Favorite{source:String,enabled:bool}
+pub(in crate::http) fn source_valid(s:&str)->bool{
     let id=|v:&str|!v.is_empty()&&v.len()<=128&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
     if let Some(v)=s.strip_prefix("wifi:").or_else(||s.strip_prefix("yandex:")){return id(v)}
-    s.strip_prefix("zigbee:").and_then(|v|v.split_once('/')).is_some_and(|(a,b)|id(a)&&id(b))
+    s.strip_prefix("zigbee:").and_then(|v|v.split_once('/')).is_some_and(|(a,b)|id(a)&&!b.is_empty()&&b.len()<=128&&b.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'|b':')))
 }
 pub(super) fn favorites_list(c:&Connection,u:&PublicAccount,p:&Policy)->Result<Value>{
     let mut q=c.prepare(if u.owner{"SELECT source FROM device_favorites WHERE ?1='admin' ORDER BY source"}else{"SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"})?;
@@ -135,23 +135,28 @@ async fn favorite_save(State(app):State<Shared>,h:HeaderMap,Json(body):Json<Favo
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=principal(app,&tx,&t)?;
-        let p=Policy::load(&tx,&u.username).map_err(internal)?;
+        let result=favorite_in(app,&tx,&u,body)?;
+        tx.commit().map_err(internal)?;Ok(result)
+    }).await
+}
+pub(in crate::http) fn favorite_in(app:&App,c:&Connection,u:&PublicAccount,body:Favorite)->ApiResult{
+    if !source_valid(&body.source){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный идентификатор"))}
+        let p=Policy::load(c,&u.username).map_err(internal)?;
         if !p.can_view(&body.source){return Err(ApiError(StatusCode::FORBIDDEN,"Нет доступа к устройству"))}
         if body.enabled{
-            let exists=if body.source.starts_with("yandex:"){cloud(app,&tx,&u.username).and_then(|v|v["devices"].as_array().cloned()).is_some_and(|a|a.iter().any(|v|v["id"]==body.source))}
-            else{known_local(&tx,&body.source).map_err(internal)?};
+            let exists=if body.source.starts_with("yandex:"){cloud(app,c,&u.username).and_then(|v|v["devices"].as_array().cloned()).is_some_and(|a|a.iter().any(|v|v["id"]==body.source))}
+            else{known_local(c,&body.source).map_err(internal)?};
             if !exists{return Err(ApiError(StatusCode::NOT_FOUND,"Устройство не найдено"))}
         }
         if u.owner{
-            if body.enabled{tx.execute("INSERT OR IGNORE INTO device_favorites(source) VALUES(?1)",[&body.source])}
-            else{tx.execute("DELETE FROM device_favorites WHERE source=?1",[&body.source])}
+            if body.enabled{c.execute("INSERT OR IGNORE INTO device_favorites(source) VALUES(?1)",[&body.source])}
+            else{c.execute("DELETE FROM device_favorites WHERE source=?1",[&body.source])}
         }else if body.enabled{
             // Explicit duplicate check also preserves compatibility with old fixture schemas.
-            tx.execute("INSERT INTO user_favorites(username,source) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM user_favorites WHERE username=?1 AND source=?2)",params![u.username,body.source])
-        }else{tx.execute("DELETE FROM user_favorites WHERE username=?1 AND source=?2",params![u.username,body.source])}.map_err(internal)?;
-        let result=favorites_list(&tx,&u,&p).map_err(internal)?;
-        tx.commit().map_err(internal)?;Ok(Json(result))
-    }).await
+            c.execute("INSERT INTO user_favorites(username,source) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM user_favorites WHERE username=?1 AND source=?2)",params![u.username,body.source])
+        }else{c.execute("DELETE FROM user_favorites WHERE username=?1 AND source=?2",params![u.username,body.source])}.map_err(internal)?;
+        let result=favorites_list(c,u,&p).map_err(internal)?;
+        Ok(Json(result))
 }
 pub(super) fn preference_lock(db:&Path,pilot:bool)->Result<Option<std::fs::File>>{
     if std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1")&&std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()!=Ok("1"){return Ok(None)}

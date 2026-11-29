@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         for route in ["favorites","device-order","card-preferences","timezone","energy","climate"]:
             req("/api/"+route,headers=wh)
         req("/api/devices",{"id":"test"},wh,501)
-        req("/api/energy/consumption",headers=wh,status=501)
+        req("/api/energy/consumption",headers=wh)
         req("/api/v1/auth/session",headers={"Authorization":"Bearer "+wt},status=401)
         mobile=req("/api/v1/auth/login",login)[0]["access_token"]
         assert not req("/api/session",headers={"Cookie":"tuya_session="+mobile})[0]["authenticated"]
@@ -128,6 +128,55 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         assert req("/api/timezone",{"timezone":old},ah)[0]["timezone"]==old
         req("/api/device-labels",{"source":allowed,"alias":"Rust synthetic alias","location":"Test"},ah)
         assert next(d for d in req("/api/devices",headers=ah)[0] if d["source_key"]==allowed)["display_name"]=="Rust synthetic alias"
+        assert "UTC" in req("/api/timezone?options=1",headers=ah)[0]["options"]
+        assert "options" not in req("/api/timezone?options=1",headers=wh)[0]
+        order=req("/api/device-order",headers=ah)[0]
+        new_order=[allowed] if order["order"]!=[allowed] else []
+        update=req("/api/device-order",{"order":new_order,"revision":order["revision"]},ah)[0]
+        assert update["order"]==new_order and update["revision"]==order["revision"]+1
+        req("/api/device-order",{"order":new_order,"revision":order["revision"]},ah,409)
+        req("/api/device-order",{"order":new_order,"revision":update["revision"]},wh,403)
+        req("/api/device-order",{"order":[allowed,allowed],"revision":update["revision"]},ah,400)
+        cards=req("/api/card-preferences",headers=ah)[0]["cards"]
+        card=cards.get(allowed,{"revision":0,"hidden":None})
+        fields=["dp:1","relay"] if card["hidden"]!=["dp:1","relay"] else []
+        c=req("/api/card-preferences",{"source":allowed,"hidden":fields,"revision":card["revision"]},ah)[0]
+        assert c["hidden"]==fields and c["revision"]==card["revision"]+1
+        req("/api/card-preferences",{"source":allowed,"hidden":fields,"revision":card["revision"]},ah,409)
+        req("/api/card-preferences",{"source":allowed,"hidden":["<script>"],"revision":c["revision"]},ah,400)
+        with sqlite3.connect(db) as con:
+            before=con.execute("SELECT source FROM device_favorites ORDER BY source").fetchall()
+        assert req("/api/favorites",{"source":allowed,"enabled":True},wh)[0]["sources"]==[allowed]
+        req("/api/favorites",{"source":"wifi:unknown","enabled":True},wh,403)
+        assert req("/api/favorites",{"source":allowed,"enabled":False},wh)[0]["sources"]==[]
+        with sqlite3.connect(db) as con:
+            assert con.execute("SELECT source FROM device_favorites ORDER BY source").fetchall()==before
+        user="rust_new_user"
+        create={"username":user,"role":"operator","enabled":True,"password":"RustNewUserPasswordOnly","create":True}
+        req("/api/users",create,wh,403)
+        req("/api/users",dict(create,username="admin"),ah,400)
+        req("/api/users",create,ah)
+        req("/api/users",create,ah,409)
+        with sqlite3.connect(db) as con:
+            stored=con.execute("SELECT password FROM users WHERE username=?",(user,)).fetchone()[0]
+        scheme,salt,digest=stored.split(":");assert scheme=="scrypt-v2"
+        assert hashlib.scrypt(create["password"].encode(),salt=bytes.fromhex(salt),n=32768,r=8,p=3,maxmem=64*1024*1024).hex()==digest
+        family=req("/api/family-access?username="+user,headers=ah)[0]
+        assert family["grants"]=={} and family["role"]=="operator"
+        g={"username":user,"revision":family["revision"],"grants":{allowed:"view"}}
+        req("/api/family-access",dict(g,grants={allowed:"control"}),ah,403)
+        req("/api/family-access",g,ah)
+        req("/api/family-access",g,ah,409)
+        assert req("/api/family-access?username="+user,headers=ah)[0]["grants"]=={allowed:"view"}
+        token=req("/api/v1/auth/login",{"username":user,"password":create["password"]})[0]["access_token"]
+        th={"Authorization":"Bearer "+token}
+        assert [d["id"] for d in req("/api/v1/devices",headers=th)[0]["devices"]]==[allowed]
+        req("/api/users",{"username":user,"role":"viewer","enabled":False},ah)
+        req("/api/v1/auth/session",headers=th,status=401)
+        assert req("/api/mobile-sessions/revoke",{},ah)[0]["revoked"]>=1
+        req("/api/v1/auth/session",headers={"Authorization":"Bearer "+mobile},status=401)
+        assert req("/api/session",headers=ah)[0]["authenticated"]
+        print("SETTINGS TLS PASS: order/card CAS, per-user favorites, timezone options, scrypt compatibility, family ACL, no new control grants, revocation")
         print("ADMIN TLS PASS: scenarios, zero commands, alerts CRUD, timezone, labels, viewer denial")
         req("/api/logout",{},wh)
         assert not req("/api/session",headers=wh)[0]["authenticated"]

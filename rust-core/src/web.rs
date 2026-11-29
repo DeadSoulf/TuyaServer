@@ -2,6 +2,7 @@
 //! The existing UI is rendered from a trusted local asset; unsupported routes fail closed.
 use super::*;
 #[path="web_admin.rs"]mod administration;
+#[path="web_settings.rs"]mod settings;
 use crate::{access::Policy,auth::Audience};
 use axum::{extract::Request,response::Html};
 use base64ct::{Base64,Encoding};
@@ -115,7 +116,7 @@ async fn logout(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->std::
     r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_static("tuya_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"));
     Ok(r)
 }
-#[derive(Clone,Copy)]enum Read{Devices,Zigbee,Live,Favorites,Order,Preferences,Timezone,Events,Users,Diagnostics,Energy,Climate,Yandex}
+#[derive(Clone,Copy)]enum Read{Devices,Zigbee,Live,Favorites,Order,Preferences,Events,Users,Diagnostics,Energy,Climate,Yandex,Consumption}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     work(app,move|app,db|{
         // Session, role and resource projection all use a single SQLite read snapshot.
@@ -136,6 +137,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                 }
                 json!({"authorized":!devices.is_empty(),"checked_at":data["checked_at"],"devices":devices,"scope":"iot:view","sync":{"result":"waiting","interval":120,"error":null},"migration_preview":true})
             },
+            Read::Consumption=>mobile::consumption_in(&tx,&policy,jiff::Timestamp::now().as_second())?,
             Read::Energy=>inventory::energy(&tx,&policy)?,
             Read::Climate=>mobile::climate_in(app,&tx,&policy,&u.username)?,
             Read::Devices=>inventory::wifi(&tx,&policy)?,
@@ -158,7 +160,6 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                 for row in rows{let(s,h,r)=row.map_err(internal)?;if policy.can_view(&s){let h=match h{Some(h)=>serde_json::to_value(serde_json::from_str::<Vec<String>>(&h).map_err(internal)?).map_err(internal)?,None=>Value::Null};cards.insert(s,json!({"hidden":h,"revision":r}));}}
                 json!({"cards":cards})
             },
-            Read::Timezone=>json!({"timezone":tx.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get::<_,String>(0)).optional().map_err(internal)?.unwrap_or("UTC".into())}),
             Read::Events=>{
                 let mut q=tx.prepare("SELECT ts,message FROM events ORDER BY id DESC LIMIT 100").map_err(internal)?;
                 let rows=q.query_map([],|r|Ok(json!({"ts":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?}))).map_err(internal)?;
@@ -180,7 +181,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     }).await
 }
 macro_rules! handler{($name:ident,$v:ident)=>{async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v).await}}}
-handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(timezone,Timezone);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(climate,Climate);handler!(yandex,Yandex);
+handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);handler!(yandex,Yandex);
 async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
@@ -198,10 +199,11 @@ pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest))
         .route("/api/health",get(health)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/devices",get(devices).post(unsupported)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
-        .route("/api/favorites",get(favorites).post(unsupported)).route("/api/device-order",get(order).post(unsupported)).route("/api/card-preferences",get(preferences).post(unsupported))
-        .route("/api/timezone",get(timezone)).route("/api/events",get(events)).route("/api/users",get(users).post(unsupported)).route("/api/diagnostics",get(diagnostics))
-        .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
+        .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
+        .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
+        .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .merge(administration::routes())
+        .merge(settings::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

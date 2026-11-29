@@ -1,0 +1,198 @@
+//! Shared UI settings and household account management, only in the isolated web pilot.
+use super::*;
+use rusqlite::{params,TransactionBehavior};
+use std::collections::{BTreeMap,BTreeSet};
+use crate::auth::PublicAccount;
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Order{order:Vec<String>,revision:i64}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Card{source:String,hidden:Option<Vec<String>>,revision:i64}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct User{username:String,role:String,#[serde(default="yes")]enabled:bool,#[serde(default)]password:String,#[serde(default)]create:bool}
+fn yes()->bool{true}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Grants{username:String,revision:i64,grants:BTreeMap<String,String>}
+#[derive(Deserialize)]
+struct Who{username:String}
+#[derive(Deserialize)]
+struct ZoneQuery{options:Option<String>}
+fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные настройки")}
+fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
+fn account(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<PublicAccount,ApiError>{principal(app,c,h)?.ok_or_else(unauth)}
+fn is_admin(u:&PublicAccount)->std::result::Result<(),ApiError>{if u.role!="admin"{Err(denied())}else{Ok(())}}
+async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+    work(app,move|app,db|{
+        let user=account(app,db.connection(),&h)?;
+        if admin_only{is_admin(&user)?}
+        if !app.admin_write||app.preference_lock.is_none(){return Err(denied())}
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
+        let u=account(app,&tx,&h)?;
+        if admin_only{is_admin(&u)?}
+        let result=f(app,&tx,&u)?;
+        tx.commit().map_err(internal)?;Ok(result)
+    }).await
+}
+fn known(app:&App,c:&Connection,u:&PublicAccount,s:&str)->std::result::Result<bool,ApiError>{
+    if s.starts_with("yandex:"){
+        Ok(mobile::cloud(app,c,&u.username).and_then(|v|v["devices"].as_array().cloned()).is_some_and(|a|a.iter().any(|v|v["id"]==s)))
+    }else{mobile::known_local(c,s).map_err(internal)}
+}
+fn valid_field(s:&str)->bool{
+    if s.is_empty()||s.len()>160{return false}
+    let digits=|v:&str|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_digit());
+    if matches!(s,"relay"|"raw"|"count"){return true}
+    if let Some(v)=s.strip_prefix("detail:"){return digits(v)}
+    if let Some(v)=s.strip_prefix("dp:"){return match v.split_once('.') {
+        Some((a,b))=>digits(a)&&!b.is_empty()&&b.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'),
+        None=>digits(v)
+    }}
+    s.strip_prefix("cloud:").is_some_and(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b':'|b'-')))
+}
+async fn order_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Order>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|{
+        if b.revision<0||b.order.len()>2000||b.order.iter().collect::<BTreeSet<_>>().len()!=b.order.len(){return Err(bad())}
+        let (raw,rev):(String,i64)=c.query_row("SELECT keys_json,revision FROM device_order WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.unwrap_or(("[]".into(),0));
+        if b.revision!=rev{return Err(conflict())}
+        for s in &b.order{if !mobile::source_valid(s)||!known(app,c,u,s)?{return Err(bad())}}
+        let old:Vec<String>=serde_json::from_str(&raw).map_err(internal)?;
+        let new=if old!=b.order{
+            let new=rev.checked_add(1).ok_or_else(bad)?;
+            c.execute("INSERT INTO device_order(id,keys_json,revision) VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET keys_json=excluded.keys_json,revision=excluded.revision",params![serde_json::to_string(&b.order).map_err(internal)?,new]).map_err(internal)?;new
+        }else{rev};
+        Ok(Json(json!({"order":b.order,"revision":new})))
+    }).await
+}
+async fn card_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Card>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|{
+        if b.revision<0||!mobile::source_valid(&b.source)||!known(app,c,u,&b.source)?{return Err(bad())}
+        if let Some(v)=&mut b.hidden{
+            if v.len()>500||v.iter().collect::<BTreeSet<_>>().len()!=v.len()||v.iter().any(|s|!valid_field(s)){return Err(bad())}v.sort();
+        }
+        let (raw,rev):(Option<String>,i64)=c.query_row("SELECT hidden_json,revision FROM card_preferences WHERE source=?1",[&b.source],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.unwrap_or((None,0));
+        if b.revision!=rev{return Err(conflict())}
+        let old:Option<Vec<String>>=raw.map(|s|serde_json::from_str(&s)).transpose().map_err(internal)?;
+        let new=if old!=b.hidden{
+            let new=rev.checked_add(1).ok_or_else(bad)?;
+            let raw=b.hidden.as_ref().map(serde_json::to_string).transpose().map_err(internal)?;
+            c.execute("INSERT INTO card_preferences(source,hidden_json,revision) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET hidden_json=excluded.hidden_json,revision=excluded.revision",params![b.source,raw,new]).map_err(internal)?;new
+        }else{rev};
+        Ok(Json(json!({"source":b.source,"hidden":b.hidden,"revision":new})))
+    }).await
+}
+async fn favorite(State(app):State<Shared>,h:HeaderMap,Json(b):Json<mobile::Favorite>)->ApiResult{
+    mutate(app,h,false,move|app,c,u|mobile::favorite_in(app,c,u,b)).await
+}
+fn username(s:&str)->bool{(3..=40).contains(&s.len())&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'_'|b'.'|b'-'))}
+async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)->ApiResult{
+    // Scrypt runs within bounded blocking worker before acquiring SQLite writer.
+    work(app,move|app,db|{
+        let u=account(app,db.connection(),&h)?;is_admin(&u)?;
+        if !app.admin_write||app.preference_lock.is_none(){return Err(denied())}
+        b.username=b.username.trim().to_ascii_lowercase();
+        if !username(&b.username)||b.username=="admin"||b.username==u.username||!matches!(b.role.as_str(),"admin"|"operator"|"viewer")||
+            (b.create||!b.password.is_empty())&&!(15..=256).contains(&b.password.chars().count()){return Err(bad())}
+        let password=zeroize::Zeroizing::new(std::mem::take(&mut b.password));
+        let hash=if password.is_empty(){None}else{Some(crate::auth::hash_password(&password).map_err(internal)?)};
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
+        let actor=account(app,&tx,&h)?;is_admin(&actor)?;if actor.username==b.username{return Err(denied())}
+        let old:Option<String>=tx.query_row("SELECT role FROM users WHERE username=?1",[&b.username],|r|r.get(0)).optional().map_err(internal)?;
+        if b.create{
+            if old.is_some(){return Err(conflict())}
+            if tx.query_row("SELECT count(*) FROM users",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=100{return Err(bad())}
+            tx.execute("INSERT INTO users(username,role,enabled,password,revision) VALUES(?1,?2,?3,?4,1)",params![b.username,b.role,b.enabled,hash]).map_err(internal)?;
+        }else{
+            let old=old.ok_or_else(bad)?;
+            tx.execute("UPDATE users SET role=?2,enabled=?3,password=COALESCE(?4,password),revision=revision+1 WHERE username=?1",params![b.username,b.role,b.enabled,hash]).map_err(internal)?;
+            if old!=b.role{
+                if old=="admin"||b.role=="admin"{tx.execute("DELETE FROM family_access WHERE username=?1",[&b.username]).map_err(internal)?;}
+                else if b.role=="viewer"{tx.execute("UPDATE family_access SET level='view' WHERE username=?1",[&b.username]).map_err(internal)?;}
+            }
+        }
+        tx.commit().map_err(internal)?;
+        app.sessions.revoke_user(&b.username).map_err(internal)?;
+        Ok(Json(json!({"ok":true})))
+    }).await
+}
+fn grants(c:&Connection,user:&str)->Result<BTreeMap<String,String>>{
+    let mut q=c.prepare("SELECT source,level FROM family_access WHERE username=?1")?;
+    let r=q.query_map([user],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+    Ok(r.collect::<rusqlite::Result<_>>()?)
+}
+fn member(c:&Connection,name:&str)->std::result::Result<(String,i64),ApiError>{
+    if !username(name)||name=="admin"{return Err(bad())}
+    let r:Option<(String,i64)>=c.query_row("SELECT role,revision FROM users WHERE username=?1",[name],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+    r.filter(|(role,_)|matches!(role.as_str(),"operator"|"viewer")).ok_or_else(bad)
+}
+async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=account(app,&tx,&h)?;is_admin(&u)?;
+        let (role,revision)=member(&tx,&q.username)?;
+        let p=Policy::load(&tx,&u.username).map_err(internal)?;
+        let wifi=inventory::wifi(&tx,&p)?;let zig=inventory::zigbee(&tx,&p)?;
+        let mut devices=vec![];
+        for rows in [wifi.as_array().unwrap(),zig["nodes"].as_array().unwrap()]{
+            for d in rows{
+                if d["source_key"].as_str().is_some_and(mobile::source_valid){
+                    devices.push(json!({"source":d["source_key"],"name":d["display_name"],"location":d["display_location"],"switch_available":false}))
+                }
+            }
+        }
+        if let Some(v)=mobile::cloud(app,&tx,&u.username){
+            for d in v["devices"].as_array().into_iter().flatten(){devices.push(json!({"source":d["id"],"name":d["name"],"location":d["location"],"switch_available":false}))}
+        }
+        let v=json!({"username":q.username,"role":role,"revision":revision,"grants":grants(&tx,&q.username).map_err(internal)?,"devices":devices});
+        tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
+async fn family_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|{
+        let (role,rev)=member(c,&b.username)?;
+        if b.username==u.username||b.grants.len()>2000||b.revision<0{return Err(bad())}
+        if b.revision!=rev{return Err(conflict())}
+        let old=grants(c,&b.username).map_err(internal)?;
+        for(s,v)in &b.grants{
+            if !mobile::source_valid(s)||!matches!(v.as_str(),"view"|"control"){return Err(bad())}
+            // Do not add control grants while physical control is not enabled.
+            if v=="control"&&(role!="operator"||old.get(s)!=Some(v)){return Err(denied())}
+            if old.get(s)!=Some(v)&&!known(app,c,u,s)?{return Err(bad())}
+        }
+        c.execute("DELETE FROM family_access WHERE username=?1",[&b.username]).map_err(internal)?;
+        for(s,v)in b.grants{c.execute("INSERT INTO family_access(username,source,level) VALUES(?1,?2,?3)",params![b.username,s,v]).map_err(internal)?;}
+        c.execute("UPDATE users SET revision=revision+1 WHERE username=?1",[&b.username]).map_err(internal)?;
+        Ok(Json(json!({"ok":true})))
+    }).await
+}
+async fn zones(State(app):State<Shared>,h:HeaderMap,Query(q):Query<ZoneQuery>)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=account(app,&tx,&h)?;
+        let mut v=json!({"timezone":crate::automation::timezone(&tx).map_err(internal)?});
+        if u.role=="admin"&&q.options.as_deref()==Some("1"){
+            let mut options:Vec<String>=jiff::tz::db().available().map(|s|s.to_string()).filter(|s|s=="UTC"||s.contains('/')&&!s.starts_with("posix/")&&!s.starts_with("right/")).collect();
+            options.push("UTC".into());options.sort();options.dedup();v["options"]=json!(options);
+        }
+        tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
+async fn revoke_mobile(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        is_admin(&account(app,db.connection(),&h)?)?;
+        Ok(Json(json!({"revoked":app.sessions.revoke_mobile().map_err(internal)?})))
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{
+    Router::new().route("/api/device-order",post(order_save)).route("/api/card-preferences",post(card_save)).route("/api/favorites",post(favorite))
+        .route("/api/users",post(user_save)).route("/api/family-access",get(family_get).post(family_save))
+        .route("/api/timezone",get(zones)).route("/api/mobile-sessions/revoke",post(revoke_mobile))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn field_and_username_validation(){
+        for s in ["dp:6.power","dp:16","cloud:temperature","relay","detail:1"]{assert!(valid_field(s))}
+        for s in ["dp:","dp:1.","cloud:","detail:x","<script>","dp:1.a.b"]{assert!(!valid_field(s))}
+        assert!(username("test.user-1"));assert!(!username("A_bad"));assert!(!username("a"));assert!(!username("a/b"));
+    }
+}

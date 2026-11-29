@@ -69,10 +69,10 @@ change!(alert_remove,AlertId,b,|c,b:AlertId|a::alert_change(c,"remove",Some(b.ru
 change!(alert_ack,Ack,b,|c,b:Ack|a::alert_change(c,"ack",b.event_id,None));
 change!(timezone_save,Zone,b,|c,b:Zone|a::timezone_save(c,&b.timezone,now()));
 change!(label_save,Label,b,|c:&Connection,b:Label|{
-    if b.alias.chars().count()>100||b.location.chars().count()>100||b.source.len()>300{anyhow::bail!("invalid label")}
+    if b.alias.chars().count()>100||b.location.chars().count()>100||b.source.len()>300||b.alias.chars().chain(b.location.chars()).any(char::is_control){anyhow::bail!("invalid label")}
     if !mobile::known_local(c,&b.source)?{anyhow::bail!("unknown source")}
-    c.execute("INSERT INTO device_labels(source,alias,location) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET alias=excluded.alias,location=excluded.location",rusqlite::params![b.source,b.alias.trim(),b.location.trim()])?;
-    Ok(json!({"ok":true}))
+    if b.alias.trim().is_empty()&&b.location.trim().is_empty(){c.execute("DELETE FROM device_labels WHERE source=?1",[&b.source])?;}else{c.execute("INSERT INTO device_labels(source,alias,location) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET alias=excluded.alias,location=excluded.location",rusqlite::params![b.source,b.alias.trim(),b.location.trim()])?;}
+    Ok(json!({"ok":true,"source":b.source,"alias":b.alias.trim(),"location":b.location.trim()}))
 });
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct SmartCode{user_code:String}

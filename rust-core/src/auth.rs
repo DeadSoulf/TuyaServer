@@ -170,6 +170,13 @@ impl Sessions {
         if !valid { state.sessions.remove(&key); return Ok(None); }
         Ok(state.sessions.get(&key).map(|s| s.user.clone()))
     }
+    pub(crate) fn revoke_user(&self,user:&str)->Result<()>{
+        self.state()?.sessions.retain(|_,s|s.user.username!=user);Ok(())
+    }
+    pub(crate) fn revoke_mobile(&self)->Result<usize>{
+        let mut state=self.state()?;let n=state.sessions.len();
+        state.sessions.retain(|_,s|s.audience!=Audience::Mobile);Ok(n-state.sessions.len())
+    }
     pub(crate) fn revoke(&self, token: &str) -> Result<()> {
         self.revoke_for(token,Audience::Mobile)
     }
@@ -184,6 +191,14 @@ impl Sessions {
 use scrypt::{scrypt, Params};
 use subtle::ConstantTimeEq;
 
+pub(crate) fn hash_password(password:&str)->Result<String>{
+    if !(15..=256).contains(&password.chars().count()){anyhow::bail!("invalid password length")}
+    let mut salt=[0u8;16];getrandom::getrandom(&mut salt).map_err(|_|anyhow::anyhow!("random source failed"))?;
+    let params=Params::new(15,8,3,64).map_err(|_|anyhow::anyhow!("invalid scrypt parameters"))?;
+    let mut hash=zeroize::Zeroizing::new([0u8;64]);
+    scrypt(password.as_bytes(),&salt,&params,&mut *hash).map_err(|_|anyhow::anyhow!("password hashing failed"))?;
+    Ok(format!("scrypt-v2:{}:{}",hex::encode(salt),hex::encode(&*hash)))
+}
 pub fn verify_password(password: &str, stored: &str) -> bool {
     if password.chars().count() > 256 || stored.len() > 200 {
         return false;
