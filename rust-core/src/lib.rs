@@ -26,3 +26,7 @@ pub mod permanent;
 pub mod cloud_cache;
 
 mod control_pilot;
+
+mod sampling;
+
+mod discovery;

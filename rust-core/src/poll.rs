@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap,BTreeSet};
 use std::time::{Duration,Instant};
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub enum Kind{Meter,Local,Gateway,Relay}
-impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self::Gateway=>90,Self::Relay=>5}}}
+pub enum Kind{Meter,Local,Gateway,Relay,Climate}
+impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self::Gateway=>90,Self::Relay=>5,Self::Climate=>900}}}
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Job{pub source:String,pub kind:Kind}
 #[derive(Clone,Debug)]
@@ -33,7 +33,7 @@ impl Poller{
         if let Some(e)=self.entries.get_mut(&job.source){
             if e.kind!=job.kind{return true}
             let delay=if ok{e.failures=0;e.last_ok=Some(now);e.kind.interval()}
-                else{e.failures=e.failures.saturating_add(1);15u64.saturating_mul(1u64<<e.failures.saturating_sub(1).min(5)).min(300)};
+                else{e.failures=e.failures.saturating_add(1);if e.kind==Kind::Climate{900}else{15u64.saturating_mul(1u64<<e.failures.saturating_sub(1).min(5)).min(300)}};
             e.due=now+Duration::from_secs(delay);
         }
         true

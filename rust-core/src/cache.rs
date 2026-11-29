@@ -6,8 +6,9 @@ use std::{collections::BTreeMap,path::Path,time::Duration,os::unix::fs::Metadata
 use crate::storage::SCHEMA_VERSION;
 pub(crate) struct Cache(Connection);
 pub(crate) struct Identity<'a>{pub did:&'a str,pub address:&'a str,pub version:&'a str,pub encrypted:&'a [u8],pub category:&'a str,pub model:&'a str,pub product:&'a str}
-pub(crate) enum Observation<'a>{Local(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str)}
+pub(crate) enum Observation<'a>{Local(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str),Climate(&'a str,&'a Value),ClimateFailed(&'a str)}
 impl Cache{
+    pub(crate) fn writer(&mut self)->&mut Connection{&mut self.0}
     pub fn open(path:&Path)->Result<Self>{
         let m=std::fs::symlink_metadata(path)?;
         if !m.is_file()||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("cache database must be private regular file")}
@@ -16,10 +17,18 @@ impl Cache{
         if db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?!=SCHEMA_VERSION{bail!("unsupported schema")}
         Ok(Self(db))
     }
+    pub fn prune(&mut self,now:i64)->Result<()>{
+        let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cutoff=now.saturating_sub(crate::sampling::RETENTION);
+        tx.execute("DELETE FROM energy_samples WHERE ts<?1",[cutoff])?;
+        tx.execute("DELETE FROM climate_samples WHERE ts<?1",[cutoff])?;
+        tx.commit()?;Ok(())
+    }
     pub fn apply(&mut self,id:&Identity<'_>,obs:Observation<'_>)->Result<bool>{
         let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND COALESCE(category,'')=?5 AND COALESCE(model,'')=?6 AND COALESCE(product,'')=?7)",params![id.did,id.address,id.version,id.encrypted,id.category,id.model,id.product],|r|r.get(0))?;
         if !matched{return Ok(false)}
+        let ts:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0))?;
         match obs{
             Observation::Local(dp)=>{
                 if id.category=="wg2"||!dp.is_object()||dp.as_object().is_some_and(|x|x.is_empty()){bail!("invalid local observation")}
@@ -27,6 +36,7 @@ impl Cache{
                 let mut data=dp.clone();
                 if id.model=="TO-Q-SYS-JWT"&&id.product=="npz3qtdolailwnw3"{data.as_object_mut().expect("object").remove("6");}
                 tx.execute("UPDATE devices SET connection='online',checked_at=CURRENT_TIMESTAMP,last_seen=CURRENT_TIMESTAMP,dps=?2 WHERE id=?1",params![id.did,serde_json::to_string(&data)?])?;
+                crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
             }
             Observation::LocalFailed=>{
                 if id.category=="wg2"{bail!("not local")}
@@ -50,6 +60,17 @@ impl Cache{
                 let n=tx.execute("UPDATE zigbee_nodes SET dps=?3,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=?1 AND cid=?2 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1'",params![id.did,cid,serde_json::to_string(dp)?])?;
                 if n!=1{return Ok(false)}
             }
+            Observation::Climate(cid,dp)=>{
+                if id.category!="wg2"||!dp.is_object(){bail!("invalid climate observation")}
+                let n=tx.execute("UPDATE zigbee_nodes SET dps=?3,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=?1 AND cid=?2 AND category='wsdcg' AND product='vtA4pDd6PLUZzXgZ'",params![id.did,cid,serde_json::to_string(dp)?])?;
+                if n!=1{return Ok(false)}
+                crate::sampling::climate(&tx,&format!("zigbee:{}/{}",id.did,cid),ts,dp)?;
+            }
+            Observation::ClimateFailed(cid)=>{
+                if id.category!="wg2"{bail!("not gateway")}
+                let n=tx.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=?1 AND cid=?2 AND category='wsdcg' AND product='vtA4pDd6PLUZzXgZ'",params![id.did,cid])?;
+                if n!=1{return Ok(false)}
+            }
             Observation::RelayFailed(cid)=>{
                 if id.category!="wg2"{bail!("not gateway")}
                 let n=tx.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=?1 AND cid=?2 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1'",params![id.did,cid])?;
@@ -67,7 +88,7 @@ impl Cache{
         let db=Connection::open(&path).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
-        db.execute_batch("PRAGMA user_version=22; CREATE TABLE devices(id TEXT PRIMARY KEY,address TEXT,version TEXT,local_key BLOB,category TEXT,model TEXT,product TEXT,connection TEXT,checked_at TEXT,last_seen TEXT,dps TEXT); CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,online INTEGER,seen_at TEXT,dps TEXT,read_at TEXT,read_result TEXT,category TEXT,product TEXT,PRIMARY KEY(gateway_id,cid)); CREATE TABLE zigbee_gateways(gateway_id TEXT PRIMARY KEY,checked_at TEXT,result TEXT); INSERT INTO devices VALUES('test','192.0.2.4','3.4',X'01','dlq','TO-Q-SYS-JWT','npz3qtdolailwnw3','online',NULL,NULL,NULL),('hub','192.0.2.5','3.5',X'02','wg2','','','online',NULL,NULL,NULL); INSERT INTO zigbee_nodes VALUES('hub','relay',1,NULL,NULL,NULL,NULL,'kg','LnAjU2Xj3hTvIHQ1');").unwrap();
+        db.execute_batch("PRAGMA user_version=22; CREATE TABLE devices(id TEXT PRIMARY KEY,address TEXT,version TEXT,local_key BLOB,category TEXT,model TEXT,product TEXT,connection TEXT,checked_at TEXT,last_seen TEXT,dps TEXT); CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,online INTEGER,seen_at TEXT,dps TEXT,read_at TEXT,read_result TEXT,category TEXT,product TEXT,PRIMARY KEY(gateway_id,cid)); CREATE TABLE zigbee_gateways(gateway_id TEXT PRIMARY KEY,checked_at TEXT,result TEXT); CREATE TABLE energy_samples(device_id TEXT,metric TEXT,ts INTEGER,value REAL,span_s INTEGER DEFAULT 0,PRIMARY KEY(device_id,metric,ts)); CREATE TABLE climate_samples(source_id TEXT,metric TEXT,ts INTEGER,value REAL,PRIMARY KEY(source_id,metric,ts)); INSERT INTO devices VALUES('test','192.0.2.4','3.4',X'01','dlq','TO-Q-SYS-JWT','npz3qtdolailwnw3','online',NULL,NULL,NULL),('hub','192.0.2.5','3.5',X'02','wg2','','','online',NULL,NULL,NULL); INSERT INTO zigbee_nodes VALUES('hub','relay',1,NULL,NULL,NULL,NULL,'kg','LnAjU2Xj3hTvIHQ1');").unwrap();
         let mut cache=Cache::open(&path).unwrap();
         let id=Identity{did:"test",address:"192.0.2.4",version:"3.4",encrypted:&[1],category:"dlq",model:"TO-Q-SYS-JWT",product:"npz3qtdolailwnw3"};
         assert!(cache.apply(&id,Observation::Local(&json!({"16":true,"6":"old-phase"}))).unwrap());

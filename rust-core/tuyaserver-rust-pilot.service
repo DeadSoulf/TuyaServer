@@ -1,0 +1,23 @@
+# Optional user service for an explicitly isolated Rust polling pilot.
+# Install only after preparing the private pilot directory and environment file.
+# Do not enable on boot; this intentionally conflicts with the Python controller.
+[Unit]
+Description=TuyaServer native polling pilot (isolated database)
+Conflicts=tuyaserver.service
+After=tuyaserver.service
+ConditionPathExists=%h/.local/share/tuyaserver-rust-pilot/enable-pilot
+ConditionPathExists=%h/.local/share/tuyaserver-rust-pilot/rust-pilot.sqlite
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/tuyaserver-rust-pilot
+EnvironmentFile=%h/.local/share/tuyaserver-rust-pilot/pilot.env
+ExecStart=%h/.local/share/tuyaserver-rust-pilot/tuyaserver-core poll-cache %h/.local/share/tuyaserver-rust-pilot/rust-pilot.sqlite %h/.local/share/tuyaserver-rust-pilot/master.key 0 --exclusive
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+PrivateTmp=yes
+Restart=no
+TimeoutStopSec=20s
+
+# Deliberately no [Install] section. Explicit maintenance-only start.

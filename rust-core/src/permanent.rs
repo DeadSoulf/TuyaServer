@@ -18,10 +18,13 @@ fn inventory(db:&Storage,networks:&[Network])->Result<BTreeMap<String,Endpoint>>
         let source=format!("wifi:{did}");
         out.insert(source.clone(),Endpoint{job:Job{source,kind},did:did.clone(),address:addr,version:version.clone(),category:category.clone(),model:model.clone(),product:product.clone(),encrypted:encrypted.clone(),cid:None});
         if kind==Kind::Gateway{
-            let mut q=db.connection().prepare("SELECT cid FROM zigbee_nodes WHERE gateway_id=?1 AND online=1 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1' ORDER BY cid")?;
-            for row in q.query_map([&did],|r|r.get::<_,String>(0))?{
-                let cid=row?;if !valid(&cid,true){continue}let source=format!("zigbee:{did}/{cid}");
-                out.insert(source.clone(),Endpoint{job:Job{source,kind:Kind::Relay},did:did.clone(),address:addr,version:version.clone(),category:category.clone(),model:model.clone(),product:product.clone(),encrypted:encrypted.clone(),cid:Some(cid)});
+            // Mains relays remain scheduled even if gateway scan fails or reports offline.
+            // A known battery climate sensor is polled only when explicitly online (15 min).
+            let mut q=db.connection().prepare("SELECT cid,category FROM zigbee_nodes WHERE gateway_id=?1 AND ((category='kg' AND product='LnAjU2Xj3hTvIHQ1') OR (online=1 AND category='wsdcg' AND product='vtA4pDd6PLUZzXgZ')) ORDER BY cid")?;
+            for row in q.query_map([&did],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?{
+                let (cid,cat)=row?;if !valid(&cid,true){continue}let source=format!("zigbee:{did}/{cid}");
+                let kind=if cat=="kg"{Kind::Relay}else{Kind::Climate};
+                out.insert(source.clone(),Endpoint{job:Job{source,kind},did:did.clone(),address:addr,version:version.clone(),category:category.clone(),model:model.clone(),product:product.clone(),encrypted:encrypted.clone(),cid:Some(cid)});
             }
         }
     }
@@ -52,11 +55,21 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     let start=Instant::now();let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
     if targets.is_empty(){bail!("no configured targets")}
     poll.reconcile(targets.values().map(|e|e.job.clone()),start);
-    let mut refreshed=start;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
+    let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
+    let mut recovered=0u64;
+    let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
+    let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     loop{
         let now=Instant::now();
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
+        if pruned.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(86400)){
+            let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            cache.prune(epoch)?;pruned=Some(now);
+        }
         if now.duration_since(refreshed)>=Duration::from_secs(5){
+            if let Some(discovery)=&mut discovery{
+                if discovery.recover(&db,cache.writer(),&vault,networks)?{recovered+=1;}
+            }
             targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
         }
         let Some(j)=poll.next(now)else{thread::sleep(Duration::from_millis(100));continue};
@@ -75,16 +88,25 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
                     _=>(false,cache.apply(&id,Observation::RelayFailed(cid))?),
                 }
             }
+            (Kind::Climate,Ok(key))=>{
+                let cid=e.cid.as_deref().ok_or_else(||anyhow::anyhow!("missing child"))?;
+                match read_sample(e.address,&e.version,key,Some(cid)){
+                    Ok(dp) if dp.get("103").and_then(serde_json::Value::as_i64).is_some_and(|v|(-20..=60).contains(&v))||dp.get("101").and_then(serde_json::Value::as_i64).is_some_and(|v|(0..=100).contains(&v))=>(true,cache.apply(&id,Observation::Climate(cid,&dp))?),
+                    _=>(false,cache.apply(&id,Observation::ClimateFailed(cid))?),
+                }
+            }
             (_,Ok(key))=>match read_sample(e.address,&e.version,key,None){
                 Ok(dp)=>(true,cache.apply(&id,Observation::Local(&dp))?),
                 Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
             },
             (_,Err(_))=>(false,false),
         };
-        if !applied{stale+=1}else if success{ok+=1}else{failed+=1}
+        let k=match j.kind{Kind::Meter=>"meter",Kind::Local=>"local",Kind::Gateway=>"gateway",Kind::Relay=>"relay",Kind::Climate=>"climate"};
+        let counters=stats.entry(k).or_insert([0;3]);
+        if !applied{stale+=1;counters[2]+=1}else if success{ok+=1;counters[0]+=1}else{failed+=1;counters[1]+=1}
         poll.finish(&j,success&&applied,Instant::now());
     }
-    Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len()}))
+    Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len(),"recovered_addresses":recovered,"by_kind_success_failure_skipped":stats}))
 }
 
 #[cfg(test)]

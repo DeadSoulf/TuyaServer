@@ -1,0 +1,11 @@
+# Native polling pilot: maintenance and rollback
+
+This is NOT the replacement web service. It has no web listener and never sends relay control commands. The active Python service is the production controller. The pilot writes only its private SQLite copy, never the production DB.
+
+1. Build the pinned release with `cargo test --release --locked`, `cargo build --release --locked` and the TLS smoke test. Check the dependencies against current advisories.
+2. Prepare `~/.local/share/tuyaserver-rust-pilot/` with mode 0700. Place the verified binary, a consistent SQLite backup named `rust-pilot.sqlite` (0600), and an explicitly protected copy of the existing master.key (0600); never regenerate the key. Keep credentials off GitHub. Configure the existing permitted networks in a private `pilot.env` (TUYA_NETWORKS); optional TUYA_RUST_PASSIVE_DISCOVERY=1 enables passive listening on UDP 6666/6667/7000. Keep the control flag disabled.
+3. The example user unit is intentionally not enabled and has no install target. Before launching a maintenance pilot, ensure an independent means of accessing the host, no active critical automations or dependencies, and arrange the rollback. Install the unit as `~/.config/systemd/user/tuyaserver-rust-pilot.service`, reload systemd, create the private enable-pilot marker. Stop and verify the production controller is inactive and no other controller owns the equipment. The unit's Conflicts directive prevents concurrent activation of those two units, not arbitrary processes. Start the pilot explicitly.
+4. Check logs and SQLite integrity. Do not copy pilot rows or keys back to the production database. There is no UI, full API or cloud synchronization in this pilot.
+5. Rollback: stop `tuyaserver-rust-pilot.service`, verify it is inactive, remove the enable-pilot marker, start `tuyaserver.service`. Check service active, production HTTP and authenticated functions. Retain the original database and service configuration. No boot enablement or production cutover until full parity and independent rollback have been tested.
+
+The user unit is a deployment template; it has not been started on the live system. Native address recovery currently consumes passive advertisements only; it does not issue broadcast discovery requests. Actual address changes have not been tested on hardware.

@@ -73,7 +73,7 @@ fn read(e:&Endpoint)->std::result::Result<Sample,&'static str>{
     if e.job.kind==Kind::Relay&&dp.get("1").and_then(Value::as_bool).is_none(){return Err("relay_state_not_boolean")}
     Ok(Sample::Dp(dp))
 }
-fn kind_name(k:Kind)->&'static str{match k{Kind::Meter=>"meter",Kind::Local=>"local",Kind::Gateway=>"gateway",Kind::Relay=>"relay"}}
+fn kind_name(k:Kind)->&'static str{match k{Kind::Meter=>"meter",Kind::Local=>"local",Kind::Gateway=>"gateway",Kind::Relay=>"relay",Kind::Climate=>"climate"}}
 /// Bounded representative hardware test, not a production service. Holds observations
 /// only in RAM; emits aggregate counts and never source IDs, addresses, keys or DP values.
 pub fn run(db:&Storage,vault:&Vault,networks:&[Network],seconds:u64,max_jobs:usize)->Result<Vec<Report>>{
