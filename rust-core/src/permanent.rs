@@ -50,10 +50,10 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     if path.file_name().and_then(|x|x.to_str())!=Some("rust-pilot.sqlite"){bail!("only rust-pilot.sqlite is supported")}
     let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     let _lock=lock_private(parent)?;
-    let mut result=run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false),&std::sync::Mutex::new(()),None)?;
+    let mut result=run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false),&crate::controller_lock::Controller::default(),None)?;
     result["status"]=serde_json::json!("ok");Ok(result)
 }
-pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool,serial:&std::sync::Mutex<()>,metrics:Option<&std::sync::Mutex<serde_json::Value>>)->Result<serde_json::Value>{
+pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool,serial:&crate::controller_lock::Controller,metrics:Option<&std::sync::Mutex<serde_json::Value>>)->Result<serde_json::Value>{
     let mut cache=Cache::open(path)?;
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
     let start=Instant::now();let epoch_start=jiff::Timestamp::now().as_second().saturating_add(1);let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;

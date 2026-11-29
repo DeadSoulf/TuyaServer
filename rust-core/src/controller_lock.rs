@@ -1,0 +1,52 @@
+//! One priority reservation for an explicit relay request. Waiting for the lock
+//! is not a device retry; no packet is emitted here.
+use std::{sync::{Mutex,MutexGuard,TryLockError,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+#[derive(Default)]
+pub(crate) struct Controller{inner:Mutex<()>,reserved:AtomicBool}
+struct Reservation<'a>(&'a AtomicBool);
+impl Drop for Reservation<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release)}}
+pub(crate) struct CommandGuard<'a>{_guard:MutexGuard<'a,()>,_reservation:Reservation<'a>}
+impl Controller{
+    pub(crate) fn try_lock(&self)->Result<MutexGuard<'_,()>,TryLockError<MutexGuard<'_,()>>>{
+        if self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
+        let guard=self.inner.try_lock()?;
+        if self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
+        Ok(guard)
+    }
+    pub(crate) fn command(&self,limit:Duration)->Option<CommandGuard<'_>>{
+        if self.reserved.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return None}
+        let reservation=Reservation(&self.reserved);
+        let deadline=Instant::now()+limit;
+        loop{
+            match self.inner.try_lock(){
+                Ok(guard)=>return Some(CommandGuard{_guard:guard,_reservation:reservation}),
+                Err(TryLockError::Poisoned(_))=>return None,
+                Err(TryLockError::WouldBlock)=>{}
+            }
+            let left=deadline.saturating_duration_since(Instant::now());
+            if left.is_zero(){return None}
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+            if Instant::now()>=deadline{return None}
+        }
+    }
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn pending_command_has_priority_and_only_one_reservation(){
+        let c=Controller::default();let poll=c.try_lock().unwrap();
+        std::thread::scope(|s|{
+            let command=s.spawn(||{let _g=c.command(Duration::from_secs(2)).expect("gets priority");assert!(c.try_lock().is_err());assert!(c.command(Duration::ZERO).is_none());});
+            let deadline=Instant::now()+Duration::from_secs(1);
+            while !c.reserved.load(Ordering::Acquire){assert!(Instant::now()<deadline);std::thread::yield_now()}
+            assert!(c.command(Duration::ZERO).is_none());
+            drop(poll);
+            command.join().unwrap();
+        });
+        assert!(c.try_lock().is_ok());
+    }
+    #[test]fn timeout_releases_reservation_without_action(){
+        let c=Controller::default();let poll=c.try_lock().unwrap();
+        assert!(c.command(Duration::from_millis(20)).is_none());assert!(!c.reserved.load(Ordering::Acquire));
+        drop(poll);assert!(c.try_lock().is_ok());
+    }
+}

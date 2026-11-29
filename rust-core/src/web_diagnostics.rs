@@ -2,8 +2,8 @@
 use super::*;
 use crate::{cache::{Cache,Identity,Observation},control::Network,vault::Vault,tuya_tcp::{read_sample,read_gateway}};
 use rusqlite::params;
-use std::{net::Ipv4Addr,path::PathBuf,sync::{Arc,Mutex}};
-pub(in crate::http) struct Diagnostics{pub key:PathBuf,pub networks:Vec<Network>,pub serial:Arc<Mutex<()>>}
+use std::{net::Ipv4Addr,path::PathBuf,sync::Arc};
+pub(in crate::http) struct Diagnostics{pub key:PathBuf,pub networks:Vec<Network>,pub serial:Arc<crate::controller_lock::Controller>}
 #[derive(Clone,Copy)]enum Mode{Status,Preflight,Factory,Gateway,Child}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Child{cid:String}
 fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректное устройство")}

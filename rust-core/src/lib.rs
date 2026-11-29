@@ -42,3 +42,5 @@ pub mod maintenance;
 mod smartlife;
 
 mod scene_values;
+
+mod controller_lock;

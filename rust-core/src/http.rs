@@ -10,7 +10,7 @@ use tokio::sync::Semaphore;
 #[path="web.rs"] mod web;
 #[path="http_upgrade.rs"] mod http_upgrade;
 #[path="mobile.rs"] mod mobile;
-struct App { production:bool,write_serial:Option<Arc<std::sync::Mutex<()>>>,cloud_sync:Option<(std::sync::mpsc::SyncSender<crate::yandex::SyncReply>,Arc<std::sync::Mutex<Value>>)>,station_lock:std::sync::Mutex<()>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,diagnostics:Option<web::diagnostics::Diagnostics>,live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+struct App { production:bool,write_serial:Option<Arc<crate::controller_lock::Controller>>,cloud_sync:Option<(std::sync::mpsc::SyncSender<crate::yandex::SyncReply>,Arc<std::sync::Mutex<Value>>)>,station_lock:std::sync::Mutex<()>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,diagnostics:Option<web::diagnostics::Diagnostics>,live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -159,9 +159,10 @@ async fn relay_switch(State(app): State<Shared>, headers:HeaderMap, Json(body):J
             Ok(value)=>Ok(Json(json!({"ok":true,"id":cmd.source,"relay":value}))),
             Err(Failure::Invalid)=>Err(ApiError(StatusCode::BAD_REQUEST,"Invalid command")),
             Err(Failure::Denied)=>Err(ApiError(StatusCode::FORBIDDEN,"Control denied")),
-            Err(Failure::Changed|Failure::Blocked)=>Err(ApiError(StatusCode::CONFLICT,"State changed or protection blocked")),
+            Err(Failure::Changed)=>Err(ApiError(StatusCode::CONFLICT,"Состояние реле изменилось. Обновите показания")),
+            Err(Failure::Blocked)=>Err(ApiError(StatusCode::CONFLICT,"Включение заблокировано защитой устройства")),
             Err(Failure::Unconfirmed)=>Err(ApiError(StatusCode::BAD_GATEWAY,"Command not confirmed; check physical state")),
-            Err(Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Controller busy")),
+            Err(Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Контроллер не освободился. Команда не отправлена")),
         }
     }).await
 }
@@ -237,7 +238,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     // Fail before contacting hardware if the TLS material or web asset is invalid.
     let _=axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert,&key).await?;
     if let Some(path)=std::env::var_os("TUYA_PREVIEW_WEB_UI"){let _=web::Web::open(std::path::Path::new(&path),port)?;}
-    let serial=Arc::new(std::sync::Mutex::new(()));
+    let serial=Arc::new(crate::controller_lock::Controller::default());
     let pilot=if std::env::var("TUYA_RUST_CONTROL_PILOT").as_deref()==Ok("1"){
         if std::env::var("TUYA_RUST_COMBINED_CONTROL").as_deref()!=Ok("1"){anyhow::bail!("combined physical control requires second explicit opt-in")}
         Some(crate::control_pilot::Pilot::open_owned(&db,vault.clone(),serial.clone(),production)?)
@@ -287,7 +288,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     if let Some(c)=cloud{c.await??;}
     result
 }
-async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>,live_since:Option<i64>,handle:Option<axum_server::Handle<SocketAddr>>,diagnostics:Option<web::diagnostics::Diagnostics>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,cloud_sync:Option<(std::sync::mpsc::SyncSender<crate::yandex::SyncReply>,Arc<std::sync::Mutex<Value>>)>,write_serial:Option<Arc<std::sync::Mutex<()>>>,production:bool)->Result<()>{
+async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>,live_since:Option<i64>,handle:Option<axum_server::Handle<SocketAddr>>,diagnostics:Option<web::diagnostics::Diagnostics>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,cloud_sync:Option<(std::sync::mpsc::SyncSender<crate::yandex::SyncReply>,Arc<std::sync::Mutex<Value>>)>,write_serial:Option<Arc<crate::controller_lock::Controller>>,production:bool)->Result<()>{
     // Validate schema and integrity before accepting requests. Only a separate SQLite backup is supported.
     Storage::open(&db)?.check()?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;

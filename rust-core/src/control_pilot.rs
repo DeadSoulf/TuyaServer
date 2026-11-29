@@ -2,9 +2,9 @@
 //! Python must be stopped before launch; the native lock excludes other native workers.
 use crate::{control::{self,Command,Config,Failure},permanent,storage::Storage,tuya_tcp::TcpTransport,vault::Vault};
 use anyhow::{bail,Result};
-use std::{fs::File,path::{Path,PathBuf},sync::{Arc,Mutex}};
+use std::{fs::File,path::{Path,PathBuf},sync::Arc};
 use rusqlite::params;
-pub(crate) struct Pilot{key:PathBuf,cfg:Config,_lock:Option<File>,serial:Arc<Mutex<()>>,mobile_allowed:bool}
+pub(crate) struct Pilot{key:PathBuf,cfg:Config,_lock:Option<File>,serial:Arc<crate::controller_lock::Controller>,mobile_allowed:bool}
 fn enabled(name:&str)->bool{std::env::var(name).as_deref()==Ok("1")}
 impl Pilot{
     pub fn open(db:&Path,key:PathBuf)->Result<Self>{
@@ -12,12 +12,12 @@ impl Pilot{
         if db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite"){bail!("isolated pilot database required")}
         let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
         let lock=permanent::lock_private(parent)?;
-        Self::build(db,key,Some(lock),Arc::new(Mutex::new(())),false)
+        Self::build(db,key,Some(lock),Arc::new(crate::controller_lock::Controller::default()),false)
     }
-    pub(crate) fn open_owned(db:&Path,key:PathBuf,serial:Arc<Mutex<()>>,production:bool)->Result<Self>{
+    pub(crate) fn open_owned(db:&Path,key:PathBuf,serial:Arc<crate::controller_lock::Controller>,production:bool)->Result<Self>{
         Self::build(db,key,None,serial,production)
     }
-    fn build(db:&Path,key:PathBuf,lock:Option<File>,serial:Arc<Mutex<()>>,production:bool)->Result<Self>{
+    fn build(db:&Path,key:PathBuf,lock:Option<File>,serial:Arc<crate::controller_lock::Controller>,production:bool)->Result<Self>{
         if !enabled("TUYA_RUST_CONTROL_PILOT"){bail!("explicit native control pilot flag required")}
         let _=crate::cache::Cache::open(db)?;
         let _=Vault::open(&key)?;
@@ -40,7 +40,7 @@ impl Pilot{
         Ok(control::authorize_in(db,user,&self.cfg,&Command{source:source.into(),expected,value:!expected})?.is_ok())
     }
     pub fn switch(&self,db:&Storage,path:&Path,user:&str,cmd:&Command,expected_dp:Option<&str>,valid_session:impl Fn()->Result<bool>)->Result<std::result::Result<bool,Failure>>{
-        let Ok(_guard)=self.serial.try_lock() else{return Ok(Err(Failure::Busy))};
+        let Some(_guard)=self.serial.command(std::time::Duration::from_secs(8)) else{return Ok(Err(Failure::Busy))};
         if !valid_session()?{return Ok(Err(Failure::Denied))}
         let auth=match control::authorize(db,user,&self.cfg,cmd)?{Ok(a)=>a,Err(e)=>return Ok(Err(e))};
         let target=auth.target().clone();
@@ -93,8 +93,8 @@ fn finish_command(cache:&mut crate::cache::Cache,id:&crate::cache::Identity<'_>,
         let path=dir.join("db.sqlite");
         let c=rusqlite::Connection::open(&path).unwrap();c.execute_batch("PRAGMA user_version=22").unwrap();drop(c);
         let db=Storage::open(&path).unwrap();
-        let lock=Arc::new(Mutex::new(()));let pilot=Pilot{key:dir.join("no-key"),cfg:Config::default(),_lock:None,serial:lock.clone(),mobile_allowed:false};
-        let _poll=lock.lock().unwrap();
+        let lock=Arc::new(crate::controller_lock::Controller::default());let pilot=Pilot{key:dir.join("no-key"),cfg:Config::default(),_lock:None,serial:lock.clone(),mobile_allowed:false};
+        let _poll=lock.command(std::time::Duration::ZERO).unwrap();
         let result=pilot.switch(&db,&path,"admin",&Command{source:"wifi:test".into(),expected:false,value:true},None,||panic!("must not authorize or send"));
         assert_eq!(result.unwrap(),Err(Failure::Busy));
         drop(db);drop(_poll);std::fs::remove_dir_all(dir).unwrap();

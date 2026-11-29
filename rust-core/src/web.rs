@@ -267,7 +267,9 @@ async fn web_command(app:Shared,h:HeaderMap,source:String,dp:String,expected:boo
             Ok(v)=>Ok(Json(json!({"dps":{dp:v}}))),
             Err(Failure::Denied)=>Err(denied()),
             Err(Failure::Invalid)=>Err(ApiError(StatusCode::BAD_REQUEST,"Некорректная команда")),
-            Err(Failure::Changed|Failure::Blocked|Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Состояние изменилось или контроллер занят")),
+            Err(Failure::Changed)=>Err(ApiError(StatusCode::CONFLICT,"Состояние реле изменилось. Обновите показания")),
+            Err(Failure::Blocked)=>Err(ApiError(StatusCode::CONFLICT,"Включение заблокировано защитой устройства")),
+            Err(Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Контроллер не освободился. Команда не отправлена")),
             Err(Failure::Unconfirmed)=>Err(ApiError(StatusCode::BAD_GATEWAY,"Команда не подтверждена. Проверьте фактическое состояние")),
         }
     }).await
