@@ -21,11 +21,13 @@ cargo build --release --locked
 ```
 Create a consistent SQLite backup with the SQLite backup API, not a raw copy of an active WAL DB. Keep backups private. The check command prints counts only. Never pass passwords via CLI arguments.
 
-## Stage 2 — started: read-only favorites
+## Stage 2 — in progress: read-only favorites and credential verification
 - Added the native per-account favorites projection with the existing mobile JSON shape. Owner retains the legacy table; other accounts, including additional administrators, use individual favorites.
 - ACL and favorites are read in the same SQLite snapshot. Disabled or unknown accounts fail closed; revoked grants and unselected Yandex records are filtered for non-admin accounts.
 - Added synthetic regression coverage for account isolation, default deny, JSON shape and permission revocation. This change has not yet been compiled or tested; run the locked release tests before deploying.
-- No HTTP route, hardware command, DB write or dependency change.
+- Native credential verification now reads the owner and family accounts, supports both stored scrypt formats, rejects invalid/disabled accounts and rechecks the account state after password verification. The returned public account matches the Python field names; no hashes are serialized.
+- Added synthetic account verification tests (legacy owner, family member, wrong password, unknown/disabled account, password limits, and no rehash/write). The new tests are not yet executed.
+- No HTTP route, session issuance, hardware command, DB write or dependency change. A subsequent HTTP stage must implement rate limits, secure tokens, session revocation and legacy rehash before production use.
 
 ## Remaining migration gates
 1. Storage/domain: stable source IDs, safe writes/migrations, transactions, history/settings and parity fixtures; preserve schema 22 and timestamps.

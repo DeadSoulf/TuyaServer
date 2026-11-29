@@ -1,5 +1,5 @@
 //! Read-only access to SQLite schema 22. No key, password, or raw-DP projections.
-use crate::access::Policy;
+use crate::{access::Policy, auth::{self, PublicAccount}};
 use anyhow::{bail, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -69,6 +69,12 @@ impl Storage {
         Ok(self.db.query_row("SELECT name FROM system_timezone WHERE id=1", [], |r| r.get(0)).optional()?.unwrap_or_else(|| "UTC".into()))
     }
 
+    /// Verify an existing account without changing the database or issuing a session.
+    /// Rate-limit callers before invoking this expensive scrypt operation.
+    pub fn verify_credentials(&self, username: &str, password: &str) -> Result<Option<PublicAccount>> {
+        auth::verify_account(&self.db, username, password)
+    }
+
     /// Read-only equivalent of GET /api/v1/favorites, after authentication.
     /// Use the same snapshot for account/ACL checks and favorites. The owner
     /// uses the legacy table; other accounts (including admins) use their own.
@@ -81,7 +87,7 @@ impl Storage {
             } else {
                 "SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"
             })?;
-             let mut sources = Vec::new();
+            let mut sources = Vec::new();
             for row in q.query_map([authenticated_username], |r| r.get::<_, String>(0))? {
                 let source = row?;
                 if policy.can_view(&source) {

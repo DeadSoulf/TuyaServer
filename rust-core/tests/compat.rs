@@ -12,14 +12,14 @@ impl Fixture {
             PRAGMA user_version=22;
             CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT);
             INSERT INTO admin VALUES(1,'test');
-            CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER);
-            INSERT INTO users VALUES('member','operator',1),('guest','viewer',1),('disabled','operator',0),('empty','operator',1);
+            CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER,password TEXT NOT NULL DEFAULT 'invalid',revision INTEGER NOT NULL DEFAULT 1);
+            INSERT INTO users(username,role,enabled) VALUES('member','operator',1),('guest','viewer',1),('disabled','operator',0),('empty','operator',1);
             CREATE TABLE family_access(username TEXT,source TEXT,level TEXT);
             INSERT INTO family_access VALUES('member','wifi:light','control'),('member','zigbee:hub/node','view'),('member','yandex:hidden','view'),('guest','wifi:light','control');
             CREATE TABLE device_favorites(source TEXT PRIMARY KEY);
             INSERT INTO device_favorites VALUES('wifi:light'),('wifi:hidden');
             CREATE TABLE user_favorites(username TEXT,source TEXT,PRIMARY KEY(username,source));
-            INSERT INTO users VALUES('otheradmin','admin',1);
+            INSERT INTO users(username,role,enabled) VALUES('otheradmin','admin',1);
             INSERT INTO user_favorites VALUES('member','wifi:light'),('member','wifi:hidden'),('member','zigbee:hub/node'),('member','yandex:hidden'),('member','yandex:selected'),('guest','wifi:light'),('otheradmin','wifi:hidden'),('disabled','wifi:light');
             CREATE TABLE yandex_visible(cloud_id TEXT);
             INSERT INTO yandex_visible VALUES('selected');
@@ -91,4 +91,28 @@ fn favorites_respect_account_and_current_acl() {
     assert!(storage.favorites("unknown").is_err());
     Connection::open(&f.0).unwrap().execute("DELETE FROM family_access WHERE username=?1 AND source=?2", ["member", "wifi:light"]).unwrap();
     assert_eq!(storage.favorites("member").unwrap().sources, vec!["yandex:selected", "zigbee:hub/node"]);
+}
+
+#[test]
+fn account_verification_preserves_legacy_data_and_public_contract() {
+    let f = Fixture::new();
+    let db = Connection::open(&f.0).unwrap();
+    let current = "scrypt-v2:01010101010101010101010101010101:792f46d1826e6db2970196c75454a8baf32d754dc8edbf4245c361af176b592f27cc75f3fc5004f40610968865aca01e1ed986eb10929aa0269468e639ec7f18";
+    let legacy = "01010101010101010101010101010101:66aff1e20c24f5c1782cba8cd2e79d26b5e63cdadd2483df04ec354ce4b632b2ba2c1f9f5a0ebd6d9005861232dfa468775e8ab7a0ec3f4359302529d4c5e41c";
+    db.execute("UPDATE admin SET password=?1 WHERE id=1", [legacy]).unwrap();
+    db.execute("UPDATE users SET password=?1 WHERE username IN ('member','disabled')", [current]).unwrap();
+    let storage = Storage::open(&f.0).unwrap();
+    let owner = storage.verify_credentials(" ADMIN ", "RustMigrationTestOnly").unwrap().unwrap();
+    assert_eq!(serde_json::to_value(owner).unwrap(), serde_json::json!({"username":"admin","role":"admin","enabled":true,"owner":true}));
+    let member = storage.verify_credentials("member", "RustMigrationTestOnly").unwrap().unwrap();
+    assert_eq!(serde_json::to_value(member).unwrap(), serde_json::json!({"username":"member","role":"operator","enabled":true,"owner":false}));
+    assert!(storage.verify_credentials("member", "incorrect").unwrap().is_none());
+    assert!(storage.verify_credentials("disabled", "RustMigrationTestOnly").unwrap().is_none());
+    assert!(storage.verify_credentials("missing", "RustMigrationTestOnly").unwrap().is_none());
+    assert!(storage.verify_credentials("member", "").unwrap().is_none());
+    assert!(storage.verify_credentials("member", &"a".repeat(257)).unwrap().is_none());
+    let persisted: String = db.query_row("SELECT password FROM admin WHERE id=1", [], |r| r.get(0)).unwrap();
+    assert_eq!(persisted, legacy, "read-only stage must not rehash passwords");
+    db.execute("UPDATE users SET enabled=0,revision=revision+1 WHERE username='member'", []).unwrap();
+    assert!(storage.verify_credentials("member", "RustMigrationTestOnly").unwrap().is_none());
 }

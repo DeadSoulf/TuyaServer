@@ -1,4 +1,76 @@
-//! Verify both existing Python scrypt formats. Does not issue sessions or rewrite hashes.
+//! Read-only verification of existing Python accounts and scrypt hashes.
+//! Does not issue sessions or rewrite hashes. HTTP callers will need rate limits.
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PublicAccount {
+    pub username: String,
+    pub role: String,
+    pub enabled: bool,
+    pub owner: bool,
+}
+
+struct AccountRecord {
+    public: PublicAccount,
+    password: String,
+    revision: i64,
+}
+
+fn account(db: &Connection, username: &str) -> Result<Option<AccountRecord>> {
+    let record = if username == "admin" {
+        db.query_row("SELECT password FROM admin WHERE id=1", [], |r| {
+            Ok(AccountRecord {
+                public: PublicAccount {
+                    username: "admin".into(), role: "admin".into(),
+                    enabled: true, owner: true,
+                },
+                password: r.get(0)?, revision: 0,
+            })
+        }).optional()?
+    } else {
+        db.query_row("SELECT username,role,enabled,password,revision FROM users WHERE username=?1",
+            [username], |r| Ok(AccountRecord {
+                public: PublicAccount {
+                    username: r.get(0)?, role: r.get(1)?,
+                    enabled: r.get::<_, i64>(2)? == 1, owner: false,
+                },
+                password: r.get(3)?, revision: r.get(4)?,
+            })).optional()?
+    };
+    Ok(record)
+}
+
+/// Read-only credential validation against schema 22. No bearer token or
+/// session is returned; callers must not treat this as a session validator.
+/// Account mutations during password verification invalidate the result.
+pub(crate) fn verify_account(db: &Connection, username: &str, password: &str) -> Result<Option<PublicAccount>> {
+    if username.chars().count() > 40 || password.is_empty() || password.chars().count() > 256 {
+        return Ok(None);
+    }
+    let username = username.trim().to_lowercase();
+    if username.is_empty() {
+        return Ok(None);
+    }
+    let original = account(db, &username)?;
+    // Same scrypt work for unknown usernames as for the current hash format.
+    let dummy = format!("scrypt-v2:{}:{}", "0".repeat(32), "0".repeat(128));
+    let stored = original.as_ref().map_or(dummy.as_str(), |r| r.password.as_str());
+    let valid = verify_password(password, stored);
+    let Some(original) = original else { return Ok(None); };
+    if !valid || !original.public.enabled ||
+        !matches!(original.public.role.as_str(), "admin" | "operator" | "viewer") {
+        return Ok(None);
+    }
+    let Some(current) = account(db, &username)? else { return Ok(None); };
+    if current.public != original.public || current.revision != original.revision ||
+        !bool::from(current.password.as_bytes().ct_eq(original.password.as_bytes())) {
+        return Ok(None);
+    }
+    Ok(Some(current.public))
+}
+
 use scrypt::{scrypt, Params};
 use subtle::ConstantTimeEq;
 
