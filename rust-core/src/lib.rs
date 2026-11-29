@@ -30,3 +30,5 @@ mod control_pilot;
 mod sampling;
 
 mod discovery;
+
+pub mod yandex;

@@ -46,6 +46,31 @@ pub(super) fn consumption_in(c:&Connection,p:&Policy,end:i64)->std::result::Resu
     Ok(json!({"timezone":zone,"devices":out}))
 }
 fn now()->Result<i64>{Ok(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())?)}
+pub(super) fn climate_in(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
+    let mut local=web::inventory::climate(c,p)?;
+    if let Some((key,path))=&app.cloud{
+        if let Ok(vault)=crate::vault::Vault::open(key){
+            if let Ok(cloud)=crate::cloud_cache::climate_catalog(c,&vault,path,user){
+                local["devices"].as_array_mut().expect("catalog").extend(cloud);
+            }
+        }
+    }
+    Ok(local)
+}
+pub(super) fn history_in(app:&App,c:&Connection,user:&str,domain:Domain,id:&str,metric:&str,period:&str)->Result<Outcome>{
+    if matches!(domain,Domain::Climate)&&id.starts_with("yandex:"){
+        if !Policy::load(c,user)?.can_view(id){return Ok(Outcome::Denied)}
+        if let Some((key,path))=&app.cloud{
+            let vault=crate::vault::Vault::open(key)?;
+            let devices=crate::cloud_cache::climate_catalog(c,&vault,path,user)?;
+            if let Some(d)=devices.iter().find(|d|d["id"]==id){
+                return crate::history::cloud_history(c,user,id,metric,period,d["name"].as_str().unwrap_or("Датчик"))
+            }
+        }
+        return Ok(Outcome::Invalid("Облачный датчик недоступен"))
+    }
+    crate::history::history_in(c,user,domain,id,metric,period)
+}
 #[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     let token=token(&h)?;
@@ -75,7 +100,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
             }
             Read::Energy=>web::inventory::energy(&tx,&policy)?,
             Read::Consumption=>consumption_in(&tx,&policy,now().map_err(internal)?)?,
-            Read::Climate=>web::inventory::climate(&tx,&policy)?,
+            Read::Climate=>climate_in(app,&tx,&policy,&u.username)?,
         };
         tx.commit().map_err(internal)?;Ok(Json(v))
     }).await

@@ -78,6 +78,23 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         req("favorites",{"source":allowed,"enabled":"true"},u,422)
         energy=req("energy",token=a);climate=req("climate",token=a)
         assert all("metrics" in d for d in energy["devices"]+climate["devices"])
+        cloud_climate=[d for d in climate["devices"] if d["id"].startswith("yandex:")]
+        if len(sys.argv)==5:
+            from urllib.parse import urlencode
+            for sensor in cloud_climate:
+                for metric in sensor["metrics"]:
+                    q="climate/history?"+urlencode({"did":sensor["id"],"metric":metric["id"],"period":"year"})
+                    h=req(q,token=a)
+                    with sqlite3.connect(db) as c:
+                        expected=c.execute("SELECT COUNT(*) FROM climate_samples WHERE source_id=? AND metric=? AND ts>=? AND ts<=?",(sensor["id"],metric["id"],h["start"],h["end"])).fetchone()[0]
+                    assert h["summary"]["count"]==expected
+                    req(q,token=u,status=403)
+            if cloud_climate:
+                with sqlite3.connect(db) as c:c.execute("DELETE FROM yandex_visible WHERE cloud_id=?",(cloud_climate[0]["id"][7:],))
+                q="climate/history?"+urlencode({"did":cloud_climate[0]["id"],"metric":"temperature"})
+                req(q,token=a,status=400)
+        print("Cloud climate catalog sources:",len(cloud_climate))
+
         result=req("energy/consumption",token=a)
         now=datetime.datetime.now(zoneinfo.ZoneInfo(result["timezone"]))
         for dev in result["devices"]:

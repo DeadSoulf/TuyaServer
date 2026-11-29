@@ -60,3 +60,67 @@ pub fn check(db:&Storage,vault:&Vault,path:&Path)->Result<Value>{
         drop(db);drop(conn);fs::remove_dir_all(dir).unwrap();
     }
 }
+/// Exact float property/unit and original provider timestamp; never fabricate a timestamp.
+fn climate_value(v:&Value,metric:&str)->Option<(f64,Option<i64>)>{
+    let (unit,lo,hi)=match metric{"temperature"=>("unit.temperature.celsius",-100.,150.),"humidity"=>("unit.percent",0.,100.),_=>return None};
+    if v["type"]!="devices.properties.float"||v["instance"]!=metric||v["unit"]!=unit{return None}
+    let x=v["value"].as_f64().filter(|x|x.is_finite()&&*x>=lo&&*x<=hi)?;
+    let stamp=v["last_updated"].as_f64().filter(|t|t.is_finite()&&*t>=1.&&*t<i64::MAX as f64).map(|t|t as i64);
+    Some((x,stamp))
+}
+pub(crate) fn capture_climate(c:&rusqlite::Connection,data:&Value,now:i64)->Result<usize>{
+    let mut count=0;
+    for d in data["devices"].as_array().into_iter().flatten(){
+        let Some(id)=d["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')))else{continue};
+        let selected:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM yandex_visible WHERE cloud_id=?1)",[id],|r|r.get(0))?;
+        if !selected{continue}
+        let source=format!("yandex:{id}");
+        for v in d["values"].as_array().into_iter().flatten(){
+            for metric in ["temperature","humidity"]{
+                if let Some((x,Some(ts)))=climate_value(v,metric){
+                    if ts>=now.saturating_sub(400*86400)&&ts<=now{
+                        count+=c.execute("INSERT OR IGNORE INTO climate_samples(source_id,metric,ts,value) VALUES(?1,?2,?3,?4)",rusqlite::params![source,metric,ts,x])?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+pub(crate) fn climate_catalog(c:&rusqlite::Connection,vault:&Vault,path:&Path,user:&str)->Result<Vec<Value>>{
+    let data=vault.read_json(path)?;
+    let p=Policy::load(c,user)?;
+    let now:i64=c.query_row("SELECT unixepoch()",[],|r|r.get(0))?;
+    let mut out=vec![];
+    for d in data["devices"].as_array().ok_or_else(||anyhow::anyhow!("invalid cloud cache"))?{
+        let Some(id)=d["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')))else{continue};
+        let source=format!("yandex:{id}");
+        if !p.can_view(&source)||!c.query_row("SELECT EXISTS(SELECT 1 FROM yandex_visible WHERE cloud_id=?1)",[id],|r|r.get::<_,bool>(0))?{continue}
+        let mut metrics=vec![];let mut recognized=false;
+        for (metric,label,unit) in [("temperature","Температура","°C"),("humidity","Влажность","%")]{
+            let sample=d["values"].as_array().into_iter().flatten().find_map(|v|climate_value(v,metric));
+            recognized|=sample.is_some();
+            let has_data:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM climate_samples WHERE source_id=?1 AND metric=?2)",rusqlite::params![source,metric],|r|r.get(0))?;
+            let ts=sample.and_then(|(_,t)|t).filter(|t|*t<=now);
+            if sample.is_some()||has_data{metrics.push(json!({"id":metric,"label":label,"unit":unit,"has_data":has_data,"current":sample.map(|(x,_)|x),"source_ts":ts,"age_seconds":ts.map(|t|now-t)}))}
+        }
+        if !recognized&&d["type"]!="devices.types.sensor.climate"{continue}
+        let alias:Option<String>=c.query_row("SELECT NULLIF(alias,'') FROM device_labels WHERE source=?1",[&source],|r|r.get(0)).optional()?.flatten();
+        let name=alias.unwrap_or_else(||d["name"].as_str().unwrap_or("Датчик").to_owned());
+        out.push(json!({"id":source,"name":name,"source":"Яндекс","metrics":metrics}));
+    }
+    Ok(out)
+}
+#[cfg(test)]mod capture_tests{
+    use super::*;
+    #[test]fn original_stamp_selection_and_dedup(){
+        let c=rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE yandex_visible(cloud_id TEXT PRIMARY KEY); INSERT INTO yandex_visible VALUES('yes'); CREATE TABLE climate_samples(source_id TEXT,metric TEXT,ts INTEGER,value REAL,PRIMARY KEY(source_id,metric,ts));").unwrap();
+        let v=json!({"type":"devices.properties.float","instance":"temperature","unit":"unit.temperature.celsius","value":22,"last_updated":100});
+        let mut future=v.clone();future["last_updated"]=json!(201);
+        let mut wrong=v.clone();wrong["unit"]=json!("F");
+        let data=json!({"devices":[{"id":"yes","values":[v.clone(),future,wrong]},{"id":"hidden","values":[v]}]});
+        assert_eq!(capture_climate(&c,&data,200).unwrap(),1);assert_eq!(capture_climate(&c,&data,200).unwrap(),0);
+        assert_eq!(c.query_row("SELECT ts FROM climate_samples",[],|r|r.get::<_,i64>(0)).unwrap(),100);
+    }
+}

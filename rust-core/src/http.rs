@@ -1,5 +1,5 @@
 //! Native mobile API subset, exclusively on TLS loopback. Not production-ready.
-use crate::{auth::{LoginResult, Sessions}, storage::Storage, history::{self, Domain, Outcome}};
+use crate::{auth::{LoginResult, Sessions}, storage::Storage, history::{Domain, Outcome}};
 use anyhow::Result;
 use axum::{extract::{DefaultBodyLimit, State, Query}, http::{HeaderMap, HeaderValue, StatusCode, header}, middleware, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use serde::Deserialize;
@@ -98,7 +98,7 @@ async fn read_history(app: Shared, headers: HeaderMap, q: HistoryQuery, domain: 
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
         let user = app.sessions.principal(&tx, &token).map_err(internal)?.ok_or_else(unauthorized)?;
         let metric=q.metric.as_deref().unwrap_or(match domain{Domain::Energy=>"usage",Domain::Climate=>"temperature"});
-        let result=history::history_in(&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
+        let result=mobile::history_in(app,&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
         tx.commit().map_err(internal)?;
         match result {
             Outcome::Found(v)=>Ok(Json(v)),

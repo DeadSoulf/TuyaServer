@@ -1,6 +1,6 @@
 [package]
 name = "tuyaserver-core"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 publish = false
 
@@ -25,9 +25,13 @@ aes = "=0.8.4"
 
 fernet = { version = "=0.2.2", default-features = false, features = ["rustcrypto"] }
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
-zeroize = "=1.9.2"
+zeroize = { version = "=1.9.2", features = ["derive"] }
 
 jiff = "=1.0.3"
+
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls-no-provider", "form"] }
+
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.release]
 lto = "thin"

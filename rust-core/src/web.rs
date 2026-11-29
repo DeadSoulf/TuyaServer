@@ -114,7 +114,7 @@ async fn logout(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->std::
     r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_static("tuya_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"));
     Ok(r)
 }
-#[derive(Clone,Copy)]enum Read{Devices,Zigbee,Live,Favorites,Order,Preferences,Timezone,Events,Users,Diagnostics,Energy,Climate}
+#[derive(Clone,Copy)]enum Read{Devices,Zigbee,Live,Favorites,Order,Preferences,Timezone,Events,Users,Diagnostics,Energy,Climate,Yandex}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     work(app,move|app,db|{
         // Session, role and resource projection all use a single SQLite read snapshot.
@@ -123,8 +123,20 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         if matches!(which,Read::Events|Read::Users|Read::Diagnostics)&&u.role!="admin"{return Err(denied())}
         let value=match which{
+            Read::Yandex=>{
+                let Some((key,path))=&app.cloud else{return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,"Облачный кэш не настроен"))};
+                let vault=crate::vault::Vault::open(key).map_err(internal)?;
+                let data=crate::cloud_cache::inventory_in(&tx,&vault,path,&u.username).map_err(internal)?;
+                let mut devices=vec![];
+                for d in data["devices"].as_array().expect("cloud devices"){
+                    let id=d["id"].as_str().and_then(|s|s.strip_prefix("yandex:")).unwrap_or("");
+                    let values:Vec<_>=d["metrics"].as_array().into_iter().flatten().map(|m|json!({"instance":m["id"],"value":m["value"],"unit":m["unit"],"type":"devices.properties.float","last_updated":null})).collect();
+                    devices.push(json!({"id":id,"name":d["name"],"display_name":d["name"],"room":d["location"],"display_location":d["location"],"type":d["kind"],"state":"unknown","visible":true,"values":values,"functions":[],"device_info":{},"source_key":d["id"]}));
+                }
+                json!({"authorized":!devices.is_empty(),"checked_at":data["checked_at"],"devices":devices,"scope":"iot:view","sync":{"result":"waiting","interval":120,"error":null},"migration_preview":true})
+            },
             Read::Energy=>inventory::energy(&tx,&policy)?,
-            Read::Climate=>inventory::climate(&tx,&policy)?,
+            Read::Climate=>mobile::climate_in(app,&tx,&policy,&u.username)?,
             Read::Devices=>inventory::wifi(&tx,&policy)?,
             Read::Zigbee=>inventory::zigbee(&tx,&policy)?,
             Read::Live=>json!({"wifi":inventory::wifi(&tx,&policy)?,"zigbee":inventory::zigbee(&tx,&policy)?}),
@@ -167,13 +179,13 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     }).await
 }
 macro_rules! handler{($name:ident,$v:ident)=>{async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v).await}}}
-handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(timezone,Timezone);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(climate,Climate);
+handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(timezone,Timezone);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(climate,Climate);handler!(yandex,Yandex);
 async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
         let user=principal(app,&tx,&h)?.ok_or_else(unauth)?;
         let metric=q.metric.as_deref().unwrap_or(match domain{Domain::Energy=>"usage",Domain::Climate=>"temperature"});
-        let outcome=crate::history::history_in(&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
+        let outcome=mobile::history_in(app,&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
         tx.commit().map_err(internal)?;
         match outcome{Outcome::Found(v)=>Ok(Json(v)),Outcome::Denied=>Err(denied()),Outcome::Invalid(s)=>Err(ApiError(StatusCode::BAD_REQUEST,s))}
     }).await
@@ -187,7 +199,7 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/devices",get(devices).post(unsupported)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites).post(unsupported)).route("/api/device-order",get(order).post(unsupported)).route("/api/card-preferences",get(preferences).post(unsupported))
         .route("/api/timezone",get(timezone).post(unsupported)).route("/api/events",get(events)).route("/api/users",get(users).post(unsupported)).route("/api/diagnostics",get(diagnostics))
-        .route("/api/energy",get(energy)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
+        .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

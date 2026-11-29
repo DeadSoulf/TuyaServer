@@ -28,6 +28,9 @@ impl Vault {
         Ok(count)
     }
     pub(crate) fn read_json(&self,path:&Path)->Result<serde_json::Value>{
+        serde_json::from_slice(&self.read_json_bytes(path)?).map_err(|_|anyhow::anyhow!("invalid cache format"))
+    }
+    pub(crate) fn read_json_bytes(&self,path:&Path)->Result<Zeroizing<Vec<u8>>>{
         const MAX:u64=8*1024*1024;
         let fd=open(path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty())?;
         let file=File::from(fd);let m=file.metadata()?;
@@ -36,7 +39,26 @@ impl Vault {
         if data.len() as u64>MAX{bail!("encrypted cache too large")}
         let token=std::str::from_utf8(&data).map_err(|_|anyhow::anyhow!("invalid encrypted cache"))?;
         let raw=Zeroizing::new(self.0.decrypt(token).map_err(|_|anyhow::anyhow!("cache authentication failed"))?);
-        serde_json::from_slice(&raw).map_err(|_|anyhow::anyhow!("invalid cache format"))
+        Ok(raw)
+    }
+    pub(crate) fn write_json(&self,path:&Path,value:&impl serde::Serialize)->Result<()>{
+        use std::{io::Write,os::unix::fs::OpenOptionsExt};
+        let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing private directory"))?;
+        let m=std::fs::symlink_metadata(parent)?;
+        if !m.is_dir()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe secret directory")}
+        if let Ok(m)=std::fs::symlink_metadata(path){
+            if !m.is_file()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe destination")}
+        }
+        let raw=Zeroizing::new(serde_json::to_vec(value)?);
+        if raw.len()>5*1024*1024{bail!("secret payload too large")}
+        let encrypted=self.0.encrypt(&raw);
+        let mut random=[0;16];getrandom::getrandom(&mut random).map_err(|_|anyhow::anyhow!("random source failed"))?;
+        let tmp=parent.join(format!(".yandex-{}",hex::encode(random)));
+        let result=(||->Result<()>{
+            let mut f=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.write_all(encrypted.as_bytes())?;f.sync_all()?;std::fs::rename(&tmp,path)?;File::open(parent)?.sync_all()?;Ok(())
+        })();
+        let _=std::fs::remove_file(tmp);result
     }
     pub fn local_key(&self,encrypted:&[u8])->Result<Zeroizing<[u8;16]>>{
         if encrypted.len()>4096{bail!("invalid encrypted key")}

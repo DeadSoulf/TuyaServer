@@ -34,9 +34,13 @@ pub(crate) fn energy_spec(kind:&str, metric:&str)->Option<(&'static str,&'static
 }
 pub(crate) fn history_in(c:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str)->Result<Outcome>{
     let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    history_at(c,user,domain,id,metric,p,end)
+    history_at(c,user,domain,id,metric,p,end,None)
 }
-fn history_at(tx:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str,end:i64)->Result<Outcome>{
+pub(crate) fn cloud_history(c:&rusqlite::Connection,user:&str,id:&str,metric:&str,p:&str,name:&str)->Result<Outcome>{
+    let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    history_at(c,user,Domain::Climate,id,metric,p,end,Some(name))
+}
+fn history_at(tx:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str,end:i64,cloud_name:Option<&str>)->Result<Outcome>{
     let Some((duration,bucket))=period(p)else{return Ok(Outcome::Invalid("Неизвестный период"))};
     if !match domain{Domain::Energy=>id_part(id),Domain::Climate=>climate_id(id)} || metric.len()>80 {return Ok(Outcome::Invalid("Некорректный идентификатор"))}
     let source=match domain{Domain::Energy=>format!("wifi:{id}"),Domain::Climate=>id.to_owned()};
@@ -57,10 +61,15 @@ fn history_at(tx:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&s
         },
         Domain::Climate=>{
             let (label,unit)=match metric{"temperature"=>("Температура","°C"),"humidity"=>("Влажность","%"),_=>return Ok(Outcome::Invalid("Неизвестный показатель"))};
-            // Local profiles only: cloud names/current telemetry require decrypted inventory and are not guessed.
-            let Some(pair)=id.strip_prefix("zigbee:")else{return Ok(Outcome::Invalid("История Яндекса пока не перенесена"))};
-            let (g,n)=pair.split_once('/').expect("validated");
-            let name:Option<String>=tx.query_row("SELECT COALESCE(NULLIF(l.alias,''),NULLIF(z.name,''),z.cid) FROM zigbee_nodes z JOIN devices d ON d.id=z.gateway_id LEFT JOIN device_labels l ON l.source='zigbee:'||z.gateway_id||'/'||z.cid WHERE z.gateway_id=?1 AND z.cid=?2 AND d.category='wg2' AND z.category='wsdcg' AND z.product='vtA4pDd6PLUZzXgZ'",params![g,n],|r|r.get(0)).optional()?;
+            let name=if let Some(cloud_id)=id.strip_prefix("yandex:"){
+                let selected:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM yandex_visible WHERE cloud_id=?1)",[cloud_id],|r|r.get(0))?;
+                if !selected{return Ok(Outcome::Denied)}
+                cloud_name.map(str::to_owned)
+            }else{
+                let Some(pair)=id.strip_prefix("zigbee:")else{return Ok(Outcome::Invalid("Датчик не найден"))};
+                let (g,n)=pair.split_once('/').expect("validated");
+                tx.query_row("SELECT COALESCE(NULLIF(l.alias,''),NULLIF(z.name,''),z.cid) FROM zigbee_nodes z JOIN devices d ON d.id=z.gateway_id LEFT JOIN device_labels l ON l.source='zigbee:'||z.gateway_id||'/'||z.cid WHERE z.gateway_id=?1 AND z.cid=?2 AND d.category='wg2' AND z.category='wsdcg' AND z.product='vtA4pDd6PLUZzXgZ'",params![g,n],|r|r.get(0)).optional()?
+            };
             let Some(name)=name else{return Ok(Outcome::Invalid("Датчик не найден"))};
             (json!({"id":id,"name":name}),json!({"id":metric,"label":label,"unit":unit}),"climate_samples","source_id=?1 AND metric=?2 AND ts>=?3 AND ts<=?4","0")
         },
