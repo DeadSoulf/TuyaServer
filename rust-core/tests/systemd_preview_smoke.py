@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
     argv=[str(binary),"serve-combined-preview",str(db),str(port),str(cert),str(key),str(master),"0","--exclusive"]
-    env={"PATH":"/usr/bin:/bin","TUYA_NETWORKS":"192.0.2.0/24","TUYA_RUST_COMBINED":"1","TUYA_PREVIEW_WEB_UI":str(ui)}
+    env={"PATH":"/usr/bin:/bin","TUYA_NETWORKS":"192.0.2.0/24","TUYA_RUST_COMBINED":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_MANUAL_READ":"1"}
     base=f"https://127.0.0.1:{port}";ctx=ssl.create_default_context(cafile=str(cert))
     def req(path,data=None,cookie=None,status=200):
         headers={}
@@ -54,6 +54,13 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         assert req("/api/session",cookie=cookie)[0]["authenticated"]
         records=req("/api/devices",cookie=cookie)[0]
         assert all(not d["profile"]["fresh"] and not d["pilot"]["permitted"] for d in records)
+        req("/api/devices/rust_synthetic_systemd/status",{},cookie,502)
+        req("/api/devices/rust_synthetic_systemd/preflight",{},cookie,403)
+        req("/api/devices/rust_synthetic_systemd/factory-settings/read",{},cookie,403)
+        req("/api/devices/rust_synthetic_systemd/factory-settings/write",{"dp":"140","value":2,"expected":1},cookie,501)
+        assert req("/api/zigbee-observations",cookie=cookie)[0]["push_events_verified"] is False
+        diag=req("/api/diagnostics",cookie=cookie)[0]
+        assert diag["manual_read_enabled"] and diag["polling"]["successful_cache_updates"]==0
         req("/api/devices/rust_synthetic_systemd/switch",{"dp":"1","expected":False,"value":True},cookie,403)
         assert subprocess.run(argv,env=env,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
         ctl("restart",unit);wait_health()
@@ -62,6 +69,18 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         ctl("stop",unit);assert ctl("show",unit,"-p","ActiveState","--value")=="inactive"
         assert ctl("is-active","tuyaserver.service")=="active"
         with sqlite3.connect(db) as c:assert c.execute("PRAGMA quick_check").fetchone()[0]=="ok"
+        # Extended test requires explicit opt-in and no manual/control/cloud actions.
+        long=argv.copy();long[-2]="86400"
+        assert subprocess.run(long,env=env,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+        assert subprocess.run(long,env=dict(env,TUYA_RUST_SOAK="1"),timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+        short=argv.copy();short[-2]="8"
+        safe_env=dict(env,TUYA_RUST_MANUAL_READ="0",TUYA_RUST_SOAK="1")
+        out=subprocess.run(short,env=safe_env,timeout=20,check=True,capture_output=True,text=True)
+        reports=[json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
+        assert any(r.get("kind")=="poll_progress" for r in reports)
+        final=next(r for r in reports if r.get("kind")=="poll_final")
+        assert final["uptime_seconds"]>=8 and final["successful_cache_updates"]==0 and final["invalid_key_attempts"]>=1
+        print("SOAK SHORT PASS: extended duration gate, finite graceful exit, progress/final counters, no real hardware access")
         print("SYSTEMD PASS: synthetic combined unit start/restart/stop; PID changed; old session rejected; duplicate controller denied; no fresh measurements; production unchanged")
     finally:
         ctl("stop",unit,check=False)

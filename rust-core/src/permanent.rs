@@ -50,9 +50,10 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     if path.file_name().and_then(|x|x.to_str())!=Some("rust-pilot.sqlite"){bail!("only rust-pilot.sqlite is supported")}
     let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     let _lock=lock_private(parent)?;
-    run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false),&std::sync::Mutex::new(()))
+    let mut result=run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false),&std::sync::Mutex::new(()),None)?;
+    result["status"]=serde_json::json!("ok");Ok(result)
 }
-pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool,serial:&std::sync::Mutex<()>)->Result<serde_json::Value>{
+pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool,serial:&std::sync::Mutex<()>,metrics:Option<&std::sync::Mutex<serde_json::Value>>)->Result<serde_json::Value>{
     let mut cache=Cache::open(path)?;
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
     let start=Instant::now();let epoch_start=jiff::Timestamp::now().as_second().saturating_add(1);let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
@@ -64,10 +65,25 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut alert_at=None;let mut alert_events=0usize;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
+    let mut last_report=None;let mut last_log=None;let mut invalid_keys=0u64;
+    let mut phase_reports=0u64;
+    let report=|elapsed:u64,ok:u64,failed:u64,stale:u64,invalid_keys:u64,phase_reports:u64,jobs:usize,recovered:u64,alert_events:usize,stats:&BTreeMap<&str,[u64;3]>|{
+        serde_json::json!({"status":if ok==0{"waiting_for_confirmed_reads"}else{"running"},"uptime_seconds":elapsed,"successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"invalid_key_attempts":invalid_keys,"confirmed_phase_reports":phase_reports,"configured_jobs":jobs,"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats})
+    };
     loop{
         if stop.load(std::sync::atomic::Ordering::Acquire){break}
         let now=Instant::now();
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
+        if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
+            let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
+            value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());
+            if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
+            if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
+                println!("{}",serde_json::json!({"kind":"poll_progress","metrics":value}));
+                last_log=Some(now);
+            }
+            last_report=Some(now);
+        }
         // Same lock covers discovery, status reads, SQLite commits and complete
         // manual control transactions. Do not hold it during idle sleep.
         let guard=match serial.try_lock(){
@@ -124,7 +140,9 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             }
             (Kind::Meter,Ok(key)) if e.model=="TO-Q-SYS-JWT"&&e.product=="npz3qtdolailwnw3"&&e.category=="dlq"=>{
                 match crate::tuya_tcp::read_sys_sample(e.address,&e.version,key){
-                    Ok(dp)=>(true,cache.apply(&id,Observation::SysFresh(&dp))?),
+                    Ok(dp)=>{let applied=cache.apply(&id,Observation::SysFresh(&dp))?;
+                        if applied&&dp.get("6").and_then(crate::sampling::phase).is_some(){phase_reports+=1;}
+                        (true,applied)},
                     Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
                 }
             }
@@ -132,7 +150,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
                 Ok(dp)=>(true,cache.apply(&id,Observation::Local(&dp))?),
                 Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
             },
-            (_,Err(_))=>(false,false),
+            (_,Err(_))=>{invalid_keys+=1;(false,false)},
         };
         let k=match j.kind{Kind::Meter=>"meter",Kind::Local=>"local",Kind::Gateway=>"gateway",Kind::Relay=>"relay",Kind::Climate=>"climate"};
         let counters=stats.entry(k).or_insert([0;3]);
@@ -141,7 +159,10 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         drop(guard);
         thread::sleep(Duration::from_millis(15)); // Give an explicit command a bounded opportunity to acquire the shared lock.
     }
-    Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len(),"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats}))
+    let mut final_report=report(start.elapsed().as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
+    final_report["status"]=serde_json::json!("stopped");final_report["kind"]=serde_json::json!("poll_final");
+    if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=final_report.clone()}
+    Ok(final_report)
 }
 
 #[cfg(test)]

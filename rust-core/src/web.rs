@@ -5,6 +5,7 @@ use super::*;
 #[path="web_settings.rs"]mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]mod registry;
+#[path="web_diagnostics.rs"]pub(super) mod diagnostics;
 #[path="web_cloud.rs"]mod cloud_admin;
 #[path="web_icons.rs"]mod icons;
 use crate::{access::Policy,auth::Audience};
@@ -170,7 +171,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
             Read::Diagnostics=>{
                 let check:String=tx.query_row("PRAGMA quick_check(1)",[],|r|r.get(0)).map_err(internal)?;
                 let count:i64=tx.query_row("SELECT count(*) FROM devices",[],|r|r.get(0)).map_err(internal)?;
-                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"devices":count,"tinytuya":"Rust preview","mode":"local","networks":[]})
+                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"devices":count,"tinytuya":"Rust preview","mode":"local","networks":[],"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone())),"manual_read_enabled":app.diagnostics.is_some()})
             },
         };
         tx.commit().map_err(internal)?;Ok(Json(value))
@@ -264,7 +265,7 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .route("/api/devices/{id}/switch",post(wifi_switch)).route("/api/zigbee/{id}/relay-switch",post(zig_switch))
         .merge(administration::routes())
-        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes()).merge(cloud_admin::routes())
+        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes()).merge(diagnostics::routes()).merge(cloud_admin::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 #[path="web.rs"] mod web;
 #[path="mobile.rs"] mod mobile;
-struct App { live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+struct App { poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,diagnostics:Option<web::diagnostics::Diagnostics>,live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -180,17 +180,23 @@ async fn security(req: axum::extract::Request, next: middleware::Next) -> Respon
     response
 }
 pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) -> Result<()> {
-    serve(db,port,cert,key,None,None,None).await
+    serve(db,port,cert,key,None,None,None,None,None).await
 }
 pub async fn serve_control_preview(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf)->Result<()>{
     let pilot=crate::control_pilot::Pilot::open(&db,vault)?;
-    serve(db,port,cert,key,Some(pilot),None,None).await
+    serve(db,port,cert,key,Some(pilot),None,None,None,None).await
 }
 /// One isolated native process owns the database and runs TLS plus the read-only
 /// LAN poller. Explicit shared-lock control pilot; no OAuth refresh.
 pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf,seconds:u64)->Result<()>{
     use std::sync::atomic::{AtomicBool,Ordering};
-    if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite")||seconds>3600{anyhow::bail!("explicit isolated combined pilot required")}
+    if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite")||seconds>86400{anyhow::bail!("explicit isolated combined pilot required")}
+    if seconds>3600{
+        if std::env::var("TUYA_RUST_SOAK").as_deref()!=Ok("1"){anyhow::bail!("extended duration requires explicit soak opt-in")}
+        for flag in ["TUYA_RUST_CONTROL_PILOT","TUYA_RUST_COMBINED_CONTROL","TUYA_RUST_ALERTS","TUYA_RUST_COMBINED_YANDEX","TUYA_RUST_MANUAL_READ","TUYA_RUST_PASSIVE_DISCOVERY"]{
+            if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("extended soak requires read-only local polling")}
+        }
+    }
     for flag in ["TUYA_PREVIEW_FAVORITES_WRITE","TUYA_PREVIEW_ADMIN_WRITE","TUYA_RUST_YANDEX_REFRESH"]{
         if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("combined pilot refuses registry/preferences writes or OAuth refresh")}
     }
@@ -224,11 +230,15 @@ pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:P
         let flag=stop.clone();let copy=db.clone();let key=vault.clone();
         Some(tokio::task::spawn_blocking(move||crate::yandex::combined_readonly(&copy,&key,&dir,&flag)))
     }else{None};
+    let diagnostics=if std::env::var("TUYA_RUST_MANUAL_READ").as_deref()==Ok("1"){
+        Some(web::diagnostics::Diagnostics{key:vault.clone(),networks:networks.clone(),serial:serial.clone()})
+    }else{None};
+    let metrics=Arc::new(std::sync::Mutex::new(json!({"status":"starting"})));let report=metrics.clone();
     let flag=stop.clone();let copy=db.clone();
-    let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag,&serial));
+    let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag,&serial,Some(&report)));
     let handle=axum_server::Handle::new();
     let live_since=jiff::Timestamp::now().as_second().saturating_add(1);
-    let server=serve(db,port,cert,key,pilot,Some(live_since),Some(handle.clone()));
+    let server=serve(db,port,cert,key,pilot,Some(live_since),Some(handle.clone()),diagnostics,Some(metrics));
     tokio::pin!(server);
     let result=tokio::select!{
         r=&mut worker=>{
@@ -246,7 +256,7 @@ pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:P
     if let Some(c)=cloud{c.await??;}
     result
 }
-async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>,live_since:Option<i64>,handle:Option<axum_server::Handle<SocketAddr>>)->Result<()>{
+async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>,live_since:Option<i64>,handle:Option<axum_server::Handle<SocketAddr>>,diagnostics:Option<web::diagnostics::Diagnostics>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>)->Result<()>{
     // Validate schema and integrity before accepting requests. Only a separate SQLite backup is supported.
     Storage::open(&db)?.check()?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
@@ -262,7 +272,7 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
     };
     let preference_lock=mobile::preference_lock(&db,pilot.is_some())?;
     let admin_write=std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()==Ok("1");
-    let app = Arc::new(App { live_since, smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()), admin_write, preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
+    let app = Arc::new(App { poll_metrics,diagnostics,live_since, smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()), admin_write, preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))

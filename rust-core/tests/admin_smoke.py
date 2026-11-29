@@ -254,6 +254,15 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
             cloud_metrics=[m for m in req("/api/alerts/catalog",headers=ah)[0]["metrics"] if m["source"].startswith("yandex:")]
             assert cloud_metrics and all(m["value"] is None for m in cloud_metrics)
             print("CLOUD TLS PASS: full admin cache selection, viewer isolation, explicit links, cloud alerts")
+        obs=req("/api/zigbee-observations",headers=ah)[0]
+        assert obs["push_events_verified"] is False and len(obs["observations"])<=100
+        req("/api/zigbee-observations",headers=wh,status=403)
+        req("/api/devices/"+did+"/status",{},ah,403)
+        req("/api/devices/"+did+"/preflight",{},ah,403)
+        req("/api/devices/"+did+"/factory-settings/read",{},ah,403)
+        req("/api/zigbee/example/scan",{},ah,403)
+        req("/api/zigbee/example/read",{"cid":"example"},ah,403)
+        print("DIAGNOSTICS TLS PASS: admin-only scene journal; hardware reads disabled in ordinary preview")
         print("REGISTRY/ENERGY TLS PASS: registration, encrypted key, duplicate/address checks, dependency-safe removal, topology and manual readings")
         print("SETTINGS TLS PASS: order/card CAS, per-user favorites, timezone options, scrypt compatibility, family ACL, no new control grants, revocation")
         print("ADMIN TLS PASS: scenarios, zero commands, alerts CRUD, timezone, labels, viewer denial")

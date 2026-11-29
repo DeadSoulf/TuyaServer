@@ -11,7 +11,7 @@ fn decorate(v:&mut Value,source:&str,alias:String,location:String,default:String
     v["source_key"]=json!(source);v["local_alias"]=json!(alias);v["local_location"]=json!(location);
     v["display_name"]=json!(if alias.is_empty(){default}else{alias});v["display_location"]=json!(location);
 }
-fn wifi_profile(category:&str,model:&str,product:&str,dp:&Value)->(Value,Value,Option<&'static str>){
+pub(super) fn wifi_profile(category:&str,model:&str,product:&str,dp:&Value)->(Value,Value,Option<&'static str>){
     let (kind,spec,relay,summary):(&str,&[(&str,&str,&str,f64)],Option<&str>,&[&str])=match (category,model,product){
         (_,"TO-Q-SY1-JWT","jdj6ccklup7btq3a")=>("metering_breaker",&[("18","Ток","A",1000.),("19","Мощность","W",10.),("20","Напряжение","V",10.)],Some("1"),&["18","19","20"]),
         (_,"TO-Q-SYS-JWT","npz3qtdolailwnw3")=>("smart_meter",&[("1","Всего энергии","kWh",100.),("32","Частота","Hz",100.),("131","Температура корпуса","°C",10.),("50","Коэффициент мощности","",100.)],Some("16"),&["1","32","131"]),
@@ -51,7 +51,7 @@ pub(in crate::http) fn wifi(c:&Connection,p:&Policy)->Result<Value>{
     }
     Ok(json!(out))
 }
-fn zig_profile(category:&str,product:&str,dp:&Value)->(Value,Value,bool){
+pub(super) fn zig_profile(category:&str,product:&str,dp:&Value)->(Value,Value,bool){
     let (kind,title)=match (category,product){
         ("kg","LnAjU2Xj3hTvIHQ1")=>("relay","Одноканальное реле"),
         ("wsdcg","vtA4pDd6PLUZzXgZ")=>("climate","Термометр и гигрометр"),
