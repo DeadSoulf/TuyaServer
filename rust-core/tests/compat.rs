@@ -16,8 +16,14 @@ impl Fixture {
             INSERT INTO users VALUES('member','operator',1),('guest','viewer',1),('disabled','operator',0),('empty','operator',1);
             CREATE TABLE family_access(username TEXT,source TEXT,level TEXT);
             INSERT INTO family_access VALUES('member','wifi:light','control'),('member','zigbee:hub/node','view'),('member','yandex:hidden','view'),('guest','wifi:light','control');
+            CREATE TABLE device_favorites(source TEXT PRIMARY KEY);
+            INSERT INTO device_favorites VALUES('wifi:light'),('wifi:hidden');
+            CREATE TABLE user_favorites(username TEXT,source TEXT,PRIMARY KEY(username,source));
+            INSERT INTO users VALUES('otheradmin','admin',1);
+            INSERT INTO user_favorites VALUES('member','wifi:light'),('member','wifi:hidden'),('member','zigbee:hub/node'),('member','yandex:hidden'),('member','yandex:selected'),('guest','wifi:light'),('otheradmin','wifi:hidden'),('disabled','wifi:light');
             CREATE TABLE yandex_visible(cloud_id TEXT);
             INSERT INTO yandex_visible VALUES('selected');
+            INSERT INTO family_access VALUES('member','yandex:selected','view');
             CREATE TABLE system_timezone(id INTEGER PRIMARY KEY,name TEXT);
             INSERT INTO system_timezone VALUES(1,'Asia/Tokyo');
             CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,category TEXT,connection TEXT,checked_at TEXT,local_key BLOB,dps TEXT,address TEXT);
@@ -68,4 +74,21 @@ fn wrong_schema_and_missing_file_fail() {
     let missing = f.0.with_extension("missing");
     assert!(Storage::open(&missing).is_err());
     assert!(!missing.exists());
+}
+
+#[test]
+fn favorites_respect_account_and_current_acl() {
+    let f = Fixture::new();
+    let mut storage = Storage::open(&f.0).unwrap();
+    assert_eq!(storage.favorites("admin").unwrap().sources, vec!["wifi:hidden", "wifi:light"]);
+    assert_eq!(storage.favorites("otheradmin").unwrap().sources, vec!["wifi:hidden"]);
+    let member = storage.favorites("member").unwrap();
+    assert_eq!(member.sources, vec!["wifi:light", "yandex:selected", "zigbee:hub/node"]);
+    assert_eq!(serde_json::to_value(&member).unwrap(), serde_json::json!({"sources":["wifi:light","yandex:selected","zigbee:hub/node"]}));
+    assert_eq!(storage.favorites("guest").unwrap().sources, vec!["wifi:light"]);
+    assert!(storage.favorites("empty").unwrap().sources.is_empty());
+    assert!(storage.favorites("disabled").is_err());
+    assert!(storage.favorites("unknown").is_err());
+    Connection::open(&f.0).unwrap().execute("DELETE FROM family_access WHERE username=?1 AND source=?2", ["member", "wifi:light"]).unwrap();
+    assert_eq!(storage.favorites("member").unwrap().sources, vec!["yandex:selected", "zigbee:hub/node"]);
 }

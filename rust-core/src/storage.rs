@@ -18,6 +18,11 @@ pub struct Device {
     pub updated_at: Option<String>,
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Favorites {
+    pub sources: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct CheckReport {
     pub status: &'static str,
@@ -62,6 +67,31 @@ impl Storage {
 
     pub fn timezone(&self) -> Result<String> {
         Ok(self.db.query_row("SELECT name FROM system_timezone WHERE id=1", [], |r| r.get(0)).optional()?.unwrap_or_else(|| "UTC".into()))
+    }
+
+    /// Read-only equivalent of GET /api/v1/favorites, after authentication.
+    /// Use the same snapshot for account/ACL checks and favorites. The owner
+    /// uses the legacy table; other accounts (including admins) use their own.
+    pub fn favorites(&mut self, authenticated_username: &str) -> Result<Favorites> {
+        let tx = self.db.transaction()?;
+        let policy = Policy::load(&tx, authenticated_username)?;
+        let sources = {
+            let mut q = tx.prepare(if authenticated_username == "admin" {
+                "SELECT source FROM device_favorites WHERE ?1='admin' ORDER BY source"
+            } else {
+                "SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"
+            })?;
+             let mut sources = Vec::new();
+            for row in q.query_map([authenticated_username], |r| r.get::<_, String>(0))? {
+                let source = row?;
+                if policy.can_view(&source) {
+                    sources.push(source);
+                }
+            }
+            sources
+        };
+        tx.commit()?;
+        Ok(Favorites { sources })
     }
 
     /// Local and Zigbee inventory only. Encrypted cloud inventory is deliberately
