@@ -1,0 +1,31 @@
+# TuyaServer: Rust migration
+
+## Target architecture
+One native Rust service; one SQLite database; web UI LAN-only and separate versioned mobile API with the same domain permissions and device drivers. Keep the existing API and UI working while migrating. Rust is the server language; browser HTML/CSS/JS and native Android Kotlin are client technologies. No second active controller against the same devices. No plaintext secrets or new control permissions.
+
+## Stage 1 — complete (core 0.1.0, 29.11.2026)
+- Isolated Rust toolchain 1.100.1 on Debian x86_64, Cargo.lock pinned. Build/test using cargo --locked.
+- Native SQLite read-only adapter for schema 22, rejects missing DB and incompatible schema; quick_check; timezone lookup.
+- Wi-Fi and Zigbee inventory projection with aliases/locations and no secret fields, family policy admin/operator/viewer with default deny and selected Yandex ACL constraint. No cloud inventory decoding yet.
+- Verify legacy and scrypt-v2 password hashes with constant-time compare. No session issuing/rehashing or public login endpoint yet.
+- Four passing tests (synthetic Python scrypt vectors, malformed hashes, permissions and projection, schema rejection).
+- Release binary 2.4 MiB; real SQLite snapshot matched Python counts (10 local, 15 Zigbee, 11 selected cloud records); integrity OK. OSV 53 registry packages, zero advisory matches at check time.
+- No changes to production Python version 0.8.2.26, no Rust listener or hardware writes.
+
+## Build and verify
+```sh
+cd rust-core
+cargo test --release --locked
+cargo build --release --locked
+./target/release/tuyaserver-core check /path/to/backup.sqlite3
+```
+Create a consistent SQLite backup with the SQLite backup API, not a raw copy of an active WAL DB. Keep backups private. The check command prints counts only. Never pass passwords via CLI arguments.
+
+## Remaining migration gates
+1. Storage/domain: stable source IDs, safe writes/migrations, transactions, history/settings and parity fixtures; preserve schema 22 and timestamps.
+2. Auth/security: compatible Fernet encrypted storage, account lifecycle, rehash, bounded login, token audiences and revocation, TLS/CSRF/CSP, no secret logging. Axum/Tokio candidate for HTTP, rustls candidate for TLS; validate versions before selecting. Read-only API parity on isolated DB copy before write routes.
+3. Device profiles and adapters: port Wi-Fi Tuya discovery/read/control and TinyTuya 3.4/3.5 interoperability; Zigbee gateway/child addressing, local MQTT coordinator and verified readback. Until proven, Python remains the active controller. Cloud Yandex/Smart Life and migration support.
+4. Energy/climate, alerts/scenarios, jobs, server map, mobile API and remote relay. Maintain role checks and allowlists. Native Android APK consumes stable API.
+5. Integration tests with synthetic data, side-by-side read-only comparisons, dependency audit, real safe-device test with owner, backup and rollback plan. Only then stop Python and start Rust, never run two active polling/control workers. Revert service and DB-compatible changes on failure.
+
+No performance/size comparison with the full Python server is claimed: the 2.4 MiB executable currently implements only a read-only subset.

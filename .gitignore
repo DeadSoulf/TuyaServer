@@ -28,3 +28,6 @@ devices.json
 tinytuya.json
 snapshot.json
 *.env
+
+/rust-core/target/
+/rust-core/*.sqlite*
