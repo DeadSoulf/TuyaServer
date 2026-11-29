@@ -89,6 +89,10 @@ def save_user(username,role,enabled,password,actor,create=False):
         else:
             if not r:raise ValueError("Пользователь не найден")
             c.execute("UPDATE users SET role=?,enabled=?,password=COALESCE(?,password),revision=revision+1 WHERE username=?",(role,int(enabled),hashed,username))
+            if role!=r["role"]:
+                # Never silently restore former control grants on promotion.
+                if "admin" in (role,r["role"]):c.execute("DELETE FROM family_access WHERE username=?",(username,))
+                elif role=="viewer":c.execute("UPDATE family_access SET level='view' WHERE username=?",(username,))
     with lock:
         for k,v in list(sessions.items()):
             if v[1]==username:sessions.pop(k,None)

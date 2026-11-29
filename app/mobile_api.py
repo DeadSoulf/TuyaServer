@@ -3,7 +3,7 @@ import os,re,math
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from . import auth,db,registry,profiles,zigbee,pilot,favorites,time_settings,energy,climate,yandex_selection,yandex_oauth,device_labels
+from . import auth,db,registry,profiles,zigbee,pilot,favorites,time_settings,energy,climate,yandex_selection,yandex_oauth,device_labels,access
 from .config import VERSION
 
 router=APIRouter(prefix="/api/v1")
@@ -78,7 +78,7 @@ def descriptor(source,name,location,kind,transport,online,fresh,stamp,values,rel
             "relay":relay,"actions":{"switch":bool(allowed and type(relay) is bool)}}
 
 def inventory(user):
-    from . import main
+    policy=access.Policy(user)
     # Build a fixed projection instead of returning internal records, even for owner.
     labels=device_labels.all_labels()
     can=mobile_enabled() and user["role"] in {"admin","operator"}
@@ -89,21 +89,25 @@ def inventory(user):
         r["dps"]=registry.cached(r)
         p=profiles.describe(r)
         key="wifi:"+r["id"]
+        if not policy.view(key):continue
         d=device_labels.decorate(r,key,labels)
         out.append(descriptor(key,d["display_name"],d["display_location"],p["kind"],"wifi",
-                   r["connection"]=="online",p["fresh"],r["checked_at"],metrics(p),p["relay"],can and pilot.allowed(r)))
+                   r["connection"]=="online",p["fresh"],r["checked_at"],metrics(p),p["relay"],can and policy.control(key) and pilot.allowed(r)))
     z=zigbee.inventory()
     for n in z["nodes"]:
         key="zigbee:"+n["gateway_id"]+"/"+n["cid"];p=n["profile"]
+        if not policy.view(key):continue
         d=device_labels.decorate(n,key,labels,n["name"] or n["cid"])
         relay=n["dps"].get("1") if p["kind"]=="relay" else None
         out.append(descriptor(key,d["display_name"],d["display_location"],p["kind"],"zigbee",
-                   None if n["online"] is None else n["online"]==1,p["fresh"],n["read_at"],metrics(p),relay if type(relay) is bool else None,can and n["relay_control"]["permitted"]))
+                   None if n["online"] is None else n["online"]==1,p["fresh"],n["read_at"],metrics(p),relay if type(relay) is bool else None,can and policy.control(key) and n["relay_control"]["permitted"]))
     cloud_available=True
     try:
         for n in yandex_selection.account()["devices"]:
             if n.get("visible") is not True:continue
-            key="yandex:"+n["id"];d=device_labels.decorate(n,key,labels,default_location=n.get("room",""))
+            key="yandex:"+n["id"]
+            if not policy.view(key):continue
+            d=device_labels.decorate(n,key,labels,default_location=n.get("room",""))
             ms=[]
             for v in n.get("values",[]):
                 k=v.get("instance");val=v.get("value")
@@ -119,7 +123,7 @@ def devices(user=Depends(require)):
 
 @router.get("/favorites")
 def favorite_list(user=Depends(require)):
-    return favorites.listing(user["username"])
+    return access.Policy(user).favorites(favorites.listing(user["username"]))
 
 class Favorite(BaseModel):
     source: Annotated[str,Field(min_length=1,max_length=300)]
@@ -129,7 +133,9 @@ class Favorite(BaseModel):
 def favorite_save(body:Favorite,user=Depends(require)):
     if not SOURCE.fullmatch(body.source):raise HTTPException(400,"Некорректный идентификатор")
     if body.enabled and body.source not in {d["id"] for d in inventory(user)["devices"]}:raise HTTPException(404,"Устройство не найдено")
-    try:return favorites.save(body.source,body.enabled,user["username"])
+    policy=access.Policy(user)
+    policy.require(body.source)
+    try:return policy.favorites(favorites.save(body.source,body.enabled,user["username"]))
     except (ValueError,yandex_oauth.OAuthError):raise HTTPException(400,"Не удалось сохранить избранное") from None
 
 class Relay(BaseModel):
@@ -141,6 +147,7 @@ class Relay(BaseModel):
 def switch(body:Relay,request:Request,user=Depends(control)):
     from . import main
     if body.expected is body.value or not SOURCE.fullmatch(body.source):raise HTTPException(400,"Некорректная команда")
+    access.Policy(user).require(body.source,control=True)
     transport,ident=body.source.split(":",1)
     # Do not implement a second control path. Existing server allowlists and readback apply.
     if transport=="wifi":
@@ -156,22 +163,24 @@ def switch(body:Relay,request:Request,user=Depends(control)):
 
 @router.get("/energy")
 def energy_list(user=Depends(require)):
-    return energy.catalog()
+    return access.Policy(user).filter(energy.catalog(),"wifi:")
 
 @router.get("/energy/consumption")
 def energy_consumption(user=Depends(require)):
-    return energy.consumption()
+    return access.Policy(user).filter(energy.consumption(),"wifi:")
 
 @router.get("/energy/history")
 def energy_history(did:Annotated[str,Field(max_length=128)],metric:Annotated[str,Field(max_length=80)]="usage",period:Annotated[str,Field(max_length=10)]="day",user=Depends(require)):
+    access.Policy(user).require("wifi:"+did)
     try:return energy.history(did,metric,period)
     except ValueError as e:raise HTTPException(400,str(e))
 
 @router.get("/climate")
 def climate_list(user=Depends(require)):
-    return climate.catalog()
+    return access.Policy(user).filter(climate.catalog())
 
 @router.get("/climate/history")
 def climate_history(did:Annotated[str,Field(max_length=300)],metric:Annotated[str,Field(max_length=80)]="temperature",period:Annotated[str,Field(max_length=10)]="day",user=Depends(require)):
+    access.Policy(user).require(did)
     try:return climate.history(did,metric,period)
     except ValueError as e:raise HTTPException(400,str(e))

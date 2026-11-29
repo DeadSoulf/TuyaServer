@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from . import db, auth, tuya, registry, cloud, smartlife, profiles, pilot, zigbee, yandex, yandex_oauth, unified, yandex_selection, yandex_auto, energy, climate, energy_topology, outdoor_meter, alerts, scenario_preview, device_labels, zigbee_observations, device_order, card_preferences
-from . import sys_settings, mobile, favorites, time_settings
+from . import sys_settings, mobile, favorites, time_settings, access
 import threading, json, os, hashlib, base64, re, ipaddress
 from urllib.parse import urlsplit
 from fastapi.exceptions import RequestValidationError
@@ -94,7 +94,7 @@ async def headers(request, call_next):
     return response
 
 # All non-admin access is deny-by-default, using matched route templates.
-READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account","/api/energy","/api/energy/history","/api/energy/consumption","/api/energy/topology","/api/energy/balance","/api/energy/outdoor","/api/climate","/api/climate/history","/api/device-order","/api/card-preferences","/api/favorites","/api/timezone"}
+READ_ROUTES={"/api/devices","/api/zigbee","/api/cards/live","/api/yandex/account","/api/energy","/api/energy/history","/api/energy/consumption","/api/climate","/api/climate/history","/api/device-order","/api/card-preferences","/api/favorites","/api/timezone"}
 COMMON_POST={"/api/logout","/api/favorites"}
 OPERATOR_POST={"/api/devices/{did}/switch","/api/zigbee/{did}/relay-switch","/api/devices/{did}/status","/api/zigbee/{did}/read"}
 def require(request:Request):
@@ -199,7 +199,17 @@ def devices(request:Request):
         if profiles.control_dp(r)=="16":r["profile"]["phase_report"]=registry.phase_status({**r,"dps":json.dumps(r["dps"])})
         r["pilot"]=pilot.describe(r)
     labels=device_labels.all_labels()
-    return [redact_device(device_labels.decorate(r,"wifi:"+r["id"],labels),request.state.user["role"]) for r in rows]
+    policy=access.Policy(request.state.user)
+    result=[]
+    for r in rows:
+        source="wifi:"+r["id"]
+        if not policy.view(source):continue
+        d=redact_device(device_labels.decorate(r,source,labels),request.state.user["role"])
+        if not policy.admin:
+            d["pilot"]["permitted"]=d["pilot"]["permitted"] and policy.control(source)
+            if d.get("gateway_status"):d["gateway_status"]={k:v for k,v in d["gateway_status"].items() if k in {"result","checked_at"}}
+        result.append(d)
+    return result
 
 class Device(BaseModel):
     id: Annotated[str,Field(min_length=1,max_length=128,pattern=r"^[a-zA-Z0-9_-]+$")]
@@ -232,6 +242,7 @@ def scan():
 
 @app.post("/api/devices/{did}/status",dependencies=[Depends(require)])
 def status(did:str,request:Request):
+    access.Policy(request.state.user).require("wifi:"+did)
     r=registry.row(did)
     if not r: raise HTTPException(404,"Устройство не найдено")
     if not r["local_key"]: raise HTTPException(400,"Не задан Local Key")
@@ -295,6 +306,7 @@ class SwitchValue(BaseModel):
 
 @app.post("/api/devices/{did}/switch",dependencies=[Depends(require)])
 def switch(did:str,body:SwitchValue,request:Request):
+    access.Policy(request.state.user).require("wifi:"+did,control=True)
     if not pilot.permitted_ids(): raise HTTPException(503,"Управление Wi-Fi реле отключено")
     with registry.registry_lock:
         r=registry.row(did)
@@ -376,8 +388,15 @@ def smartlife_cancel(request:Request):
 @app.get("/api/zigbee",dependencies=[Depends(require)])
 def zigbee_inventory(request:Request):
     data=zigbee.inventory();labels=device_labels.all_labels()
-    return redact_zigbee({**data,"gateways":[device_labels.decorate(g,"wifi:"+g["id"],labels) for g in data["gateways"]],
-            "nodes":[device_labels.decorate(n,"zigbee:"+n["gateway_id"]+"/"+n["cid"],labels,n["name"] or "Узел "+n["cid"]) for n in data["nodes"]]},request.state.user["role"])
+    policy=access.Policy(request.state.user)
+    result=redact_zigbee({**data,"gateways":[device_labels.decorate(g,"wifi:"+g["id"],labels) for g in data["gateways"] if policy.view("wifi:"+g["id"])],
+            "nodes":[device_labels.decorate(n,"zigbee:"+n["gateway_id"]+"/"+n["cid"],labels,n["name"] or "Узел "+n["cid"]) for n in data["nodes"] if policy.view("zigbee:"+n["gateway_id"]+"/"+n["cid"])]},request.state.user["role"])
+    for n in result["nodes"]:
+        n["relay_control"]["permitted"]=n["relay_control"]["permitted"] and policy.control(n["source_key"])
+        if not policy.admin:
+            g=next((g for g in data["gateways"] if g["id"]==n["gateway_id"]),{})
+            n["gateway_status"]={k:v for k,v in g.items() if k in {"result","checked_at"}}
+    return result
 
 @app.get("/api/cards/live",dependencies=[Depends(require)])
 def live_cards(request:Request):
@@ -395,6 +414,7 @@ class ZigbeeNode(BaseModel):
 
 @app.post("/api/zigbee/{did}/read",dependencies=[Depends(require)])
 def zigbee_read(did:str,body:ZigbeeNode,request:Request):
+    access.Policy(request.state.user).require("zigbee:"+did+"/"+body.cid)
     try:
         result=zigbee.read_node(did,body.cid)
         return result if request.state.user["role"]=="admin" else {"dps":{}}
@@ -407,6 +427,7 @@ class ZigbeeRelaySwitch(ZigbeeNode):
 
 @app.post("/api/zigbee/{did}/relay-switch",dependencies=[Depends(require)])
 def zigbee_relay_switch(did:str,body:ZigbeeRelaySwitch,request:Request):
+    access.Policy(request.state.user).require("zigbee:"+did+"/"+body.cid,control=True)
     try:
         result=zigbee.relay_switch(did,body.cid,body.expected,body.value)
         db.event("Команда Zigbee подтверждена для пользователя "+request.state.user["username"]+": "+did+"/"+body.cid)
@@ -430,7 +451,10 @@ def yandex_check():
 def yandex_account(request:Request):
     try:
         data=yandex_selection.account();labels=device_labels.all_labels()
-        return {**data,"devices":[device_labels.decorate(d,"yandex:"+d["id"],labels,default_location=d.get("room","")) for d in data["devices"] if request.state.user["role"]=="admin" or d.get("visible") is True]}
+        policy=access.Policy(request.state.user)
+        visible=[device_labels.decorate(d,"yandex:"+d["id"],labels,default_location=d.get("room","")) for d in data["devices"] if policy.admin or (d.get("visible") is True and policy.view("yandex:"+d["id"]))]
+        if policy.admin:return {**data,"devices":visible}
+        return {"authorized":bool(visible),"checked_at":data["checked_at"],"devices":visible}
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
 
 @app.post("/api/yandex/sync",dependencies=[Depends(require)])
@@ -474,26 +498,28 @@ def yandex_visibility(body:YandexVisibility):
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
 
 @app.get("/api/energy",dependencies=[Depends(require)])
-def energy_catalog():
-    return energy.catalog()
+def energy_catalog(request:Request):
+    return access.Policy(request.state.user).filter(energy.catalog(),"wifi:")
 
 @app.get("/api/energy/history",dependencies=[Depends(require)])
-def energy_history(did:str,metric:str="usage",period:str="day"):
+def energy_history(did:str,request:Request,metric:str="usage",period:str="day"):
+    access.Policy(request.state.user).require("wifi:"+did)
     try:return energy.history(did,metric,period)
     except ValueError as e:raise HTTPException(400,str(e))
 
 @app.get("/api/climate",dependencies=[Depends(require)])
-def climate_catalog():
-    return climate.catalog()
+def climate_catalog(request:Request):
+    return access.Policy(request.state.user).filter(climate.catalog())
 
 @app.get("/api/climate/history",dependencies=[Depends(require)])
-def climate_history(did:str,metric:str="temperature",period:str="day"):
+def climate_history(did:str,request:Request,metric:str="temperature",period:str="day"):
+    access.Policy(request.state.user).require(did)
     try:return climate.history(did,metric,period)
     except ValueError as e:raise HTTPException(400,str(e))
 
 @app.get("/api/energy/consumption",dependencies=[Depends(require)])
-def energy_consumption():
-    return energy.consumption()
+def energy_consumption(request:Request):
+    return access.Policy(request.state.user).filter(energy.consumption(),"wifi:")
 
 class EnergyTopologyBody(BaseModel):
     root_id: Annotated[str,Field(max_length=128)] | None = None
@@ -654,8 +680,9 @@ class DeviceOrderBody(BaseModel):
     revision: Annotated[int,Field(strict=True,ge=0)]
 
 @app.get("/api/device-order",dependencies=[Depends(require)])
-def device_order_get():
-    return device_order.listing()
+def device_order_get(request:Request):
+    data=device_order.listing();policy=access.Policy(request.state.user)
+    return {**data,"order":[s for s in data["order"] if policy.view(s)]}
 
 @app.post("/api/device-order",dependencies=[Depends(require)])
 def device_order_save(body:DeviceOrderBody):
@@ -669,8 +696,9 @@ class CardPreferencesBody(BaseModel):
     revision: Annotated[int,Field(strict=True,ge=0)]
 
 @app.get("/api/card-preferences",dependencies=[Depends(require)])
-def card_preferences_get():
-    return card_preferences.listing()
+def card_preferences_get(request:Request):
+    policy=access.Policy(request.state.user)
+    return {"cards":{k:v for k,v in card_preferences.listing()["cards"].items() if policy.view(k)}}
 
 @app.post("/api/card-preferences",dependencies=[Depends(require)])
 def card_preferences_save(body:CardPreferencesBody):
@@ -684,11 +712,13 @@ class FavoriteBody(BaseModel):
 
 @app.get("/api/favorites",dependencies=[Depends(require)])
 def favorite_listing(request:Request):
-    return favorites.listing(request.state.user["username"])
+    return access.Policy(request.state.user).favorites(favorites.listing(request.state.user["username"]))
 
 @app.post("/api/favorites",dependencies=[Depends(require)])
 def favorite_save(body:FavoriteBody,request:Request):
-    try:return favorites.save(body.source,body.enabled,request.state.user["username"])
+    policy=access.Policy(request.state.user)
+    policy.require(body.source)
+    try:return policy.favorites(favorites.save(body.source,body.enabled,request.state.user["username"]))
     except ValueError as e:raise HTTPException(400,str(e))
     except yandex_oauth.OAuthError as e:raise HTTPException(502,str(e))
 
@@ -737,3 +767,18 @@ def revoke_mobile_sessions(request:Request):
     count=auth.revoke_mobile()
     db.event("Отозваны мобильные сессии · "+request.state.user["username"])
     return {"revoked":count}
+
+class FamilyAccessBody(BaseModel):
+    username: Annotated[str,Field(min_length=3,max_length=40)]
+    revision: Annotated[int,Field(strict=True,ge=0)]
+    grants: dict[str,str]
+
+@app.get("/api/family-access",dependencies=[Depends(require)])
+def family_access_get(username:Annotated[str,Field(min_length=3,max_length=40)]):
+    try:return access.listing(username)
+    except ValueError as e:raise HTTPException(400,str(e))
+
+@app.post("/api/family-access",dependencies=[Depends(require)])
+def family_access_save(body:FamilyAccessBody,request:Request):
+    try:return access.save(**body.model_dump(),actor=request.state.user["username"])
+    except ValueError as e:raise HTTPException(400,str(e))

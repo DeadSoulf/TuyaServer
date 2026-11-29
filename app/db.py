@@ -93,7 +93,8 @@ def initialize():
         if 0<previous_version<=20:
             # Preserve the previous calendar semantics during upgrades.
             db.execute("INSERT OR IGNORE INTO system_timezone VALUES(1,?)",("Europe/Kyiv",))
-        db.execute("PRAGMA user_version=21")
+        db.execute("""CREATE TABLE IF NOT EXISTS family_access(username TEXT NOT NULL,source TEXT NOT NULL,level TEXT NOT NULL CHECK(level IN ('view','control')),PRIMARY KEY(username,source)) WITHOUT ROWID""")
+        db.execute("PRAGMA user_version=22")
 
 def event(message):
     with connect() as db:
