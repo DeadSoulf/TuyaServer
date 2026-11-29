@@ -33,6 +33,14 @@ Create a consistent SQLite backup with the SQLite backup API, not a raw copy of 
 - Commit ee6992b0d1a5: built and tested on TuyaServer with Rust 1.100.1 using an isolated source directory and existing dependency cache. `cargo test --release --locked --offline -j 2` passed all six tests; `cargo build --release --locked --offline -j 2` succeeded.
 - Python user service remained active. No production data or service files were modified. Tests used synthetic SQLite fixtures, not the live database.
 
+## Stage 3 — TLS preview and mobile sessions (core 0.2.0, 29.11.2026)
+- Native Axum/Tokio HTTP routing with TLS via axum-server/rustls (ring). The explicit `serve-preview` command binds IPv4 loopback only and requires a certificate, key and schema-22 SQLite backup. No production listener, proxy changes, or second device controller.
+- Implemented GET /api/v1/health, POST /api/v1/auth/login, GET /api/v1/auth/session, POST /api/v1/auth/logout and GET /api/v1/favorites. Health identifies the migration preview; control is always disabled. Other endpoints and web cookie authentication are not implemented.
+- Cryptographically random 32-byte URL-safe bearer tokens, only SHA-256 digests stored in RAM, 12-hour monotonic TTL, at most 512 sessions; account password/role/enabled/revision rechecked on every authenticated request. Restart and logout revoke sessions. Legacy password hashes are accepted without rehashing in the read-only preview. Production password rehash, account management, admin revocation and web session audience remain pending.
+- Eight login attempts per 60 seconds, two concurrent blocking workers, bounded JSON request body, native POST marker, no-store and no secret response logs. Credentials are never accepted via CLI or URLs.
+- Pinned Cargo.lock; seven Rust tests passed on TuyaServer, locked offline release build succeeded (5,475,432-byte binary). `python3 tests/tls_smoke.py target/release/tuyaserver-core` passed with a synthetic SQLite fixture and temporary certificate explicitly trusted by the test client. Test validates HTTPS, authorization, login rejection, session, ACL-filtered favorites, logout and revision revocation; missing write routes confirmed. Temporary preview was stopped. Python service remained active.
+- New dependencies have not yet received a separate advisory review. No full API/UI parity or production readiness is claimed.
+
 ## Remaining migration gates
 1. Storage/domain: stable source IDs, safe writes/migrations, transactions, history/settings and parity fixtures; preserve schema 22 and timestamps.
 2. Auth/security: compatible Fernet encrypted storage, account lifecycle, rehash, bounded login, token audiences and revocation, TLS/CSRF/CSP, no secret logging. Axum/Tokio candidate for HTTP, rustls candidate for TLS; validate versions before selecting. Read-only API parity on isolated DB copy before write routes.

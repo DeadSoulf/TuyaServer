@@ -38,6 +38,7 @@ pub struct CheckReport {
 }
 
 impl Storage {
+    pub(crate) fn connection(&self) -> &Connection { &self.db }
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(Duration::from_secs(10))?;

@@ -1,10 +1,10 @@
 //! Read-only verification of existing Python accounts and scrypt hashes.
-//! Does not issue sessions or rewrite hashes. HTTP callers will need rate limits.
+//! Password verification and bounded, in-memory mobile sessions. No database writes.
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct PublicAccount {
     pub username: String,
     pub role: String,
@@ -45,7 +45,7 @@ fn account(db: &Connection, username: &str) -> Result<Option<AccountRecord>> {
 /// Read-only credential validation against schema 22. No bearer token or
 /// session is returned; callers must not treat this as a session validator.
 /// Account mutations during password verification invalidate the result.
-pub(crate) fn verify_account(db: &Connection, username: &str, password: &str) -> Result<Option<PublicAccount>> {
+fn verify_record(db: &Connection, username: &str, password: &str) -> Result<Option<AccountRecord>> {
     if username.chars().count() > 40 || password.is_empty() || password.chars().count() > 256 {
         return Ok(None);
     }
@@ -68,7 +68,101 @@ pub(crate) fn verify_account(db: &Connection, username: &str, password: &str) ->
         !bool::from(current.password.as_bytes().ct_eq(original.password.as_bytes())) {
         return Ok(None);
     }
-    Ok(Some(current.public))
+    Ok(Some(current))
+}
+
+pub(crate) fn verify_account(db: &Connection, username: &str, password: &str) -> Result<Option<PublicAccount>> {
+    Ok(verify_record(db, username, password)?.map(|r| r.public))
+}
+
+use std::{collections::{HashMap, VecDeque}, sync::{Mutex, MutexGuard}, time::{Duration, Instant}};
+use base64ct::{Base64UrlUnpadded, Encoding};
+use sha2::{Digest, Sha256};
+
+pub const SESSION_TTL: u64 = 43_200;
+const MAX_SESSIONS: usize = 512;
+const MAX_ATTEMPTS: usize = 8;
+type Fingerprint = [u8; 32];
+fn fingerprint(s: &str) -> Fingerprint { Sha256::digest(s.as_bytes()).into() }
+
+struct Session {
+    user: PublicAccount,
+    revision: i64,
+    password: Fingerprint,
+    expires: Instant,
+}
+#[derive(Default)]
+struct SessionState {
+    attempts: VecDeque<Instant>,
+    sessions: HashMap<Fingerprint, Session>,
+}
+#[derive(Default)]
+pub(crate) struct Sessions(Mutex<SessionState>);
+#[derive(Serialize)]
+pub(crate) struct LoginReply {
+    pub access_token: String,
+    pub token_type: &'static str,
+    pub expires_in: u64,
+    pub user: PublicAccount,
+}
+pub(crate) enum LoginResult { Accepted(LoginReply), Invalid, Limited }
+
+impl Sessions {
+    fn state(&self) -> Result<MutexGuard<'_, SessionState>> {
+        self.0.lock().map_err(|_| anyhow::anyhow!("Session state unavailable"))
+    }
+    fn permit_login(&self) -> Result<bool> {
+        let now = Instant::now();
+        let mut state = self.state()?;
+        while state.attempts.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+            state.attempts.pop_front();
+        }
+        if state.attempts.len() >= MAX_ATTEMPTS { return Ok(false); }
+        state.attempts.push_back(now);
+        Ok(true)
+    }
+    // Only the TLS-only mobile preview router calls this. No web cookies issued.
+    pub(crate) fn login(&self, db: &Connection, username: &str, password: &str) -> Result<LoginResult> {
+        if !self.permit_login()? { return Ok(LoginResult::Limited); }
+        let Some(record) = verify_record(db, username, password)? else { return Ok(LoginResult::Invalid); };
+        let mut state = self.state()?;
+        let now = Instant::now();
+        state.sessions.retain(|_, s| s.expires > now);
+        let mut random = [0u8; 32];
+        getrandom::getrandom(&mut random).map_err(|_| anyhow::anyhow!("Random generator unavailable"))?;
+        let token = Base64UrlUnpadded::encode_string(&random);
+        let digest = fingerprint(&token);
+        if state.sessions.contains_key(&digest) { anyhow::bail!("Token collision"); }
+        if state.sessions.len() >= MAX_SESSIONS {
+            if let Some(old) = state.sessions.iter().min_by_key(|(_, s)| s.expires).map(|(k, _)| *k) {
+                state.sessions.remove(&old);
+            }
+        }
+        let user = record.public;
+        state.sessions.insert(digest, Session {
+            user: user.clone(), revision: record.revision, password: fingerprint(&record.password),
+            expires: now + Duration::from_secs(SESSION_TTL),
+        });
+        Ok(LoginResult::Accepted(LoginReply { access_token: token, token_type: "Bearer", expires_in: SESSION_TTL, user }))
+    }
+    pub(crate) fn principal(&self, db: &Connection, token: &str) -> Result<Option<PublicAccount>> {
+        if token.len() != 43 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Ok(None);
+        }
+        let key = fingerprint(token);
+        let mut state = self.state()?;
+        let Some(s) = state.sessions.get(&key) else { return Ok(None); };
+        let valid = s.expires > Instant::now() && account(db, &s.user.username)?.is_some_and(|r|
+            r.public.enabled && r.public == s.user && r.revision == s.revision &&
+            bool::from(fingerprint(&r.password).ct_eq(&s.password))
+        );
+        if !valid { state.sessions.remove(&key); return Ok(None); }
+        Ok(state.sessions.get(&key).map(|s| s.user.clone()))
+    }
+    pub(crate) fn revoke(&self, token: &str) -> Result<()> {
+        self.state()?.sessions.remove(&fingerprint(token));
+        Ok(())
+    }
 }
 
 use scrypt::{scrypt, Params};
@@ -108,6 +202,39 @@ mod tests {
         assert!(verify_password("RustMigrationTestOnly", LEGACY));
         assert!(verify_password("RustMigrationTestOnly", CURRENT));
         assert!(!verify_password("wrong", CURRENT));
+    }
+    #[test]
+    fn sessions_revoke_on_account_change_logout_and_expiry() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT); CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER,password TEXT,revision INTEGER);").unwrap();
+        db.execute("INSERT INTO admin VALUES(1,?1)", [CURRENT]).unwrap();
+        db.execute("INSERT INTO users VALUES('member','operator',1,?1,1)", [CURRENT]).unwrap();
+        let sessions = Sessions::default();
+        let login = |name| match sessions.login(&db, name, "RustMigrationTestOnly").unwrap() {
+            LoginResult::Accepted(reply) => reply.access_token,
+            _ => panic!("synthetic login failed"),
+        };
+        let one = login("admin");
+        let two = login("admin");
+        assert_ne!(one, two);
+        assert_eq!(one.len(), 43);
+        assert!(sessions.principal(&db, &one).unwrap().is_some());
+        assert!(sessions.principal(&db, "invalid").unwrap().is_none());
+        sessions.revoke(&one).unwrap();
+        assert!(sessions.principal(&db, &one).unwrap().is_none());
+        db.execute("UPDATE admin SET password=?1", [LEGACY]).unwrap();
+        assert!(sessions.principal(&db, &two).unwrap().is_none());
+        let three = login("member");
+        db.execute("UPDATE users SET revision=2 WHERE username='member'", []).unwrap();
+        assert!(sessions.principal(&db, &three).unwrap().is_none());
+        let four = login("member");
+        db.execute("UPDATE users SET enabled=0 WHERE username='member'", []).unwrap();
+        assert!(sessions.principal(&db, &four).unwrap().is_none());
+        let five = login("admin");
+        sessions.state().unwrap().sessions.get_mut(&fingerprint(&five)).unwrap().expires = Instant::now();
+        assert!(sessions.principal(&db, &five).unwrap().is_none());
+        for _ in 0..3 { assert!(matches!(sessions.login(&db, "admin", "wrong").unwrap(), LoginResult::Invalid)); }
+        assert!(matches!(sessions.login(&db, "admin", "wrong").unwrap(), LoginResult::Limited));
     }
     #[test]
     fn rejects_bad_formats() {

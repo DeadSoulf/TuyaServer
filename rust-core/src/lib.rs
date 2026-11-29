@@ -1,6 +1,8 @@
-//! First native TuyaServer core. Read-only migration stage, no network or hardware I/O.
+//! Native TuyaServer migration core. Read-only SQLite and TLS loopback preview; no hardware I/O.
 #![forbid(unsafe_code)]
 
 pub mod access;
 pub mod auth;
 pub mod storage;
+
+pub mod http;
