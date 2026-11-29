@@ -40,3 +40,5 @@ mod automation;
 pub mod maintenance;
 
 mod smartlife;
+
+mod scene_values;

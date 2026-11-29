@@ -33,7 +33,7 @@ pub(super) fn account(app:&App,c:&Connection,u:&crate::auth::PublicAccount,p:&Po
         }
         out.push(json!({"id":key,"name":name,"display_name":if alias.is_empty(){&name}else{&alias},"room":room,"display_location":if location.is_empty(){&room}else{&location},"local_alias":alias,"local_location":location,"type":text(&d["type"],128),"state":"unknown","visible":visible,"values":values,"functions":[],"device_info":{},"source_key":source}));
     }
-    Ok(json!({"authorized":true,"checked_at":data["checked_at"],"devices":out,"scope":"iot:view","sync":{"result":"waiting","interval":120,"error":null},"migration_preview":true,"cache_only":true}))
+    Ok(json!({"authorized":true,"checked_at":data["checked_at"],"devices":out,"scope":"iot:view","sync":app.cloud_sync.as_ref().and_then(|(_,s)|s.lock().ok().map(|s|s.clone())).unwrap_or(json!({"result":"disabled","interval":120,"error":null})),"migration_preview":true,"cache_only":true}))
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Visible{cloud_id:String,visible:bool}
@@ -101,4 +101,18 @@ async fn links(State(app):State<Shared>,h:HeaderMap)->ApiResult{
         Ok(Json(json!({"cloud":cloud,"targets":targets,"links":active,"inactive_links":inactive,"candidates":[]})))
     }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/inventory/links",get(links)).route("/api/inventory/link",post(link)).route("/api/inventory/unlink",post(unlink)).route("/api/yandex/visibility",post(visibility))}
+async fn sync(State(app):State<Shared>,h:HeaderMap,Json(_):Json<super::Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let u=super::principal(app,db.connection(),&h)?.ok_or_else(super::unauth)?;
+        if u.role!="admin"{return Err(super::denied())}
+        let Some((sender,_))=&app.cloud_sync else{return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,"Синхронизация Яндекса отключена в этом режиме"))};
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        sender.try_send(tx).map_err(|_|conflict())?;
+        match rx.recv_timeout(std::time::Duration::from_secs(30)){
+            Ok(Ok((n,s)))=>Ok(Json(json!({"count":n,"new_climate_samples":s,"refresh":false}))),
+            Ok(Err("rate_limited"))=>Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Слишком частый запрос синхронизации")),
+            _=>Err(ApiError(StatusCode::BAD_GATEWAY,"Облачная синхронизация не подтверждена"))
+        }
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/inventory/links",get(links)).route("/api/inventory/link",post(link)).route("/api/inventory/unlink",post(unlink)).route("/api/yandex/visibility",post(visibility)).route("/api/yandex/sync",post(sync))}

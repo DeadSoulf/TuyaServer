@@ -207,6 +207,36 @@ fn read_sys_session(mut s:Session)->std::result::Result<Value,&'static str>{
     }
     Ok(dp)
 }
+/// Diagnostic capture of authenticated scene reports, never sends CONTROL.
+/// A report must carry the same explicit known CID in every identity field.
+fn scene_report(v:Version,bytes:&[u8],known:&std::collections::BTreeSet<String>)->Option<(String,Value)>{
+    let raw:Value=serde_json::from_slice(strip_header(v,bytes).ok()?).ok()?;
+    let cid=raw.get("cid").or_else(||raw.get("data").and_then(|d|d.get("cid")))?.as_str()?;
+    if !known.contains(cid){return None}
+    let dp=parsed_dps(v,bytes,Some(cid)).ok()?;
+    let dp=crate::scene_values::bounded(&dp);
+    if dp.as_object()?.is_empty(){return None}Some((cid.to_owned(),dp))
+}
+pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,did:&str,known:&std::collections::BTreeSet<String>)->Result<Vec<Value>>{
+    let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
+    if known.is_empty()||known.len()>1000{bail!("invalid scene inventory")}
+    let mut s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key)?;
+    s.send(9,&serde_json::to_vec(&json!({"gwId":did,"devId":did}))?,false)?;
+    let end=Instant::now()+Duration::from_secs(12);let mut peer=None;let mut reports=vec![];
+    for _ in 0..256{
+        if Instant::now()>=end||reports.len()>=100{break}
+        let f=match receive_until(&mut s.tcp,v,&s.key,end){
+            Ok(f)=>f,
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e|matches!(e.kind(),std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock))&&Instant::now()>=end=>break,
+            Err(e)=>return Err(e)
+        };
+        if v==Version::V35&&peer.is_some_and(|p|f.sequence<=p){bail!("replayed scene frame")}
+        peer=Some(f.sequence);
+        if f.command!=8||f.payload.is_empty(){continue}
+        if let Some((cid,dp))=scene_report(v,&f.payload,known){reports.push(json!({"cid":cid,"values":dp,"ts":jiff::Timestamp::now().as_second()}))}
+    }
+    Ok(reports)
+}
 fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<String,bool>>{
     let val:Value=serde_json::from_slice(bytes)?;
     if !matches!(val.get("reqType").and_then(Value::as_str),Some("subdev_online_stat_query"|"subdev_online_stat_report")){bail!("invalid gateway response")}
@@ -467,6 +497,12 @@ mod tests{
                 server.join().unwrap();
             }
         }
+    }
+    #[test]fn scene_report_rejects_wrong_conflicting_and_nested_values(){
+        let known=std::collections::BTreeSet::from(["child:1".into()]);
+        let good=br#"{"cid":"child:1","data":{"cid":"child:1","dps":{"1":"click","2":{"secret":"x"}}}}"#;
+        let (cid,dp)=scene_report(Version::V35,good,&known).unwrap();assert_eq!(cid,"child:1");assert_eq!(dp,json!({"1":"click"}));
+        for raw in [br#"{"cid":"child:2","dps":{"1":true}}"#.as_slice(),br#"{"cid":"child:1","data":{"cid":"child:2","dps":{"1":true}}}"#,br#"{"dps":{"1":true}}"#,br#"{"cid":"child:1","dps":{"1":true},"data":{"dps":{"1":false}}}"#]{assert!(scene_report(Version::V35,raw,&known).is_none());}
     }
     #[test]fn gateway_reply_validation(){
         let g=parse_gateway(br#"{"reqType":"subdev_online_stat_query","data":{"online":["a","b:c"],"offline":["d"]}}"#).unwrap();

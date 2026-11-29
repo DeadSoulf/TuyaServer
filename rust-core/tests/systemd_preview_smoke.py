@@ -73,14 +73,14 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         long=argv.copy();long[-2]="86400"
         assert subprocess.run(long,env=env,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
         assert subprocess.run(long,env=dict(env,TUYA_RUST_SOAK="1"),timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
-        short=argv.copy();short[-2]="8"
+        short=argv.copy();short[-2]="30"
         safe_env=dict(env,TUYA_RUST_MANUAL_READ="0",TUYA_RUST_SOAK="1")
-        out=subprocess.run(short,env=safe_env,timeout=20,check=True,capture_output=True,text=True)
+        out=subprocess.run(short,env=safe_env,timeout=45,check=True,capture_output=True,text=True)
         reports=[json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
         assert any(r.get("kind")=="poll_progress" for r in reports)
         final=next(r for r in reports if r.get("kind")=="poll_final")
-        assert final["uptime_seconds"]>=8 and final["successful_cache_updates"]==0 and final["invalid_key_attempts"]>=1
-        print("SOAK SHORT PASS: extended duration gate, finite graceful exit, progress/final counters, no real hardware access")
+        assert final["uptime_seconds"]>=30 and final["successful_cache_updates"]==0 and final["invalid_key_attempts"]>=1
+        print("SOAK 30-SECOND PASS: extended duration gate, finite graceful exit, progress/final counters, no real hardware access")
         print("SYSTEMD PASS: synthetic combined unit start/restart/stop; PID changed; old session rejected; duplicate controller denied; no fresh measurements; production unchanged")
     finally:
         ctl("stop",unit,check=False)

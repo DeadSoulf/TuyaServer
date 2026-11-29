@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         else:raise RuntimeError("web preview unavailable")
         html,h=req("/")
         script=re.search(rb"<script>([\s\S]*?)</script>",html).group(1)
-        assert script==re.search(rb"<script>([\s\S]*?)</script>",ui.read_bytes().replace(b"__TUYA_VERSION__",health["version"].encode())).group(1)
+        assert script==re.search(rb"<script>([\s\S]*?)</script>",ui.read_bytes().replace(b"__TUYA_VERSION__",health["version"].encode()).replace(b"if(s.safety&&data.relay!==false){input.disabled=true;row.lastElementChild.disabled=true}",b"if(data.read_only||s.read_only||(s.safety&&data.relay!==false)){input.disabled=true;row.lastElementChild.disabled=true}")).group(1)
         assert "sha256-"+base64.b64encode(hashlib.sha256(script).digest()).decode() in h["Content-Security-Policy"]
         assert b"UI 3" in html and "тестовый режим".encode() in html
         req("/",headers={"Host":"evil.invalid"},status=403)
@@ -262,6 +262,15 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/devices/"+did+"/factory-settings/read",{},ah,403)
         req("/api/zigbee/example/scan",{},ah,403)
         req("/api/zigbee/example/read",{"cid":"example"},ah,403)
+        assert req("/api/yandex",headers=ah)[0]["configured"] is False
+        req("/api/yandex",headers=wh,status=403)
+        req("/api/yandex/check",{},ah,403)
+        req("/api/yandex/sync",{},ah,503)
+        req("/api/yandex/sync",{},wh,403)
+        req("/api/discovery/merge",{},ah,403)
+        req("/api/zigbee/example/capture-scenes",{},ah,403)
+        req("/api/devices/"+did+"/factory-settings/write",{"dp":"140","value":2,"expected":1},ah,501)
+        print("RC TLS PASS: station config, disabled sync, protected discovery and capture, factory writes refused")
         print("DIAGNOSTICS TLS PASS: admin-only scene journal; hardware reads disabled in ordinary preview")
         print("REGISTRY/ENERGY TLS PASS: registration, encrypted key, duplicate/address checks, dependency-safe removal, topology and manual readings")
         print("SETTINGS TLS PASS: order/card CAS, per-user favorites, timezone options, scrypt compatibility, family ACL, no new control grants, revocation")

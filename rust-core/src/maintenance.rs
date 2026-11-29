@@ -46,10 +46,14 @@ fn safe_read(p:&Path,max:u64)->Result<Vec<u8>>{
     let mut bytes=Vec::new();f.take(max+1).read_to_end(&mut bytes)?;
     if bytes.len() as u64>max{bail!("file limit")}Ok(bytes)
 }
-fn version(s:&str)->Option<[u32;3]>{
-    let mut out=[0;3];let mut parts=s.split('.');
-    for v in &mut out{let p=parts.next()?;if p.is_empty()||p.len()>9||p.len()>1&&p.starts_with('0'){return None}*v=p.parse().ok()?}
-    if parts.next().is_some(){return None}Some(out)
+fn version(s:&str)->Option<[u32;4]>{
+    let (core,rank)=if let Some((core,rc))=s.split_once("-rc."){
+        if rc.is_empty()||rc.len()>9||rc.starts_with('0')||!rc.bytes().all(|b|b.is_ascii_digit()){return None}
+        (core,rc.parse::<u32>().ok()?)
+    }else{(s,u32::MAX)};
+    let mut out=[0;4];let mut parts=core.split('.');
+    for v in &mut out[..3]{let p=parts.next()?;if p.is_empty()||p.len()>9||p.len()>1&&p.starts_with('0')||!p.bytes().all(|b|b.is_ascii_digit()){return None}*v=p.parse().ok()?}
+    if parts.next().is_some(){return None}out[3]=rank;Some(out)
 }
 /// Verify exact signed manifest bytes and executable digest; never installs.
 pub fn verify_update(dir:&Path,pubkey:&Path)->Result<Value>{
@@ -70,6 +74,13 @@ pub fn verify_update(dir:&Path,pubkey:&Path)->Result<Value>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn stable_and_candidate_order(){
+        assert!(version("0.19.3")<version("0.99.0-rc.1"));
+        assert!(version("0.99.0-rc.1")<version("0.99.0-rc.2"));
+        assert!(version("0.99.0-rc.2")<version("0.99.0"));
+        assert!(version("0.99.0-rc.0").is_none());
+        assert!(version("0.99.0-rc.01").is_none());
+    }
     #[test]fn signed_manifest_and_digest(){
         use ring::{signature::{Ed25519KeyPair,KeyPair},rand::SystemRandom};
         let dir=std::env::temp_dir().join(format!("tuya-update-{}",std::process::id()));std::fs::create_dir(&dir).unwrap();

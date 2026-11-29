@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Device{id:String,name:String,address:String,version:String,#[serde(default)]local_key:String}
 fn id(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))}
-fn networks()->Result<Vec<Network>>{
+pub(super) fn networks()->Result<Vec<Network>>{
     let raw=std::env::var("TUYA_NETWORKS")?;
     let n=raw.split(',').filter(|s|!s.trim().is_empty()).map(|s|Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network"))).collect::<Result<Vec<_>>>()?;
     if n.is_empty(){anyhow::bail!("empty network")}Ok(n)
@@ -84,4 +84,41 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResu
         Ok(Json(json!(data)))
     }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/devices",post(save)).route("/api/devices/{did}/delete",post(remove)).route("/api/import",post(import)).route("/api/scan",post(scan))}
+/// Accept only fresh passive advertisements observed by this server.
+async fn merge(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        if u.role!="admin"||!app.admin_write||app.preference_lock.is_none()||app.live_since.is_some()||
+            std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()!=Ok("1"){return Err(denied())}
+        let nets=networks().map_err(|_|bad())?;
+        let rows=crate::discovery::scan(&nets).map_err(|_|ApiError(StatusCode::CONFLICT,"Пассивный поиск недоступен"))?;
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+        if principal(app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
+        let added=merge_new(&tx,&rows,&nets).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(Json(json!({"found":rows.len(),"added":added,"recovered":0,"verified":false,"recovery":"authenticated background worker only"})))
+    }).await
+}
+fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
+    let mut added=0;
+    for row in rows.iter().take(256){
+        let Some(did)=row["id"].as_str().filter(|s|id(s))else{continue};
+        let Some(address)=row["address"].as_str().and_then(|s|s.parse::<Ipv4Addr>().ok()).filter(|a|nets.iter().any(|n|n.contains(*a)))else{continue};
+        let Some(version)=row["version"].as_str().filter(|v|matches!(*v,"3.4"|"3.5"))else{continue};
+        // Do not adopt untrusted profile metadata or modify any existing identity.
+        added+=c.execute("INSERT INTO devices(id,name,protocol,address,version) SELECT ?1,?1,'wifi',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM devices WHERE id=?1 OR address=?2)",params![did,address.to_string(),version])?;
+    }Ok(added)
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn merge_never_overwrites_or_assigns_keys(){
+        let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT); INSERT INTO devices VALUES('known','known','wifi','192.0.2.2','3.4',X'01','existing');").unwrap();
+        let net=[Network::parse("192.0.2.0/24").unwrap()];
+        let rows=[json!({"id":"known","address":"192.0.2.3","version":"3.5"}),json!({"id":"duplicate","address":"192.0.2.2","version":"3.5"}),json!({"id":"bad","address":"127.0.0.1","version":"3.5"}),json!({"id":"new","address":"192.0.2.4","version":"3.5","product":"untrusted","key":"secret"})];
+        assert_eq!(merge_new(&c,&rows,&net).unwrap(),1);
+        let (key,product):(Option<Vec<u8>>,Option<String>)=c.query_row("SELECT local_key,product FROM devices WHERE id='new'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert!(key.is_none()&&product.is_none());assert_eq!(merge_new(&c,&rows,&net).unwrap(),0);
+    }
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/devices",post(save)).route("/api/devices/{did}/delete",post(remove)).route("/api/import",post(import)).route("/api/scan",post(scan)).route("/api/discovery/merge",post(merge))}

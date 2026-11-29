@@ -9,15 +9,7 @@ pub(in crate::http) struct Diagnostics{pub key:PathBuf,pub networks:Vec<Network>
 fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректное устройство")}
 fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Нет подтверждённого ответа устройства")}
 fn busy()->ApiError{ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите чтение")}
-fn bounded(v:&Value)->Value{
-    let mut out=serde_json::Map::new();
-    if let Some(o)=v.as_object(){for(k,v)in o.iter().take(256){
-        if !k.is_empty()&&k.len()<=8&&k.bytes().all(|x|x.is_ascii_digit())&&
-            (v.is_null()||v.is_boolean()||v.as_f64().is_some_and(f64::is_finite)||v.as_str().is_some_and(|s|s.chars().count()<=200&&!s.chars().any(char::is_control))){
-            out.insert(k.clone(),v.clone());
-        }
-    }}Value::Object(out)
-}
+use crate::scene_values::bounded;
 fn scene(cat:&str,product:&str)->bool{cat=="wxkg"&&matches!(product,"tzvbimpq"|"sj7jbgks")}
 fn record_scene(c:&Connection,gw:&str,cid:&str,dp:&Value)->Result<()>{
     let old:Option<String>=c.query_row("SELECT values_json FROM zigbee_observations WHERE gateway_id=?1 AND cid=?2 AND kind IN ('baseline','changed','unchanged') ORDER BY id DESC LIMIT 1",params![gw,cid],|r|r.get(0)).optional()?;
@@ -163,8 +155,38 @@ async fn observations(State(app):State<Shared>,h:HeaderMap)->ApiResult{
         Ok(Json(json!({"nodes":nodes,"observations":out,"mode":"read_and_diagnostic_reports","push_events_verified":false})))
     }).await
 }
+async fn capture(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{
+    if !mobile::source_valid(&format!("wifi:{did}")){return Err(bad())}
+    work(app,move|app,db|{
+        let c=db.connection();let u=principal(app,c,&h)?.ok_or_else(unauth)?;
+        if u.role!="admin"||std::env::var("TUYA_RUST_SCENE_CAPTURE").as_deref()!=Ok("1"){return Err(denied())}
+        let Some(diag)=&app.diagnostics else{return Err(denied())};
+        let _guard=diag.serial.try_lock().map_err(|_|busy())?;
+        let row:Option<(String,String,Vec<u8>)>=c.query_row("SELECT address,version,local_key FROM devices WHERE id=?1 AND category='wg2' AND address IS NOT NULL AND version IN ('3.4','3.5') AND local_key IS NOT NULL",[&did],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(internal)?;
+        let Some((address,version,encrypted))=row else{return Err(bad())};
+        let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
+        if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
+        let mut q=c.prepare("SELECT cid FROM zigbee_nodes WHERE gateway_id=?1 AND category='wxkg' AND product IN ('tzvbimpq','sj7jbgks')").map_err(internal)?;
+        let known=q.query_map([&did],|r|r.get::<_,String>(0)).map_err(internal)?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>().map_err(internal)?;
+        if known.is_empty()||known.len()>1000{return Err(bad())}
+        let key=Vault::open(&diag.key).map_err(internal)?.local_key(&encrypted).map_err(|_|unavailable())?;
+        let reports=crate::tuya_tcp::capture_scene(addr,&version,key,&did,&known).map_err(|_|unavailable())?;
+        let mut cache=Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+        if principal(app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
+        let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND category='wg2')",params![did,address,version,encrypted],|r|r.get(0)).map_err(internal)?;
+        if !current{return Err(busy())}
+        for r in &reports{
+            let count=tx.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) SELECT ?1,?2,?3,?4,'{}','push_report' WHERE EXISTS(SELECT 1 FROM zigbee_nodes WHERE gateway_id=?1 AND cid=?2 AND category='wxkg' AND product IN ('tzvbimpq','sj7jbgks'))",params![did,r["cid"].as_str(),r["ts"].as_i64(),r["values"].to_string()]).map_err(internal)?;
+            if count!=1{return Err(busy())}
+        }
+        tx.execute("DELETE FROM zigbee_observations WHERE id<(SELECT max(id)-999 FROM zigbee_observations)",[]).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(Json(json!({"reports":reports,"push_events_verified":false,"commands_sent":0})))
+    }).await
+}
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/devices/{did}/status",post(status)).route("/api/devices/{did}/preflight",post(preflight)).route("/api/devices/{did}/factory-settings/read",post(factory_read)).route("/api/zigbee/{did}/scan",post(gateway)).route("/api/zigbee/{did}/read",post(child)).route("/api/zigbee-observations",get(observations))
+    Router::new().route("/api/devices/{did}/status",post(status)).route("/api/devices/{did}/preflight",post(preflight)).route("/api/devices/{did}/factory-settings/read",post(factory_read)).route("/api/zigbee/{did}/scan",post(gateway)).route("/api/zigbee/{did}/read",post(child)).route("/api/zigbee-observations",get(observations)).route("/api/zigbee/{did}/capture-scenes",post(capture))
 }
 #[cfg(test)]mod tests{
     use super::*;

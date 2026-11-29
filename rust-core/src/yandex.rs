@@ -147,11 +147,16 @@ pub fn run(dir:&Path,iterations:u32)->Result<()>{
 }
 /// Background cloud reads owned by the combined private pilot. Never refresh
 /// copied OAuth credentials; the original controller may still own them.
-pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::atomic::AtomicBool)->Result<()>{
-    use std::sync::atomic::Ordering;
+pub(crate) type SyncReply=std::sync::mpsc::SyncSender<std::result::Result<(usize,usize),&'static str>>;
+fn manual_allowed(failures:u32,elapsed:Duration)->bool{
+    elapsed>=Duration::from_secs(if failures==0{30}else{delay(failures)})
+}
+pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::atomic::AtomicBool,requests:std::sync::mpsc::Receiver<SyncReply>,status:&std::sync::Mutex<Value>)->Result<()>{
+    use std::sync::{atomic::Ordering,mpsc::RecvTimeoutError};
     let vault=Vault::open(key)?;let mut cache=Cache::open(db)?;let client=Client::new()?;
-    let mut failures=0u32;
+    let mut failures=0u32;let mut pending:Option<SyncReply>=None;
     while !stop.load(Ordering::Acquire){
+        *status.lock().map_err(|_|anyhow::anyhow!("sync status lock"))?=json!({"result":"syncing","interval":120,"error":null});
         let result=(||->Result<(usize,usize)>{
             let r=read_record(&vault,&dir.join("yandex_oauth.enc"))?;
             if r.expires_at<=now()? as f64+60.{bail!("OAuth refresh required")}
@@ -161,19 +166,41 @@ pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::at
             let n=crate::cloud_cache::capture_climate(&tx,&data,now()?)?;tx.commit()?;
             Ok((data["devices"].as_array().map_or(0,Vec::len),n))
         })();
-        match result{
-            Ok((n,s))=>{failures=0;println!("{}",json!({"cloud":"yandex","status":"ok","devices":n,"new_climate_samples":s,"refresh":false}));}
-            Err(_)=>{failures=failures.saturating_add(1);println!("{}",json!({"cloud":"yandex","status":"error","next_seconds":delay(failures)}));}
-        }
-        for _ in 0..delay(failures)*10{
+        let at=now()?;
+        let state=match result{
+            Ok((n,s))=>{
+                failures=0;if let Some(r)=pending.take(){let _=r.try_send(Ok((n,s)));}
+                json!({"result":"ok","count":n,"new_climate_samples":s,"interval":120,"checked_at":at,"error":null})
+            }
+            Err(_)=>{
+                failures=failures.saturating_add(1);
+                if let Some(r)=pending.take(){let _=r.try_send(Err("sync_failed"));}
+                json!({"result":"error","interval":delay(failures),"checked_at":at,"error":"Облачное чтение не подтверждено"})
+            }
+        };
+        println!("{}",json!({"cloud":"yandex","status":state["result"],"refresh":false,"details":state}));
+        *status.lock().map_err(|_|anyhow::anyhow!("sync status lock"))?=state;
+        let since=std::time::Instant::now();
+        while since.elapsed()<Duration::from_secs(delay(failures)){
             if stop.load(Ordering::Acquire){return Ok(())}
-            thread::sleep(Duration::from_millis(100));
+            match requests.recv_timeout(Duration::from_millis(100)){
+                Ok(r) if manual_allowed(failures,since.elapsed())=>{pending=Some(r);break},
+                Ok(r)=>{let _=r.try_send(Err("rate_limited"));},
+                Err(RecvTimeoutError::Timeout)=>{},
+                Err(RecvTimeoutError::Disconnected)=>return Ok(())
+            }
         }
     }
     Ok(())
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn manual_sync_respects_rate_and_backoff(){
+        assert!(!manual_allowed(0,Duration::from_secs(29)));
+        assert!(manual_allowed(0,Duration::from_secs(30)));
+        assert!(!manual_allowed(1,Duration::from_secs(239)));
+        assert!(manual_allowed(1,Duration::from_secs(240)));
+    }
     #[test]fn refresh_scope_and_rotation(){
         let r=TokenRecord{client_id:"synthetic".into(),client_secret:"secret".into(),access_token:"old".into(),refresh_token:Some("old-refresh".into()),expires_at:0.};
         let n=r.refreshed(&json!({"access_token":"new","refresh_token":"rotated","expires_in":3600,"scope":"iot:view"}),100).unwrap();
