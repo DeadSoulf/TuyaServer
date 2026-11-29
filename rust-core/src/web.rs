@@ -190,4 +190,4 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/energy",get(energy)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .fallback(unsupported)
 }
-#[path="web_inventory.rs"]mod inventory;
+#[path="web_inventory.rs"]pub(super) mod inventory;

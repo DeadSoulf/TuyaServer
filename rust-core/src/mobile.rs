@@ -1,0 +1,155 @@
+//! Mobile v1 fixed projections and calendar consumption on the isolated preview.
+use super::*;
+use crate::{access::Policy,auth::PublicAccount};
+use rusqlite::{Connection,OptionalExtension,params,TransactionBehavior};
+use std::path::Path;
+fn principal(app:&App,c:&Connection,t:&str)->std::result::Result<PublicAccount,ApiError>{
+    app.sessions.principal(c,t).map_err(internal)?.ok_or_else(unauthorized)
+}
+fn cloud(app:&App,c:&Connection,user:&str)->Option<Value>{
+    let (key,path)=app.cloud.as_ref()?;
+    let vault=crate::vault::Vault::open(key).ok()?;
+    crate::cloud_cache::inventory_in(c,&vault,path,user).ok()
+}
+fn descriptor(d:&Value,zig:bool,can:bool)->Value{
+    let metrics:Vec<_>=d["profile"]["metrics"].as_array().into_iter().flatten().filter(|m|m["value"].as_f64().is_some_and(f64::is_finite)).map(|m|json!({"id":m["dp"],"label":m["label"],"unit":m["unit"],"value":m["value"]})).collect();
+    let relay=if zig&&d["profile"]["kind"]=="relay"{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
+    let online=if zig{d["online"].as_i64().map(|v|v==1)}else{Some(d["connection"]=="online")};
+    json!({"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":false,"updated_at":if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"actions":{"switch":can&&relay.is_some()}})
+}
+fn tz_name(c:&Connection)->Result<String>{Ok(c.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"UTC".into()))}
+fn boundaries(zone:&str,end:i64)->Result<[i64;3]>{
+    let tz=jiff::tz::TimeZone::get(zone)?;
+    let now=jiff::Timestamp::from_second(end)?.to_zoned_datetime(tz.clone());
+    let date=now.date();
+    let mut result=[0;3];
+    for (i,d) in [date,jiff::civil::Date::new(date.year(),date.month(),1)?,jiff::civil::Date::new(date.year(),1,1)?].into_iter().enumerate(){
+        result[i]=tz.to_zoned_datetime(d.at(0,0,0,0))?.timestamp().as_second();
+        if result[i]>end{anyhow::bail!("calendar boundary after current time")}
+    }
+    Ok(result)
+}
+pub(super) fn consumption_in(c:&Connection,p:&Policy,end:i64)->std::result::Result<Value,ApiError>{
+    let zone=tz_name(c).map_err(internal)?;
+    let starts=boundaries(&zone,end).map_err(internal)?;
+    let catalog=web::inventory::energy(c,p)?;
+    let mut out=vec![];
+    for d in catalog["devices"].as_array().expect("catalog"){
+        let id=d["id"].as_str().unwrap_or("");
+        let mut periods=json!({});
+        for (k,start) in ["today","month","year"].into_iter().zip(starts){
+            let (sum,seconds,count):(Option<f64>,i64,i64)=c.query_row("SELECT SUM(value),COALESCE(SUM(span_s),0),COUNT(*) FROM energy_samples WHERE device_id=?1 AND metric='usage' AND ts>=?2 AND ts<=?3 AND span_s>=0 AND ts-span_s>=?2",params![id,start,end],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(internal)?;
+            periods[k]=json!({"kwh":sum,"covered_seconds":seconds,"count":count,"elapsed_seconds":end-start});
+        }
+        out.push(json!({"id":id,"name":d["name"],"kind":d["kind"],"method":d["method"],"periods":periods}));
+    }
+    Ok(json!({"timezone":zone,"devices":out}))
+}
+fn now()->Result<i64>{Ok(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())?)}
+#[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate}
+async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
+    let token=token(&h)?;
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=principal(app,&tx,&token)?;
+        let policy=Policy::load(&tx,&u.username).map_err(internal)?;
+        let v=match which{
+            Read::Devices=>{
+                let wifi=web::inventory::wifi(&tx,&policy)?;
+                let zig=web::inventory::zigbee(&tx,&policy)?;
+                let mut devices=vec![];
+                for (rows,child) in [(wifi.as_array().expect("wifi"),false),(zig["nodes"].as_array().expect("zigbee"),true)]{
+                    for d in rows{
+                        let source=d["source_key"].as_str().unwrap_or("");
+                        let relay=if child{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
+                        let permitted=if let (Some(pilot),Some(expected))=(&app.pilot,relay){
+                            pilot.can_switch(&tx,&u.username,source,expected).map_err(internal)?
+                        }else{false};
+                        devices.push(descriptor(d,child,permitted));
+                    }
+                }
+                let cloud=cloud(app,&tx,&u.username);let available=cloud.is_some();
+                if let Some(v)=cloud{if let Some(items)=v["devices"].as_array(){devices.extend(items.iter().cloned())}}
+                devices.sort_by(|a,b| (a["name"].as_str().unwrap_or("").to_lowercase(),a["id"].as_str()).cmp(&(b["name"].as_str().unwrap_or("").to_lowercase(),b["id"].as_str())));
+                json!({"devices":devices,"cloud_available":available,"timezone":tz_name(&tx).map_err(internal)?,"migration_preview":true})
+            }
+            Read::Energy=>web::inventory::energy(&tx,&policy)?,
+            Read::Consumption=>consumption_in(&tx,&policy,now().map_err(internal)?)?,
+            Read::Climate=>web::inventory::climate(&tx,&policy)?,
+        };
+        tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
+macro_rules! handler{($n:ident,$v:ident)=>{async fn $n(State(a):State<Shared>,h:HeaderMap)->ApiResult{read(a,h,Read::$v).await}}}
+handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Favorite{source:String,enabled:bool}
+fn source_valid(s:&str)->bool{
+    let id=|v:&str|!v.is_empty()&&v.len()<=128&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
+    if let Some(v)=s.strip_prefix("wifi:").or_else(||s.strip_prefix("yandex:")){return id(v)}
+    s.strip_prefix("zigbee:").and_then(|v|v.split_once('/')).is_some_and(|(a,b)|id(a)&&id(b))
+}
+pub(super) fn favorites_list(c:&Connection,u:&PublicAccount,p:&Policy)->Result<Value>{
+    let mut q=c.prepare(if u.owner{"SELECT source FROM device_favorites WHERE ?1='admin' ORDER BY source"}else{"SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"})?;
+    let mut out=vec![];
+    for r in q.query_map([&u.username],|r|r.get::<_,String>(0))?{let s=r?;if p.can_view(&s){out.push(s)}}
+    Ok(json!({"sources":out}))
+}
+fn known_local(c:&Connection,s:&str)->Result<bool>{
+    if let Some(id)=s.strip_prefix("wifi:"){return Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[id],|r|r.get(0))?)}
+    if let Some((g,n))=s.strip_prefix("zigbee:").and_then(|v|v.split_once('/')){return Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND d.category='wg2')",params![g,n],|r|r.get(0))?)}
+    Ok(false)
+}
+async fn favorite_save(State(app):State<Shared>,h:HeaderMap,Json(body):Json<Favorite>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?;
+    if !source_valid(&body.source){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный идентификатор"))}
+    work(app,move|app,db|{
+        principal(app,db.connection(),&t)?;
+        if app.preference_lock.is_none(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
+        let u=principal(app,&tx,&t)?;
+        let p=Policy::load(&tx,&u.username).map_err(internal)?;
+        if !p.can_view(&body.source){return Err(ApiError(StatusCode::FORBIDDEN,"Нет доступа к устройству"))}
+        if body.enabled{
+            let exists=if body.source.starts_with("yandex:"){cloud(app,&tx,&u.username).and_then(|v|v["devices"].as_array().cloned()).is_some_and(|a|a.iter().any(|v|v["id"]==body.source))}
+            else{known_local(&tx,&body.source).map_err(internal)?};
+            if !exists{return Err(ApiError(StatusCode::NOT_FOUND,"Устройство не найдено"))}
+        }
+        if u.owner{
+            if body.enabled{tx.execute("INSERT OR IGNORE INTO device_favorites(source) VALUES(?1)",[&body.source])}
+            else{tx.execute("DELETE FROM device_favorites WHERE source=?1",[&body.source])}
+        }else if body.enabled{
+            // Explicit duplicate check also preserves compatibility with old fixture schemas.
+            tx.execute("INSERT INTO user_favorites(username,source) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM user_favorites WHERE username=?1 AND source=?2)",params![u.username,body.source])
+        }else{tx.execute("DELETE FROM user_favorites WHERE username=?1 AND source=?2",params![u.username,body.source])}.map_err(internal)?;
+        let result=favorites_list(&tx,&u,&p).map_err(internal)?;
+        tx.commit().map_err(internal)?;Ok(Json(result))
+    }).await
+}
+pub(super) fn preference_lock(db:&Path,pilot:bool)->Result<Option<std::fs::File>>{
+    if std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1"){return Ok(None)}
+    if pilot||db.file_name().and_then(|v|v.to_str())!=Some("rust-pilot.sqlite"){anyhow::bail!("preferences require an isolated non-control pilot database")}
+    let lock=crate::permanent::lock_private(db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?)?;
+    let _=crate::cache::Cache::open(db)?;
+    Ok(Some(lock))
+}
+pub(super) fn routes()->Router<Shared>{
+    Router::new().route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+        .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
+        .route("/api/v1/favorites",post(favorite_save))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn calendar_day_dst(){
+        let end:jiff::Timestamp="2026-03-29T22:00:00Z".parse().unwrap();
+        let starts=boundaries("Europe/Kyiv",end.as_second()).unwrap();
+        let expected:jiff::Timestamp="2026-03-29T21:00:00Z".parse().unwrap();
+        assert_eq!(starts[0],expected.as_second());
+        let end:jiff::Timestamp="2026-03-29T20:59:59Z".parse().unwrap();
+        let starts=boundaries("Europe/Kyiv",end.as_second()).unwrap();
+        assert_eq!(end.as_second()-starts[0],23*3600-1);
+        assert!(boundaries("invalid/timezone",end.as_second()).is_err());
+    }
+}

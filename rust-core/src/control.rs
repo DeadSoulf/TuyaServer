@@ -54,6 +54,11 @@ impl Authorized {pub fn target(&self)->&Target{&self.target}}
 /// Call only after authentication. Configuration defaults deny; authorization
 /// must be repeated under the controller lock before physical execution.
 pub fn authorize(db:&Storage,user:&str,cfg:&Config,cmd:&Command)->Result<std::result::Result<Authorized,Failure>>{
+    let tx=db.connection().unchecked_transaction()?;
+    let result=authorize_in(&tx,user,cfg,cmd)?;
+    tx.commit()?;Ok(result)
+}
+pub(crate) fn authorize_in(tx:&rusqlite::Connection,user:&str,cfg:&Config,cmd:&Command)->Result<std::result::Result<Authorized,Failure>>{
     if cmd.expected==cmd.value{return Ok(Err(Failure::Invalid))}
     let (did,child)=if let Some(id)=cmd.source.strip_prefix("wifi:"){
         if !valid(id){return Ok(Err(Failure::Invalid))}
@@ -63,7 +68,6 @@ pub fn authorize(db:&Storage,user:&str,cfg:&Config,cmd:&Command)->Result<std::re
         if !valid(g)||n.is_empty()||n.len()>128||!n.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b':')){return Ok(Err(Failure::Invalid))}
         (g,Some(n))
     }else{return Ok(Err(Failure::Denied))};
-    let tx=db.connection().unchecked_transaction()?;
     if !cfg.mobile_enabled||!Policy::load(&tx,user)?.control_granted(&cmd.source){return Ok(Err(Failure::Denied))}
     let row:Option<(String,String,String,Option<String>,Option<String>,bool,Option<String>)>=tx.query_row(
         "SELECT COALESCE(category,''),COALESCE(model,''),COALESCE(product,''),address,version,COALESCE(length(local_key),0)>0,dps FROM devices WHERE id=?1",[did],
@@ -87,7 +91,6 @@ pub fn authorize(db:&Storage,user:&str,cfg:&Config,cmd:&Command)->Result<std::re
         if cached.as_deref().and_then(|v|serde_json::from_str::<Value>(v).ok()).and_then(|v|v.get(dp).and_then(Value::as_bool))!=Some(cmd.expected){return Ok(Err(Failure::Changed))}
         p
     };
-    tx.commit()?;
     Ok(Ok(Authorized{target:Target{source:cmd.source.clone(),gateway_or_device:did.into(),child:child.map(str::to_owned),address,version,profile},expected:cmd.expected,value:cmd.value}))
 }
 /// Adapter must authenticate responses and bind Zigbee replies to the exact CID.

@@ -34,7 +34,7 @@ fn wifi_profile(category:&str,model:&str,product:&str,dp:&Value)->(Value,Value,O
     let profile=json!({"matched":!spec.is_empty(),"kind":kind,"fresh":false,"metrics":metrics,"summary_metrics":summary_metrics,"relay":relay_state,"source":null,"labels":labels,"note":"Снимок базы. Не является текущим состоянием оборудования.","control_profile":control.is_some(),"provisional":kind=="gate_candidate","details":[],"reference_sources":[]});
     (profile,public,control)
 }
-pub(super) fn wifi(c:&Connection,p:&Policy)->Result<Value>{
+pub(in crate::http) fn wifi(c:&Connection,p:&Policy)->Result<Value>{
     let mut q=c.prepare("SELECT d.id,d.name,d.version,d.last_seen,d.category,d.product,d.model,d.cloud_synced,d.dps,d.connection,d.checked_at,d.local_key IS NOT NULL,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id ORDER BY d.name").map_err(internal)?;
     let mut rows=q.query([]).map_err(internal)?;let mut out=vec![];
     while let Some(r)=rows.next().map_err(internal)?{
@@ -66,7 +66,7 @@ fn zig_profile(category:&str,product:&str,dp:&Value)->(Value,Value,bool){
     if kind=="climate"{for (id,label,unit,lo,hi) in [("103","Температура","°C",-20,60),("101","Влажность","%",0,100),("102","Заряд батареи","%",0,100)]{if let Some(v)=dp.get(id).and_then(Value::as_i64).filter(|v|(lo..=hi).contains(v)){public[id]=json!(v);metrics.push(json!({"dp":id,"label":label,"unit":unit,"value":v}));}}}
     (json!({"kind":kind,"title":title,"metrics":metrics,"unmapped":[],"expected":[],"fresh":false,"note":"Снимок базы; состояние тревог не подтверждено","source":"","control":false,"details":[],"labels":{}}),public,kind=="relay")
 }
-pub(super) fn zigbee(c:&Connection,p:&Policy)->Result<Value>{
+pub(in crate::http) fn zigbee(c:&Connection,p:&Policy)->Result<Value>{
     let mut gateways=vec![];let mut nodes=vec![];
     let mut q=c.prepare("SELECT d.id,d.name,d.model,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id WHERE d.category='wg2'").map_err(internal)?;
     let mut rows=q.query([]).map_err(internal)?;
@@ -89,7 +89,7 @@ pub(super) fn zigbee(c:&Connection,p:&Policy)->Result<Value>{
     Ok(json!({"gateways":gateways,"nodes":nodes}))
 }
 
-pub(super) fn energy(c:&Connection,p:&Policy)->Result<Value>{
+pub(in crate::http) fn energy(c:&Connection,p:&Policy)->Result<Value>{
     let rows=wifi(c,p)?;let mut devices=vec![];
     for d in rows.as_array().expect("array"){
         let kind=d["profile"]["kind"].as_str().unwrap_or("");
@@ -113,7 +113,7 @@ pub(super) fn energy(c:&Connection,p:&Policy)->Result<Value>{
     devices.sort_by(|a,b| (a["kind"]!="three_phase_meter",a["name"].as_str()).cmp(&(b["kind"]!="three_phase_meter",b["name"].as_str())));
     Ok(json!({"devices":devices,"interval":300,"retention_days":400}))
 }
-pub(super) fn climate(c:&Connection,p:&Policy)->Result<Value>{
+pub(in crate::http) fn climate(c:&Connection,p:&Policy)->Result<Value>{
     use rusqlite::OptionalExtension;
     let rows=zigbee(c,p)?;let mut devices=vec![];
     for d in rows["nodes"].as_array().expect("array"){

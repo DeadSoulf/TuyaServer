@@ -5,10 +5,14 @@ use rusqlite::OptionalExtension;
 use serde_json::{json,Value};
 use std::path::Path;
 pub fn inventory(db:&Storage,vault:&Vault,path:&Path,user:&str)->Result<Value>{
+    let tx=db.connection().unchecked_transaction()?;
+    let result=inventory_in(&tx,vault,path,user)?;
+    tx.commit()?;Ok(result)
+}
+pub(crate) fn inventory_in(tx:&rusqlite::Connection,vault:&Vault,path:&Path,user:&str)->Result<Value>{
     let value=vault.read_json(path)?;
     let rows=value.get("devices").and_then(Value::as_array).ok_or_else(||anyhow::anyhow!("invalid cloud cache"))?;
     if rows.len()>10000{bail!("too many cloud devices")}
-    let tx=db.connection().unchecked_transaction()?;
     let policy=Policy::load(&tx,user)?;
     let mut devices=Vec::new();let mut seen=std::collections::BTreeSet::new();
     for row in rows{
@@ -34,7 +38,6 @@ pub fn inventory(db:&Storage,vault:&Vault,path:&Path,user:&str)->Result<Value>{
         }
         devices.push(json!({"id":source,"name":name,"location":location,"kind":bounded("type"),"transport":"yandex","online":null,"fresh":false,"updated_at":null,"metrics":metrics,"relay":null,"actions":{"switch":false}}));
     }
-    tx.commit()?;
     Ok(json!({"devices":devices,"cloud_available":true,"checked_at":value.get("checked_at").and_then(Value::as_str).filter(|s|s.len()<=64),"migration_preview":true}))
 }
 pub fn check(db:&Storage,vault:&Vault,path:&Path)->Result<Value>{

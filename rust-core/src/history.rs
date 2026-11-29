@@ -1,5 +1,5 @@
 //! Read-only historical telemetry from the existing SQLite schema. No sampling or hardware I/O.
-use crate::{access::Policy, storage::Storage};
+use crate::access::Policy;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -31,12 +31,6 @@ pub(crate) fn energy_spec(kind:&str, metric:&str)->Option<(&'static str,&'static
         ("three_phase_meter","102")=>Some(("Энергия A","kWh")),("three_phase_meter","104")=>Some(("Энергия B","kWh")),("three_phase_meter","105")=>Some(("Энергия C","kWh")),
         _=>None
     }
-}
-pub(crate) fn history(db:&Storage,user:&str,domain:Domain,id:&str,metric:&str,p:&str)->Result<Outcome>{
-    let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    let tx=db.connection().unchecked_transaction()?;
-    let result=history_at(&tx,user,domain,id,metric,p,end)?;
-    tx.commit()?;Ok(result)
 }
 pub(crate) fn history_in(c:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str)->Result<Outcome>{
     let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;

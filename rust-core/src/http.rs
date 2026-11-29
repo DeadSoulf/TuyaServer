@@ -8,7 +8,8 @@ use std::{net::{Ipv4Addr, SocketAddr}, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[path="web.rs"] mod web;
-struct App { web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+#[path="mobile.rs"] mod mobile;
+struct App { preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -82,8 +83,11 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap, Json(_body): Json
 async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
     let token = token(&headers)?;
     work(app, move |app, db| {
-        let user = app.sessions.principal(db.connection(), &token).map_err(internal)?.ok_or_else(unauthorized)?;
-        Ok(Json(serde_json::to_value(db.favorites(&user.username).map_err(internal)?).map_err(internal)?))
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let user=app.sessions.principal(&tx,&token).map_err(internal)?.ok_or_else(unauthorized)?;
+        let policy=crate::access::Policy::load(&tx,&user.username).map_err(internal)?;
+        let result=mobile::favorites_list(&tx,&user,&policy).map_err(internal)?;
+        tx.commit().map_err(internal)?;Ok(Json(result))
     }).await
 }
 #[derive(Deserialize)]
@@ -91,9 +95,12 @@ struct HistoryQuery { did:String, metric:Option<String>, period:Option<String> }
 async fn read_history(app: Shared, headers: HeaderMap, q: HistoryQuery, domain: Domain) -> ApiResult {
     let token = token(&headers)?;
     work(app, move |app,db| {
-        let user = app.sessions.principal(db.connection(), &token).map_err(internal)?.ok_or_else(unauthorized)?;
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let user = app.sessions.principal(&tx, &token).map_err(internal)?.ok_or_else(unauthorized)?;
         let metric=q.metric.as_deref().unwrap_or(match domain{Domain::Energy=>"usage",Domain::Climate=>"temperature"});
-        match history::history(db,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)? {
+        let result=history::history_in(&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        match result {
             Outcome::Found(v)=>Ok(Json(v)),
             Outcome::Denied=>Err(ApiError(StatusCode::FORBIDDEN,"Нет доступа к устройству")),
             Outcome::Invalid(s)=>Err(ApiError(StatusCode::BAD_REQUEST,s)),
@@ -146,7 +153,17 @@ async fn relay_switch(State(app): State<Shared>, headers:HeaderMap, Json(body):J
     }).await
 }
 async fn security(req: axum::extract::Request, next: middleware::Next) -> Response {
+    let api=req.uri().path().starts_with("/api/");
     let mut response = next.run(req).await;
+    if api&&(response.status().is_client_error()||response.status().is_server_error())
+        && !response.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).is_some_and(|v|v.starts_with("application/json")){
+        let status=response.status();
+        let detail=if status==StatusCode::UNPROCESSABLE_ENTITY||status==StatusCode::BAD_REQUEST{"Некорректные поля запроса"}else{"Ошибка запроса"};
+        let (mut parts,_)=response.into_parts();
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.insert(header::CONTENT_TYPE,HeaderValue::from_static("application/json"));
+        response=Response::from_parts(parts,axum::body::Body::from(json!({"detail":detail}).to_string()));
+    }
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     if !response.headers().contains_key(header::CONTENT_SECURITY_POLICY){
@@ -179,7 +196,8 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         Some(_)=>anyhow::bail!("browser preview cannot run with control pilot"),
         None=>None,
     };
-    let app = Arc::new(App { web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
+    let preference_lock=mobile::preference_lock(&db,pilot.is_some())?;
+    let app = Arc::new(App { preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))
@@ -192,6 +210,7 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         .route("/api/v1/preview/cloud-inventory", get(cloud_inventory))
         .route("/api/v1/devices/switch", post(relay_switch))
         .merge(web::routes())
+        .merge(mobile::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(),web::guard))
         .layer(middleware::from_fn(security))

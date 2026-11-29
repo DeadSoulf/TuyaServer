@@ -25,6 +25,9 @@ impl Pilot{
         if !cfg.mobile_enabled||cfg.networks.is_empty()||!(cfg.wifi_enabled&&!cfg.wifi_ids.is_empty()||cfg.zigbee_enabled&&!cfg.zigbee_ids.is_empty()){bail!("pilot not explicitly enabled for any relay")}
         Ok(Self{key,cfg,_lock:lock,serial:Mutex::new(())})
     }
+    pub(crate) fn can_switch(&self,db:&rusqlite::Connection,user:&str,source:&str,expected:bool)->Result<bool>{
+        Ok(control::authorize_in(db,user,&self.cfg,&Command{source:source.into(),expected,value:!expected})?.is_ok())
+    }
     pub fn switch(&self,db:&Storage,path:&Path,user:&str,cmd:&Command,valid_session:impl Fn()->Result<bool>)->Result<std::result::Result<bool,Failure>>{
         let Ok(_guard)=self.serial.try_lock() else{return Ok(Err(Failure::Busy))};
         if !valid_session()?{return Ok(Err(Failure::Denied))}
