@@ -104,10 +104,13 @@ pub(crate) fn alert_listing(c:&Connection)->Result<Value>{
 }
 /// Local known meter/climate values only. Snapshot preview cannot claim live freshness.
 pub(crate) fn alert_catalog(c:&Connection,now:i64,live:bool)->Result<Vec<Value>>{
+    alert_catalog_since(c,now,live,0)
+}
+pub(crate) fn alert_catalog_since(c:&Connection,now:i64,live:bool,since:i64)->Result<Vec<Value>>{
     let mut out=vec![];
     let mut add=|source:&str,name:&str,metric:&str,label:&str,unit:&str,value:Option<f64>|out.push(json!({"source":source,"name":name,"metric":metric,"label":label,"unit":unit,"value":if live{value}else{None}}));
-    let mut q=c.prepare("SELECT id,name,COALESCE(model,''),COALESCE(product,''),dps,connection='online' AND unixepoch(checked_at) BETWEEN ?1-90 AND ?1 FROM devices")?;
-    let mut r=q.query([now])?;
+    let mut q=c.prepare("SELECT id,name,COALESCE(model,''),COALESCE(product,''),dps,connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?1-90) AND ?1 FROM devices")?;
+    let mut r=q.query([now,since])?;
     while let Some(row)=r.next()?{
         let (id,name,model,product,raw,fresh):(String,String,String,String,Option<String>,Option<bool>)=(row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?);
         let spec:&[(&str,&str,&str,f64)]=match (model.as_str(),product.as_str()){
@@ -120,15 +123,15 @@ pub(crate) fn alert_catalog(c:&Connection,now:i64,live:bool)->Result<Vec<Value>>
         let dp=raw.and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
         for &(k,label,unit,scale) in spec{add(&source,&name,k,label,unit,if fresh{dp[k].as_i64().filter(|n|*n>=0).map(|n|n as f64/scale)}else{None})}
     }
-    let mut q=c.prepare("SELECT n.gateway_id,n.cid,COALESCE(n.name,n.cid),n.category,n.product,n.online=1 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN ?1-180 AND ?1,n.dps,CASE WHEN n.read_result='ok' THEN unixepoch(n.read_at) END FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.category='wg2'")?;
-    let mut r=q.query([now])?;
+    let mut q=c.prepare("SELECT n.gateway_id,n.cid,COALESCE(n.name,n.cid),n.category,n.product,n.online=1 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?2,?1-180) AND ?1,n.dps,CASE WHEN n.read_result='ok' THEN unixepoch(n.read_at) END FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.category='wg2'")?;
+    let mut r=q.query([now,since])?;
     while let Some(row)=r.next()?{
         let(g,n,name,cat,prod,online,raw,stamp):(String,String,String,Option<String>,Option<String>,Option<bool>,Option<String>,Option<i64>)=(row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?);
         let source=format!("zigbee:{g}/{n}");
         add(&source,&name,"unavailable","Нет подтверждённой связи через шлюз","",Some(if online==Some(true){0.}else{1.}));
         if cat.as_deref()!=Some("wsdcg")||prod.as_deref()!=Some("vtA4pDd6PLUZzXgZ"){continue}
         let dp=raw.and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
-        let age=stamp.filter(|t|*t<=now).map(|t|now-t);
+        let age=stamp.filter(|t|*t<=now&&*t>=since).map(|t|now-t);
         for (key,metric,label,unit,lo,hi) in [("103","temperature","Температура","°C",-20,60),("101","humidity","Влажность","%",0,100)]{
             let v=dp[key].as_i64().filter(|x|(lo..=hi).contains(x));
             let valid=online==Some(true)&&age.is_some_and(|a|a<=1800)&&v.is_some();
@@ -145,13 +148,13 @@ fn minute(t:&str)->Option<i64>{
     let b=t.as_bytes();if b.len()!=5||b[2]!=b':'||![b[0],b[1],b[3],b[4]].iter().all(u8::is_ascii_digit){return None}
     let h=t[..2].parse::<i64>().ok()?;let m=t[3..].parse::<i64>().ok()?;if h<24&&m<60{Some(h*60+m)}else{None}
 }
-pub(crate) fn alert_save(c:&Connection,mut r:Rule,now:i64)->Result<Value>{
+pub(crate) fn alert_save(c:&Connection,mut r:Rule,catalog:&[Value])->Result<Value>{
     if r.name.trim().is_empty()||r.name.chars().count()>100{bail!("invalid rule name")}
     if r.kind=="daily"{
         if r.daily_time.as_deref().and_then(minute).is_none(){bail!("invalid time")}
         r.source.clear();r.metric.clear();r.op.clear();r.threshold=None;r.hold_seconds=0;
     }else if r.kind=="threshold"{
-        if !matches!(r.op.as_str(),"gt"|"lt")||!r.threshold.is_some_and(|v|v.is_finite()&&v.abs()<=1e9)||!(0..=86400).contains(&r.hold_seconds)||!alert_catalog(c,now,false)?.iter().any(|v|v["source"]==r.source&&v["metric"]==r.metric){bail!("invalid threshold")}
+        if !matches!(r.op.as_str(),"gt"|"lt")||!r.threshold.is_some_and(|v|v.is_finite()&&v.abs()<=1e9)||!(0..=86400).contains(&r.hold_seconds)||!catalog.iter().any(|v|v["source"]==r.source&&v["metric"]==r.metric){bail!("invalid threshold")}
         r.daily_time=None;
     }else{bail!("invalid rule kind")}
     let values=params![r.name.trim(),r.kind,r.source,r.metric,r.op,r.threshold,r.hold_seconds,r.daily_time,r.enabled,r.rule_id];
@@ -205,6 +208,25 @@ pub(crate) fn evaluate(c:&Connection,now:i64,values:&[Value])->Result<usize>{
     }
     c.execute("DELETE FROM alert_events WHERE id<(SELECT MAX(id)-1999 FROM alert_events)",[])?;
     Ok(count)
+}
+pub(crate) fn cloud_alerts(c:&Connection,vault:&crate::vault::Vault,path:&std::path::Path,now:i64,since:Option<i64>)->Result<Vec<Value>>{
+    let data=vault.read_json(path)?;
+    let synced=data["checked_at"].as_str().and_then(|s|s.parse::<jiff::Timestamp>().ok()).map(|t|t.as_second());
+    let live=since.is_some_and(|start|synced.is_some_and(|t|t>=start&&t<=now&&now-t<=300));
+    let mut out=vec![];
+    for d in crate::cloud_cache::climate_catalog(c,vault,path,"admin")?{
+        for m in d["metrics"].as_array().into_iter().flatten(){
+            let id=m["id"].as_str().unwrap_or("");
+            let age=m["source_ts"].as_i64().filter(|t|*t>0&&*t<=now).map(|t|now-t);
+            let fresh=live&&age.is_some_and(|a|a<=1800)&&m["current"].as_f64().is_some_and(f64::is_finite);
+            for (metric,label,unit,value) in [
+                (id.to_owned(),m["label"].clone(),m["unit"].clone(),if fresh{m["current"].clone()}else{Value::Null}),
+                (format!("{id}_age"),json!("Возраст данных"),json!("мин"),if live{json!(age.map(|a|a as f64/60.))}else{Value::Null}),
+                (format!("{id}_unavailable"),json!("Нет свежих данных"),json!(""),if since.is_some(){json!(if fresh{0.}else{1.})}else{Value::Null})
+            ]{out.push(json!({"source":d["id"],"name":d["name"],"metric":metric,"label":label,"unit":unit,"value":value}));}
+        }
+    }
+    Ok(out)
 }
 #[cfg(test)]mod tests{
     use super::*;

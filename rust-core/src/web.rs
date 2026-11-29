@@ -5,6 +5,8 @@ use super::*;
 #[path="web_settings.rs"]mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]mod registry;
+#[path="web_cloud.rs"]mod cloud_admin;
+#[path="web_icons.rs"]mod icons;
 use crate::{access::Policy,auth::Audience};
 use axum::{extract::Request,response::Html};
 use base64ct::{Base64,Encoding};
@@ -66,18 +68,21 @@ pub(super) async fn guard(State(app):State<Shared>,req:Request,next:middleware::
 }
 async fn home(State(app):State<Shared>)->std::result::Result<Response,ApiError>{
     let w=configured(&app)?;
-    let mut response=Html(w.html.clone()).into_response();
+    let html=if app.pilot.is_some(){w.html.replace("Rust: тестовый режим · копия базы · управление оборудованием отключено","Rust: тестовый режим · копия базы · управление только разрешёнными реле")}else{w.html.clone()};
+    let mut response=Html(html).into_response();
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,w.csp.clone());
     Ok(response)
 }
 async fn manifest()->Response{
-    ([(header::CONTENT_TYPE,"application/manifest+json")],Json(json!({"id":"/","name":"TuyaServer — умный дом","short_name":"TuyaServer","lang":"ru","start_url":"/","scope":"/","display":"standalone","background_color":"#111827","theme_color":"#111827","prefer_related_applications":false}))).into_response()
+    ([(header::CONTENT_TYPE,"application/manifest+json")],Json(json!({"id":"/","name":"TuyaServer — умный дом","short_name":"TuyaServer","lang":"ru","start_url":"/","scope":"/","display":"standalone","background_color":"#111827","theme_color":"#111827","icons":[{"src":"/app-icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/app-icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}],"prefer_related_applications":false}))).into_response()
 }
+async fn icon192()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(192).expect("embedded icon")).into_response()}
+async fn icon512()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(512).expect("embedded icon")).into_response()}
 async fn health(State(app):State<Shared>)->ApiResult{
     work(app,|app,db|{
         configured(app)?;
         let setup:bool=db.connection().query_row("SELECT NOT EXISTS(SELECT 1 FROM admin WHERE id=1)",[],|r|r.get(0)).map_err(internal)?;
-        Ok(Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":false,"zigbee_control_enabled":false,"migration_preview":true})))
+        Ok(Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":app.pilot.as_ref().is_some_and(|p|p.wifi_enabled()),"zigbee_control_enabled":app.pilot.as_ref().is_some_and(|p|p.zigbee_enabled()),"migration_preview":true})))
     }).await
 }
 async fn session(State(app):State<Shared>,h:HeaderMap)->ApiResult{
@@ -127,24 +132,13 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         if matches!(which,Read::Events|Read::Users|Read::Diagnostics)&&u.role!="admin"{return Err(denied())}
         let value=match which{
-            Read::Yandex=>{
-                let Some((key,path))=&app.cloud else{return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,"Облачный кэш не настроен"))};
-                let vault=crate::vault::Vault::open(key).map_err(internal)?;
-                let data=crate::cloud_cache::inventory_in(&tx,&vault,path,&u.username).map_err(internal)?;
-                let mut devices=vec![];
-                for d in data["devices"].as_array().expect("cloud devices"){
-                    let id=d["id"].as_str().and_then(|s|s.strip_prefix("yandex:")).unwrap_or("");
-                    let values:Vec<_>=d["metrics"].as_array().into_iter().flatten().map(|m|json!({"instance":m["id"],"value":m["value"],"unit":m["unit"],"type":"devices.properties.float","last_updated":null})).collect();
-                    devices.push(json!({"id":id,"name":d["name"],"display_name":d["name"],"room":d["location"],"display_location":d["location"],"type":d["kind"],"state":"unknown","visible":true,"values":values,"functions":[],"device_info":{},"source_key":d["id"]}));
-                }
-                json!({"authorized":!devices.is_empty(),"checked_at":data["checked_at"],"devices":devices,"scope":"iot:view","sync":{"result":"waiting","interval":120,"error":null},"migration_preview":true})
-            },
+            Read::Yandex=>cloud_admin::account(app,&tx,&u,&policy)?,
             Read::Consumption=>mobile::consumption_in(&tx,&policy,jiff::Timestamp::now().as_second())?,
             Read::Energy=>inventory::energy(&tx,&policy)?,
             Read::Climate=>mobile::climate_in(app,&tx,&policy,&u.username)?,
-            Read::Devices=>inventory::wifi(&tx,&policy)?,
-            Read::Zigbee=>inventory::zigbee(&tx,&policy)?,
-            Read::Live=>json!({"wifi":inventory::wifi(&tx,&policy)?,"zigbee":inventory::zigbee(&tx,&policy)?}),
+            Read::Devices=>live_wifi(app,&tx,&policy,&u.username)?,
+            Read::Zigbee=>live_zigbee(app,&tx,&policy,&u.username)?,
+            Read::Live=>json!({"wifi":live_wifi(app,&tx,&policy,&u.username)?,"zigbee":live_zigbee(app,&tx,&policy,&u.username)?}),
             Read::Favorites=>{
                 let mut q=tx.prepare(if u.owner{"SELECT source FROM device_favorites WHERE ?1='admin' ORDER BY source"}else{"SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"}).map_err(internal)?;
                 let rows=q.query_map([&u.username],|r|r.get::<_,String>(0)).map_err(internal)?;
@@ -196,16 +190,81 @@ async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult
 }
 async fn energy_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<HistoryQuery>)->ApiResult{history(app,h,q,Domain::Energy).await}
 async fn climate_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<HistoryQuery>)->ApiResult{history(app,h,q,Domain::Climate).await}
+// A snapshot never gains freshness merely because its timestamp is recent.
+// Only this process's polling observations can be advertised as current.
+pub(in crate::http) fn fresh(app:&App,c:&Connection,d:&Value,child:bool)->std::result::Result<bool,ApiError>{
+    let Some(start)=app.live_since else{return Ok(false)};
+    let now=jiff::Timestamp::now().as_second();
+    let source=d["source_key"].as_str().unwrap_or("");
+    let ok=if child{
+        let Some((g,n))=source.strip_prefix("zigbee:").and_then(|s|s.split_once('/'))else{return Ok(false)};
+        c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN zigbee_gateways g ON g.gateway_id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND n.online=1 AND n.read_result='ok' AND unixepoch(n.read_at) BETWEEN max(?3,?4-180) AND ?4 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?3,?4-180) AND ?4)",rusqlite::params![g,n,start,now],|r|r.get(0)).map_err(internal)?
+    }else{
+        let Some(id)=source.strip_prefix("wifi:")else{return Ok(false)};
+        c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?3-90) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0)).map_err(internal)?
+    };
+    Ok(ok)
+}
+pub(in crate::http) fn live_wifi(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
+    let mut v=inventory::wifi(c,p)?;
+    for d in v.as_array_mut().expect("array"){
+        let fresh=fresh(app,c,d,false)?;
+        d["profile"]["fresh"]=json!(fresh);
+        if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
+        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["profile"]["relay"].as_bool(),d["source_key"].as_str()){
+            d["pilot"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
+        }
+    }Ok(v)
+}
+pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
+    let mut v=inventory::zigbee(c,p)?;
+    for d in v["nodes"].as_array_mut().expect("array"){
+        let fresh=fresh(app,c,d,true)?;
+        d["profile"]["fresh"]=json!(fresh);
+        if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
+        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["dps"]["1"].as_bool(),d["source_key"].as_str()){
+            d["relay_control"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
+        }
+    }Ok(v)
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct WifiSwitch{dp:String,expected:bool,value:bool}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct ZigSwitch{cid:String,expected:bool,value:bool}
+async fn web_command(app:Shared,h:HeaderMap,source:String,dp:String,expected:bool,value:bool)->ApiResult{
+    if !mobile::source_valid(&source)||!matches!(dp.as_str(),"1"|"16")||expected==value{return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректная команда"))}
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        let Some(pilot)=&app.pilot else{return Err(denied())};
+        if app.live_since.is_none(){return Err(denied())}
+        if !Policy::load(db.connection(),&u.username).map_err(internal)?.control_granted(&source){return Err(denied())}
+        if !fresh(app,db.connection(),&json!({"source_key":source}),source.starts_with("zigbee:"))?{return Err(ApiError(StatusCode::CONFLICT,"Нет свежего состояния"))}
+        let cmd=crate::control::Command{source,expected,value};
+        let token=cookie(&h).ok_or_else(unauth)?;
+        let valid=||Ok(app.sessions.principal_for(db.connection(),&token,Audience::Web)?.is_some_and(|p|p==u));
+        use crate::control::Failure;
+        match pilot.switch(db,&app.db,&u.username,&cmd,Some(&dp),valid).map_err(internal)?{
+            Ok(v)=>Ok(Json(json!({"dps":{dp:v}}))),
+            Err(Failure::Denied)=>Err(denied()),
+            Err(Failure::Invalid)=>Err(ApiError(StatusCode::BAD_REQUEST,"Некорректная команда")),
+            Err(Failure::Changed|Failure::Blocked|Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Состояние изменилось или контроллер занят")),
+            Err(Failure::Unconfirmed)=>Err(ApiError(StatusCode::BAD_GATEWAY,"Команда не подтверждена. Проверьте фактическое состояние")),
+        }
+    }).await
+}
+async fn wifi_switch(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>,Json(b):Json<WifiSwitch>)->ApiResult{web_command(app,h,format!("wifi:{id}"),b.dp,b.expected,b.value).await}
+async fn zig_switch(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>,Json(b):Json<ZigSwitch>)->ApiResult{web_command(app,h,format!("zigbee:{id}/{}",b.cid),"1".into(),b.expected,b.value).await}
 async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/api/v1/"){ApiError(StatusCode::NOT_FOUND,"Not found")}else{ApiError(StatusCode::NOT_IMPLEMENTED,"Маршрут пока не перенесён в Rust")}}
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest))
+    Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
+        .route("/api/devices/{id}/switch",post(wifi_switch)).route("/api/zigbee/{id}/relay-switch",post(zig_switch))
         .merge(administration::routes())
-        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes())
+        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes()).merge(cloud_admin::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

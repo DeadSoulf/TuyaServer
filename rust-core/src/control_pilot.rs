@@ -2,9 +2,9 @@
 //! Python must be stopped before launch; the native lock excludes other native workers.
 use crate::{control::{self,Command,Config,Failure},permanent,storage::Storage,tuya_tcp::TcpTransport,vault::Vault};
 use anyhow::{bail,Result};
-use std::{fs::File,path::{Path,PathBuf},sync::Mutex};
+use std::{fs::File,path::{Path,PathBuf},sync::{Arc,Mutex}};
 use rusqlite::params;
-pub(crate) struct Pilot{key:PathBuf,cfg:Config,_lock:File,serial:Mutex<()>}
+pub(crate) struct Pilot{key:PathBuf,cfg:Config,_lock:Option<File>,serial:Arc<Mutex<()>>}
 fn enabled(name:&str)->bool{std::env::var(name).as_deref()==Ok("1")}
 impl Pilot{
     pub fn open(db:&Path,key:PathBuf)->Result<Self>{
@@ -12,6 +12,13 @@ impl Pilot{
         if db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite"){bail!("isolated pilot database required")}
         let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
         let lock=permanent::lock_private(parent)?;
+        Self::build(db,key,Some(lock),Arc::new(Mutex::new(())))
+    }
+    pub(crate) fn open_owned(db:&Path,key:PathBuf,serial:Arc<Mutex<()>>)->Result<Self>{
+        Self::build(db,key,None,serial)
+    }
+    fn build(db:&Path,key:PathBuf,lock:Option<File>,serial:Arc<Mutex<()>>)->Result<Self>{
+        if !enabled("TUYA_RUST_CONTROL_PILOT"){bail!("explicit native control pilot flag required")}
         let _=crate::cache::Cache::open(db)?;
         let _=Vault::open(&key)?;
         let cfg=Config{
@@ -23,16 +30,19 @@ impl Pilot{
             networks:std::env::var("TUYA_NETWORKS")?.split(',').filter(|s|!s.trim().is_empty()).map(|s|control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network allowlist"))).collect::<Result<Vec<_>>>()?,
         };
         if !cfg.mobile_enabled||cfg.networks.is_empty()||!(cfg.wifi_enabled&&!cfg.wifi_ids.is_empty()||cfg.zigbee_enabled&&!cfg.zigbee_ids.is_empty()){bail!("pilot not explicitly enabled for any relay")}
-        Ok(Self{key,cfg,_lock:lock,serial:Mutex::new(())})
+        Ok(Self{key,cfg,_lock:lock,serial})
     }
+    pub(crate) fn wifi_enabled(&self)->bool{self.cfg.wifi_enabled&&!self.cfg.wifi_ids.is_empty()}
+    pub(crate) fn zigbee_enabled(&self)->bool{self.cfg.zigbee_enabled&&!self.cfg.zigbee_ids.is_empty()}
     pub(crate) fn can_switch(&self,db:&rusqlite::Connection,user:&str,source:&str,expected:bool)->Result<bool>{
         Ok(control::authorize_in(db,user,&self.cfg,&Command{source:source.into(),expected,value:!expected})?.is_ok())
     }
-    pub fn switch(&self,db:&Storage,path:&Path,user:&str,cmd:&Command,valid_session:impl Fn()->Result<bool>)->Result<std::result::Result<bool,Failure>>{
+    pub fn switch(&self,db:&Storage,path:&Path,user:&str,cmd:&Command,expected_dp:Option<&str>,valid_session:impl Fn()->Result<bool>)->Result<std::result::Result<bool,Failure>>{
         let Ok(_guard)=self.serial.try_lock() else{return Ok(Err(Failure::Busy))};
         if !valid_session()?{return Ok(Err(Failure::Denied))}
         let auth=match control::authorize(db,user,&self.cfg,cmd)?{Ok(a)=>a,Err(e)=>return Ok(Err(e))};
         let target=auth.target().clone();
+        if expected_dp.is_some_and(|dp|dp!=target.dp()){return Ok(Err(Failure::Denied))}
         let row:(Vec<u8>,String,String,String)=db.connection().query_row("SELECT local_key,COALESCE(category,''),COALESCE(model,''),COALESCE(product,'') FROM devices WHERE id=?1 AND address=?2 AND version=?3",params![target.device_id(),target.address().to_string(),target.version()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         let vault=Vault::open(&self.key)?;
         let mut cache=crate::cache::Cache::open(path)?;
@@ -75,6 +85,18 @@ fn finish_command(cache:&mut crate::cache::Cache,id:&crate::cache::Identity<'_>,
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+    #[test]fn shared_controller_lock_rejects_commands_during_poll(){
+        let dir=std::env::temp_dir().join(format!("tuya-shared-lock-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("db.sqlite");
+        let c=rusqlite::Connection::open(&path).unwrap();c.execute_batch("PRAGMA user_version=22").unwrap();drop(c);
+        let db=Storage::open(&path).unwrap();
+        let lock=Arc::new(Mutex::new(()));let pilot=Pilot{key:dir.join("no-key"),cfg:Config::default(),_lock:None,serial:lock.clone()};
+        let _poll=lock.lock().unwrap();
+        let result=pilot.switch(&db,&path,"admin",&Command{source:"wifi:test".into(),expected:false,value:true},None,||panic!("must not authorize or send"));
+        assert_eq!(result.unwrap(),Err(Failure::Busy));
+        drop(db);drop(_poll);std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn command_cache_and_audit_fail_closed(){
         let dir=std::env::temp_dir().join(format!("tuya-command-cache-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();let path=dir.join("rust-pilot.sqlite");

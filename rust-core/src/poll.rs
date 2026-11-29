@@ -9,8 +9,8 @@ impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self:
 pub struct Job{pub source:String,pub kind:Kind}
 #[derive(Clone,Debug)]
 struct Entry{kind:Kind,due:Instant,failures:u32,last_ok:Option<Instant>}
-pub struct Poller{entries:BTreeMap<String,Entry>,inflight:Option<Job>}
-impl Default for Poller{fn default()->Self{Self{entries:BTreeMap::new(),inflight:None}}}
+pub struct Poller{entries:BTreeMap<String,Entry>,inflight:Option<Job>,inflight_valid:bool}
+impl Default for Poller{fn default()->Self{Self{entries:BTreeMap::new(),inflight:None,inflight_valid:false}}}
 impl Poller{
     pub fn reconcile(&mut self,jobs:impl IntoIterator<Item=Job>,now:Instant){
         let mut keep=BTreeSet::new();
@@ -20,16 +20,20 @@ impl Poller{
             if entry.kind!=j.kind{*entry=Entry{kind:j.kind,due:now,failures:0,last_ok:None}}
         }
         self.entries.retain(|id,_|keep.contains(id));
+        if let Some(j)=&self.inflight{
+            self.inflight_valid&=self.entries.get(&j.source).is_some_and(|e|e.kind==j.kind);
+        }
     }
     pub fn next(&mut self,now:Instant)->Option<Job>{
         if self.inflight.is_some(){return None}
         let (id,e)=self.entries.iter().filter(|(_,e)|e.due<=now).min_by_key(|(id,e)|(e.due,*id))?;
-        let j=Job{source:id.clone(),kind:e.kind};self.inflight=Some(j.clone());Some(j)
+        let j=Job{source:id.clone(),kind:e.kind};self.inflight=Some(j.clone());self.inflight_valid=true;Some(j)
     }
     /// A completion applies only to the exact job issued; no retries of commands.
     pub fn finish(&mut self,job:&Job,ok:bool,now:Instant)->bool{
         if self.inflight.as_ref()!=Some(job){return false}
         self.inflight=None;
+        if !std::mem::take(&mut self.inflight_valid){return true}
         if let Some(e)=self.entries.get_mut(&job.source){
             if e.kind!=job.kind{return true}
             let delay=if ok{e.failures=0;e.last_ok=Some(now);e.kind.interval()}
@@ -54,6 +58,13 @@ impl Poller{
         }
         assert_eq!(p.next(now),Some(j.clone()));assert!(p.finish(&j,true,now));assert_eq!(p.failures(&j.source),Some(0));
         assert_eq!(p.age(&j.source,now+Duration::from_secs(2)),Some(Duration::from_secs(2)));assert_eq!(p.next(now+Duration::from_secs(1)),Some(j));
+    }
+    #[test]fn removed_then_reinserted_job_cannot_receive_old_completion(){
+        let now=Instant::now();let mut p=Poller::default();let j=job("same",Kind::Meter);
+        p.reconcile([j.clone()],now);assert_eq!(p.next(now),Some(j.clone()));
+        p.reconcile([],now);p.reconcile([j.clone()],now);
+        assert!(p.finish(&j,true,now));assert!(p.age("same",now).is_none());
+        assert_eq!(p.next(now),Some(j));
     }
     #[test]fn one_inflight_and_fairness(){
         let now=Instant::now();let mut p=Poller::default();let a=job("a",Kind::Meter);let b=job("b",Kind::Relay);

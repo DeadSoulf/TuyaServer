@@ -77,6 +77,30 @@ impl Discovery{
         Ok(false)
     }
 }
+/// Passive scan only. Advertisements are untrusted; do not register devices.
+pub(crate) fn scan(networks:&[Network])->Result<Vec<Value>>{
+    let sockets=Discovery::open()?.sockets;
+    let end=Instant::now()+Duration::from_secs(3);let mut result=BTreeMap::new();let mut conflicts=std::collections::BTreeSet::new();
+    let mut buf=[0u8;1501];
+    while Instant::now()<end{
+        for s in &sockets{
+            for _ in 0..16{
+                let (n,ip)=match s.recv_from(&mut buf){
+                    Ok((n,SocketAddr::V4(ip)))=>(n,*ip.ip()),
+                    Ok(_)=>continue,
+                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>break,
+                    Err(e)=>return Err(e.into())
+                };
+                let Ok(c)=parse(&buf[..n],ip,networks)else{continue};
+                if result.len()>=256||conflicts.contains(&c.id){continue}
+                if result.get(&c.id).is_some_and(|old:&Candidate|old!=&c){result.remove(&c.id);if conflicts.len()<256{conflicts.insert(c.id);}continue}
+                result.insert(c.id.clone(),c);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(result.into_values().map(|c|serde_json::json!({"id":c.id,"address":c.address.to_string(),"version":c.version,"product":c.product,"verified":false})).collect())
+}
 fn replace_address(c:&mut Connection,candidate:&Candidate,old:Option<&str>,encrypted:&[u8])->Result<bool>{
     let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let n=tx.execute("UPDATE devices SET address=?1 WHERE id=?2 AND address IS ?3 AND local_key=?4 AND product=?5 AND version=?6 AND connection='offline' AND COALESCE(category,'')!='wg2' AND NOT EXISTS(SELECT 1 FROM devices x WHERE x.id!=?2 AND x.address=?1)",params![candidate.address.to_string(),candidate.id,old,encrypted,candidate.product,candidate.version])?;

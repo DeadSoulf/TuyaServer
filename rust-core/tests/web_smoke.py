@@ -50,6 +50,10 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         assert script==re.search(rb"<script>([\s\S]*?)</script>",ui.read_bytes().replace(b"__TUYA_VERSION__",health["version"].encode())).group(1)
         assert "sha256-"+base64.b64encode(hashlib.sha256(script).digest()).decode() in h["Content-Security-Policy"]
         assert b"UI 3" in html and "тестовый режим".encode() in html
+        for size in (192,512):
+            png,_=req(f"/app-icon-{size}.png")
+            assert png[:8]==b"\x89PNG\r\n\x1a\n" and int.from_bytes(png[16:20],"big")==size and int.from_bytes(png[20:24],"big")==size
+        assert len(req("/manifest.webmanifest")[0])>0
         req("/",headers={"Host":"evil.invalid"},status=403)
         req("/",headers={"X-Tuya-Ingress":"mobile"},status=404)
         req("/api/devices",status=401)

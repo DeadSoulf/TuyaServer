@@ -50,4 +50,38 @@ async fn remove(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):ax
         Ok(Json(json!({"ok":true})))
     }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/devices",post(save)).route("/api/devices/{did}/delete",post(remove))}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Import{devices:Vec<Value>}
+async fn import(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Import>)->ApiResult{
+    mutate(app,h,true,move|app,c,_|{
+        if b.devices.len()>32{return Err(bad())}
+        let vault=Vault::open(&app.db.parent().ok_or_else(bad)?.join("master.key")).map_err(internal)?;
+        let mut imported=0;let mut skipped=0;let mut seen=std::collections::BTreeSet::new();
+        for v in &mut b.devices{
+            let key=zeroize::Zeroizing::new(v["key"].as_str().map(str::to_owned).or_else(||v["local_key"].as_str().map(str::to_owned)).unwrap_or_default());
+            for k in ["key","local_key"]{if let Some(Value::String(mut x))=v.get_mut(k).map(std::mem::take){use zeroize::Zeroize;x.zeroize()}}
+            let Some(did)=v["id"].as_str().filter(|s|id(s))else{skipped+=1;continue};
+            if key.len()!=16||!seen.insert(did.to_owned()){skipped+=1;continue}
+            if c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND protocol!='wifi')",[did],|r|r.get::<_,bool>(0)).map_err(internal)?{skipped+=1;continue}
+            let name=v["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=100&&!s.chars().any(char::is_control)).unwrap_or(did);
+            let encrypted=vault.encrypt_local(key.as_bytes()).map_err(internal)?;
+            // Import credentials, not externally claimed profiles or network addresses.
+            c.execute("INSERT INTO devices(id,name,protocol,local_key) VALUES(?1,?2,'wifi',?3) ON CONFLICT(id) DO UPDATE SET local_key=excluded.local_key,dps=NULL,connection=NULL,checked_at=NULL,last_seen=NULL,switches=NULL",params![did,name,encrypted]).map_err(internal)?;
+            c.execute("UPDATE zigbee_nodes SET online=NULL,read_at=NULL,read_result=NULL WHERE gateway_id=?1",[did]).map_err(internal)?;
+            c.execute("DELETE FROM zigbee_gateways WHERE gateway_id=?1",[did]).map_err(internal)?;
+            imported+=1;
+        }
+        c.execute("INSERT INTO events(message) VALUES(?1)",[format!("Rust pilot: импорт ключей {imported}, пропущено {skipped}")]).map_err(internal)?;
+        Ok(Json(json!({"imported":imported,"skipped":skipped})))
+    }).await
+}
+async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        if u.role!="admin"||!app.admin_write||app.preference_lock.is_none()||app.live_since.is_some()||
+            std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()!=Ok("1"){return Err(denied())}
+        let data=crate::discovery::scan(&networks().map_err(|_|bad())?).map_err(|_|ApiError(StatusCode::CONFLICT,"Пассивный поиск недоступен"))?;
+        Ok(Json(json!(data)))
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/devices",post(save)).route("/api/devices/{did}/delete",post(remove)).route("/api/import",post(import)).route("/api/scan",post(scan))}

@@ -33,7 +33,7 @@ fn inventory(db:&Storage,networks:&[Network])->Result<BTreeMap<String,Endpoint>>
 fn lock(path:&Path)->Result<File>{
     let fd=open(path,OFlags::RDWR|OFlags::CREATE|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::RUSR|Mode::WUSR)?;
     let f=File::from(fd);let m=f.metadata()?;
-    if !m.is_file()||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("invalid controller lock")}
+    if !m.is_file()||m.nlink()!=1||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("invalid controller lock")}
     flock(&f,FlockOperation::NonBlockingLockExclusive)?;
     Ok(f)
 }
@@ -50,12 +50,12 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     if path.file_name().and_then(|x|x.to_str())!=Some("rust-pilot.sqlite"){bail!("only rust-pilot.sqlite is supported")}
     let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     let _lock=lock_private(parent)?;
-    run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false))
+    run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false),&std::sync::Mutex::new(()))
 }
-pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool)->Result<serde_json::Value>{
+pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool,serial:&std::sync::Mutex<()>)->Result<serde_json::Value>{
     let mut cache=Cache::open(path)?;
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
-    let start=Instant::now();let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
+    let start=Instant::now();let epoch_start=jiff::Timestamp::now().as_second().saturating_add(1);let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
     if targets.is_empty(){bail!("no configured targets")}
     poll.reconcile(targets.values().map(|e|e.job.clone()),start);
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
@@ -68,6 +68,13 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if stop.load(std::sync::atomic::Ordering::Acquire){break}
         let now=Instant::now();
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
+        // Same lock covers discovery, status reads, SQLite commits and complete
+        // manual control transactions. Do not hold it during idle sleep.
+        let guard=match serial.try_lock(){
+            Ok(g)=>g,
+            Err(std::sync::TryLockError::WouldBlock)=>{thread::sleep(Duration::from_millis(50));continue},
+            Err(_)=>bail!("controller lock poisoned")
+        };
         if pruned.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(86400)){
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             cache.prune(epoch)?;pruned=Some(now);
@@ -75,7 +82,12 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if alerts&&alert_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(30)){
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let values=crate::automation::alert_catalog(&tx,epoch,true)?;
+            let mut values=crate::automation::alert_catalog_since(&tx,epoch,true,epoch_start)?;
+            if std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1"){
+                if let Some(parent)=path.parent(){
+                    if let Ok(cloud)=crate::automation::cloud_alerts(&tx,&vault,&parent.join("yandex_inventory.enc"),epoch,Some(epoch_start)){values.extend(cloud);}
+                }
+            }
             alert_events+=crate::automation::evaluate(&tx,epoch,&values)?;
             tx.commit()?;alert_at=Some(now);
         }
@@ -85,7 +97,9 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             }
             targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
         }
-        let Some(j)=poll.next(now)else{thread::sleep(Duration::from_millis(100));continue};
+        let Some(j)=poll.next(now)else{drop(guard);thread::sleep(Duration::from_millis(100));continue};
+        // Read target metadata again under the shared lock; the inventory
+        // may have changed during a previous control or discovery operation.
         let e=targets.get(&j.source).ok_or_else(||anyhow::anyhow!("target missing"))?;
         let address=e.address.to_string();
         let id=Identity{did:&e.did,address:&address,version:&e.version,encrypted:&e.encrypted,category:&e.category,model:&e.model,product:&e.product};
@@ -124,6 +138,8 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         let counters=stats.entry(k).or_insert([0;3]);
         if !applied{stale+=1;counters[2]+=1}else if success{ok+=1;counters[0]+=1}else{failed+=1;counters[1]+=1}
         poll.finish(&j,success&&applied,Instant::now());
+        drop(guard);
+        thread::sleep(Duration::from_millis(15)); // Give an explicit command a bounded opportunity to acquire the shared lock.
     }
     Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len(),"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats}))
 }

@@ -145,6 +145,33 @@ pub fn run(dir:&Path,iterations:u32)->Result<()>{
         thread::sleep(Duration::from_secs(delay(failures)));
     }
 }
+/// Background cloud reads owned by the combined private pilot. Never refresh
+/// copied OAuth credentials; the original controller may still own them.
+pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::atomic::AtomicBool)->Result<()>{
+    use std::sync::atomic::Ordering;
+    let vault=Vault::open(key)?;let mut cache=Cache::open(db)?;let client=Client::new()?;
+    let mut failures=0u32;
+    while !stop.load(Ordering::Acquire){
+        let result=(||->Result<(usize,usize)>{
+            let r=read_record(&vault,&dir.join("yandex_oauth.enc"))?;
+            if r.expires_at<=now()? as f64+60.{bail!("OAuth refresh required")}
+            let data=fetch(&client,&r)?;
+            vault.write_json(&dir.join("yandex_inventory.enc"),&data)?;
+            let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let n=crate::cloud_cache::capture_climate(&tx,&data,now()?)?;tx.commit()?;
+            Ok((data["devices"].as_array().map_or(0,Vec::len),n))
+        })();
+        match result{
+            Ok((n,s))=>{failures=0;println!("{}",json!({"cloud":"yandex","status":"ok","devices":n,"new_climate_samples":s,"refresh":false}));}
+            Err(_)=>{failures=failures.saturating_add(1);println!("{}",json!({"cloud":"yandex","status":"error","next_seconds":delay(failures)}));}
+        }
+        for _ in 0..delay(failures)*10{
+            if stop.load(Ordering::Acquire){return Ok(())}
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn refresh_scope_and_rotation(){

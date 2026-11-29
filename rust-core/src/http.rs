@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 #[path="web.rs"] mod web;
 #[path="mobile.rs"] mod mobile;
-struct App { smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+struct App { live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -29,6 +29,7 @@ fn post_header(h: &HeaderMap) -> std::result::Result<(), ApiError> {
     else { Err(ApiError(StatusCode::FORBIDDEN,"Требуется X-Tuya-Request")) }
 }
 fn token(h: &HeaderMap) -> std::result::Result<String, ApiError> {
+    if h.get_all(header::AUTHORIZATION).iter().count()!=1{return Err(unauthorized())}
     let value = h.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).ok_or_else(unauthorized)?;
     let (scheme, token) = value.split_once(' ').ok_or_else(unauthorized)?;
     if !scheme.eq_ignore_ascii_case("Bearer") || token.len() != 43 ||
@@ -139,10 +140,14 @@ async fn relay_switch(State(app): State<Shared>, headers:HeaderMap, Json(body):J
     work(app,move |app,db|{
         let user=app.sessions.principal(db.connection(),&token).map_err(internal)?.ok_or_else(unauthorized)?;
         let Some(pilot)=&app.pilot else{return Err(ApiError(StatusCode::FORBIDDEN,"Native control is disabled"))};
+        if !crate::access::Policy::load(db.connection(),&user.username).map_err(internal)?.control_granted(&body.source){return Err(ApiError(StatusCode::FORBIDDEN,"Control denied"))}
+        if app.live_since.is_some()&&!web::fresh(app,db.connection(),&json!({"source_key":body.source}),body.source.starts_with("zigbee:"))?{
+            return Err(ApiError(StatusCode::CONFLICT,"Нет свежего состояния"))
+        }
         let cmd=crate::control::Command{source:body.source,expected:body.expected,value:body.value};
         let still_valid=||Ok(app.sessions.principal(db.connection(),&token)?.is_some_and(|p|p==user));
         use crate::control::Failure;
-        match pilot.switch(db,&app.db,&user.username,&cmd,still_valid).map_err(internal)?{
+        match pilot.switch(db,&app.db,&user.username,&cmd,None,still_valid).map_err(internal)?{
             Ok(value)=>Ok(Json(json!({"ok":true,"id":cmd.source,"relay":value}))),
             Err(Failure::Invalid)=>Err(ApiError(StatusCode::BAD_REQUEST,"Invalid command")),
             Err(Failure::Denied)=>Err(ApiError(StatusCode::FORBIDDEN,"Control denied")),
@@ -175,19 +180,19 @@ async fn security(req: axum::extract::Request, next: middleware::Next) -> Respon
     response
 }
 pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) -> Result<()> {
-    serve(db,port,cert,key,None).await
+    serve(db,port,cert,key,None,None,None).await
 }
 pub async fn serve_control_preview(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf)->Result<()>{
     let pilot=crate::control_pilot::Pilot::open(&db,vault)?;
-    serve(db,port,cert,key,Some(pilot)).await
+    serve(db,port,cert,key,Some(pilot),None,None).await
 }
 /// One isolated native process owns the database and runs TLS plus the read-only
-/// LAN poller. No hardware control, no refresh of OAuth credentials.
+/// LAN poller. Explicit shared-lock control pilot; no OAuth refresh.
 pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf,seconds:u64)->Result<()>{
     use std::sync::atomic::{AtomicBool,Ordering};
     if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite")||seconds>3600{anyhow::bail!("explicit isolated combined pilot required")}
-    for flag in ["TUYA_PREVIEW_FAVORITES_WRITE","TUYA_PREVIEW_ADMIN_WRITE","TUYA_RUST_CONTROL_PILOT","TUYA_RUST_YANDEX_REFRESH","TUYA_RUST_ALERTS"]{
-        if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("combined read-only pilot refuses write/control/refresh flags")}
+    for flag in ["TUYA_PREVIEW_FAVORITES_WRITE","TUYA_PREVIEW_ADMIN_WRITE","TUYA_RUST_YANDEX_REFRESH"]{
+        if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("combined pilot refuses registry/preferences writes or OAuth refresh")}
     }
     let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     let _lock=crate::permanent::lock_private(parent)?;
@@ -199,23 +204,49 @@ pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:P
     // Fail before contacting hardware if the TLS material or web asset is invalid.
     let _=axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert,&key).await?;
     if let Some(path)=std::env::var_os("TUYA_PREVIEW_WEB_UI"){let _=web::Web::open(std::path::Path::new(&path),port)?;}
-    let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();let copy=db.clone();
-    // Polling owns its SQLite connections, never executes a relay command.
-    let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag));
-    tokio::select!{
-        result=&mut worker=>{
-            stop.store(true,Ordering::Release);
-            println!("{}",result??);Ok(())
+    let serial=Arc::new(std::sync::Mutex::new(()));
+    let pilot=if std::env::var("TUYA_RUST_CONTROL_PILOT").as_deref()==Ok("1"){
+        if std::env::var("TUYA_RUST_COMBINED_CONTROL").as_deref()!=Ok("1"){anyhow::bail!("combined physical control requires second explicit opt-in")}
+        Some(crate::control_pilot::Pilot::open_owned(&db,vault.clone(),serial.clone())?)
+    }else{None};
+    let dir=parent.to_path_buf();
+    let cloud_enabled=std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1");
+    if cloud_enabled{
+        // Only an explicitly copied private token and cache may be used here.
+        if std::env::var_os("TUYA_PREVIEW_VAULT").map(PathBuf::from).as_ref()!=Some(&vault)||
+           std::env::var_os("TUYA_PREVIEW_YANDEX_CACHE").map(PathBuf::from).as_ref()!=Some(&dir.join("yandex_inventory.enc")){
+            anyhow::bail!("combined cloud cache paths must name private pilot copies")
         }
-        result=serve(db,port,cert,key,None)=>{
-            stop.store(true,Ordering::Release);
-            let poll=worker.await?;
-            result?;poll?;Ok(())
-        }
+        let _=crate::vault::Vault::open(&vault)?.read_json_bytes(&dir.join("yandex_oauth.enc"))?;
     }
+    let stop=Arc::new(AtomicBool::new(false));
+    let cloud=if cloud_enabled{
+        let flag=stop.clone();let copy=db.clone();let key=vault.clone();
+        Some(tokio::task::spawn_blocking(move||crate::yandex::combined_readonly(&copy,&key,&dir,&flag)))
+    }else{None};
+    let flag=stop.clone();let copy=db.clone();
+    let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag,&serial));
+    let handle=axum_server::Handle::new();
+    let live_since=jiff::Timestamp::now().as_second().saturating_add(1);
+    let server=serve(db,port,cert,key,pilot,Some(live_since),Some(handle.clone()));
+    tokio::pin!(server);
+    let result=tokio::select!{
+        r=&mut worker=>{
+            stop.store(true,Ordering::Release);
+            handle.graceful_shutdown(Some(std::time::Duration::from_secs(45)));
+            let http=server.await;
+            http.and_then(|_|r.map_err(anyhow::Error::from).and_then(|x|x).map(|v|println!("{v}")))
+        }
+        r=&mut server=>{
+            stop.store(true,Ordering::Release);
+            let poll=worker.await;
+            r.and_then(|_|poll.map_err(anyhow::Error::from).and_then(|x|x).map(|v|println!("{v}")))
+        }
+    };
+    if let Some(c)=cloud{c.await??;}
+    result
 }
-async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>)->Result<()>{
-
+async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>,live_since:Option<i64>,handle:Option<axum_server::Handle<SocketAddr>>)->Result<()>{
     // Validate schema and integrity before accepting requests. Only a separate SQLite backup is supported.
     Storage::open(&db)?.check()?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
@@ -225,13 +256,13 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         _=>anyhow::bail!("both cloud cache paths required"),
     };
     let web=match std::env::var_os("TUYA_PREVIEW_WEB_UI"){
-        Some(path) if pilot.is_none()=>Some(web::Web::open(std::path::Path::new(&path),port)?),
+        Some(path) if pilot.is_none()||live_since.is_some()=>Some(web::Web::open(std::path::Path::new(&path),port)?),
         Some(_)=>anyhow::bail!("browser preview cannot run with control pilot"),
         None=>None,
     };
     let preference_lock=mobile::preference_lock(&db,pilot.is_some())?;
     let admin_write=std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()==Ok("1");
-    let app = Arc::new(App { smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()), admin_write, preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
+    let app = Arc::new(App { live_since, smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()), admin_write, preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))
@@ -251,6 +282,6 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         .with_state(app);
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     println!("Rust migration TLS preview on loopback port {port}");
-    axum_server::bind_rustls(addr, tls).serve(router.into_make_service()).await?;
+    axum_server::bind_rustls(addr, tls).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
     Ok(())
 }

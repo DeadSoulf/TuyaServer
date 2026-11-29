@@ -11,7 +11,7 @@ ConditionPathExists=%h/.local/share/tuyaserver-rust-combined/rust-pilot.sqlite
 Type=simple
 WorkingDirectory=%h/.local/share/tuyaserver-rust-combined
 EnvironmentFile=%h/.local/share/tuyaserver-rust-combined/pilot.env
-Environment=TUYA_RUST_COMBINED=1 TUYA_RUST_CONTROL_PILOT=0 TUYA_PREVIEW_ADMIN_WRITE=0 TUYA_PREVIEW_FAVORITES_WRITE=0 TUYA_RUST_ALERTS=0 TUYA_RUST_YANDEX_REFRESH=0
+Environment=TUYA_RUST_COMBINED=1 TUYA_RUST_COMBINED_CONTROL=0 TUYA_RUST_COMBINED_YANDEX=0 TUYA_RUST_CONTROL_PILOT=0 TUYA_PREVIEW_ADMIN_WRITE=0 TUYA_PREVIEW_FAVORITES_WRITE=0 TUYA_RUST_ALERTS=0 TUYA_RUST_YANDEX_REFRESH=0
 ExecStart=%h/.local/share/tuyaserver-rust-combined/tuyaserver-core serve-combined-preview %h/.local/share/tuyaserver-rust-combined/rust-pilot.sqlite 8443 %h/.local/share/tuyaserver-rust-combined/cert.pem %h/.local/share/tuyaserver-rust-combined/key.pem %h/.local/share/tuyaserver-rust-combined/master.key 0 --exclusive
 UMask=0077
 NoNewPrivileges=yes
@@ -21,3 +21,5 @@ Restart=no
 TimeoutStopSec=30s
 
 # No Install section. A failed pilot does not automatically restart Python.
+# Do not enable physical control in this template: graceful production stop and
+# full real-load switching tests remain outstanding.

@@ -26,8 +26,17 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
 async fn scenario_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::scenario_catalog(&tx).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(v))}).await
 }
+fn metrics(app:&App,c:&Connection)->Result<Vec<Value>>{
+    let mut v=a::alert_catalog(c,now(),false)?;
+    if let Some((key,path))=&app.cloud{
+        if let Ok(vault)=crate::vault::Vault::open(key){
+            if let Ok(extra)=a::cloud_alerts(c,&vault,path,now(),None){v.extend(extra)}
+        }
+    }
+    Ok(v)
+}
 async fn alert_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
-    work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::alert_catalog(&tx,now(),false).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(json!({"metrics":v})))}).await
+    work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=metrics(app,&tx).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(json!({"metrics":v})))}).await
 }
 fn invalid(_:impl std::fmt::Display)->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры или запись не найдена")}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -63,7 +72,12 @@ macro_rules! change{($n:ident,$ty:ty,$body:ident,$expr:expr)=>{
 change!(scenario_save,a::Scenario,b,|c,b|a::scenario_save(c,b));
 change!(scenario_remove,ScenarioId,b,|c,b:ScenarioId|a::scenario_remove(c,b.scenario_id));
 change!(scenario_test,Test,b,|c,b:Test|a::simulate(c,b.scenario_id,b.button,&b.event,now()));
-change!(alert_save,a::Rule,b,|c,b|a::alert_save(c,b,now()));
+async fn alert_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<a::Rule>)->ApiResult{
+    super::settings::mutate(app,h,true,move|app,c,_|{
+        let catalog=metrics(app,c).map_err(internal)?;
+        Ok(Json(a::alert_save(c,b,&catalog).map_err(invalid)?))
+    }).await
+}
 change!(alert_toggle,Toggle,b,|c,b:Toggle|a::alert_change(c,"toggle",Some(b.rule_id),Some(b.enabled)));
 change!(alert_remove,AlertId,b,|c,b:AlertId|a::alert_change(c,"remove",Some(b.rule_id),None));
 change!(alert_ack,Ack,b,|c,b:Ack|a::alert_change(c,"ack",b.event_id,None));

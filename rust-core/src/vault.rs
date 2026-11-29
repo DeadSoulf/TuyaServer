@@ -9,7 +9,7 @@ impl Vault {
     pub fn open(path:&Path)->Result<Self>{
         let fd=open(path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty())?;
         let file=File::from(fd);let m=file.metadata()?;
-        if !m.is_file()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe master key file")}
+        if !m.is_file()||m.nlink()!=1||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe master key file")}
         let mut bytes=Zeroizing::new(Vec::new());file.take(129).read_to_end(&mut bytes)?;
         let key=std::str::from_utf8(&bytes)?;
         if key.len()!=44{bail!("invalid master key")}
@@ -34,7 +34,7 @@ impl Vault {
         const MAX:u64=8*1024*1024;
         let fd=open(path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty())?;
         let file=File::from(fd);let m=file.metadata()?;
-        if !m.is_file()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0||m.len()>MAX{bail!("unsafe encrypted cache")}
+        if !m.is_file()||m.nlink()!=1||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0||m.len()>MAX{bail!("unsafe encrypted cache")}
         let mut data=Zeroizing::new(Vec::new());file.take(MAX+1).read_to_end(&mut data)?;
         if data.len() as u64>MAX{bail!("encrypted cache too large")}
         let token=std::str::from_utf8(&data).map_err(|_|anyhow::anyhow!("invalid encrypted cache"))?;
@@ -47,7 +47,7 @@ impl Vault {
         let m=std::fs::symlink_metadata(parent)?;
         if !m.is_dir()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe secret directory")}
         if let Ok(m)=std::fs::symlink_metadata(path){
-            if !m.is_file()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe destination")}
+            if !m.is_file()||m.nlink()!=1||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe destination")}
         }
         let raw=Zeroizing::new(serde_json::to_vec(value)?);
         if raw.len()>5*1024*1024{bail!("secret payload too large")}

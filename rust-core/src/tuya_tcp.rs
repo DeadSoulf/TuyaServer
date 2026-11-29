@@ -174,10 +174,22 @@ pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<
 pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>)->std::result::Result<Value,&'static str>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
     let addr=SocketAddr::V4(SocketAddrV4::new(address,6668));
-    let mut s=Session::connect(addr,v,key).map_err(|_|"connection_or_handshake_failed")?;
+    let s=Session::connect(addr,v,key).map_err(|_|"connection_or_handshake_failed")?;
+    read_sys_session(s)
+}
+fn read_sys_session(mut s:Session)->std::result::Result<Value,&'static str>{
+    let v=s.version;
     s.send(16,b"{}",false).map_err(|_|"query_failed")?;
-    let first=receive(&mut s.tcp,v,&s.key).map_err(|_|"query_failed")?;
-    if first.command!=16{return Err("unexpected_command")}
+    let deadline=Instant::now()+TIMEOUT;
+    let mut first=None;let mut peer=None;
+    for _ in 0..4{
+        let f=receive_until(&mut s.tcp,v,&s.key,deadline).map_err(|_|"query_failed")?;
+        if f.command!=16{return Err("unexpected_command")}
+        if v==Version::V35&&peer.is_some_and(|x|f.sequence<=x){return Err("replayed_response")}
+        peer=Some(f.sequence);
+        if !f.payload.is_empty(){first=Some(f);break}
+    }
+    let first=first.ok_or("empty_status")?;
     let mut dp=parsed_dps(v,&first.payload,None).map_err(|_|"invalid_status_reply")?;
     if dp.get("6").and_then(crate::sampling::phase).is_some(){return Ok(dp)}
     dp.as_object_mut().ok_or("invalid_status_reply")?.remove("6");
@@ -186,8 +198,9 @@ pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroiz
     let deadline=Instant::now()+std::time::Duration::from_millis(1500);
     for _ in 0..8{
         let Ok(f)=receive_until(&mut s.tcp,v,&s.key,deadline)else{break};
+        if v==Version::V35&&peer.is_some_and(|x|f.sequence<=x){break}
+        peer=Some(f.sequence);
         if !matches!(f.command,8|18)||f.payload.is_empty(){continue}
-        if v==Version::V35&&f.sequence<=first.sequence{continue}
         let Ok(report)=parsed_dps(v,&f.payload,None)else{continue};
         if report.get("16").is_some_and(|x|x.as_bool()!=Some(relay)){break}
         if let Some(raw)=report.get("6").filter(|x|crate::sampling::phase(x).is_some()){dp["6"]=raw.clone();break}
@@ -427,6 +440,32 @@ mod tests{
             assert_eq!(transport.last_readback().unwrap()[dp],true);
             server.join().unwrap();
             drop(storage);drop(db);fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    #[test]fn sys_phase_report_is_fresh_and_bound_to_relay_state(){
+        use base64ct::{Base64,Encoding};
+        for v in [Version::V34,Version::V35]{
+            for changed in [false,true]{
+                let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+                let raw=Base64::encode_string(&[0x08,0xfc,0,0x04,0xe2,0,0x01,0x1c]);let phase=raw.clone();
+                let server=thread::spawn(move||{
+                    let(mut tcp,_)=listener.accept().unwrap();tcp.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    let session=simulated_handshake(&mut tcp,v);
+                    let q=receive_request(&mut tcp,v,&session);assert_eq!(q.command,16);
+                    reply(&mut tcp,v,&session,50,16,b"");
+                    reply(&mut tcp,v,&session,51,16,br#"{"dps":{"16":true,"1":100}}"#);
+                    let q=receive_request(&mut tcp,v,&session);assert_eq!(q.command,18);
+                    assert_eq!(serde_json::from_slice::<Value>(&q.payload).unwrap(),json!({"dpId":[6]}));
+                    reply(&mut tcp,v,&session,52,18,b"");
+                    let report=json!({"dps":{"16":!changed,"6":phase}});
+                    reply(&mut tcp,v,&session,53,8,&serde_json::to_vec(&report).unwrap());
+                });
+                let s=Session::connect(addr,v,Zeroizing::new(KEY)).unwrap();
+                let got=read_sys_session(s).unwrap();
+                assert_eq!(got["16"],true);
+                if changed{assert!(got.get("6").is_none())}else{assert_eq!(got["6"],raw)}
+                server.join().unwrap();
+            }
         }
     }
     #[test]fn gateway_reply_validation(){

@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
     env={k:v for k,v in os.environ.items() if not k.startswith("TUYA_")}
     env["TUYA_PREVIEW_WEB_UI"]=str(ui)
     env["TUYA_PREVIEW_ADMIN_WRITE"]="1"
+    if len(sys.argv)==6:
+        env["TUYA_PREVIEW_VAULT"]=str(pathlib.Path(sys.argv[4]).resolve())
+        env["TUYA_PREVIEW_YANDEX_CACHE"]=str(pathlib.Path(sys.argv[5]).resolve())
     env["TUYA_NETWORKS"]="192.0.2.0/24"
     (root/"master.key").write_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
     (root/"master.key").chmod(0o600)
@@ -222,6 +225,35 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
             rows=req("/api/energy/outdoor",headers=ah)[0]["readings"]
             assert len(rows)==2 and rows[0]["comparison"]["outdoor_kwh"]==3
             assert rows[0]["comparison"]["status"] in ("complete","partial","no_data")
+        imported=req("/api/import",{"devices":[{"id":"rust_import_test","key":"0123456789abcdef","ip":"192.0.2.2","version":"3.5","product_id":"untrusted"},{"id":"bad/id","key":"bad"}]},ah)[0]
+        assert imported=={"imported":1,"skipped":1}
+        with sqlite3.connect(db) as con:
+            row=con.execute("SELECT address,version,product,local_key FROM devices WHERE id='rust_import_test'").fetchone()
+            assert row[:3]==(None,None,None) and row[3].startswith(b"gAAAA")
+        req("/api/devices/rust_import_test/delete",{},ah)
+        req("/api/scan",{},ah,403)
+        req("/api/devices/"+did+"/switch",{"dp":"1","expected":False,"value":True},ah,403)
+        req("/api/zigbee/example/relay-switch",{"cid":"example","expected":False,"value":True},ah,403)
+        if len(sys.argv)==6:
+            cloud=req("/api/yandex/account",headers=ah)[0]["devices"]
+            assert len(cloud)>0 and all("local_key" not in d for d in cloud)
+            assert req("/api/yandex/account",headers=wh)[0]["devices"]==[]
+            selected=cloud[0];cid=selected["id"];old=selected["visible"]
+            req("/api/yandex/visibility",{"cloud_id":cid,"visible":not old},ah)
+            assert next(d for d in req("/api/yandex/account",headers=ah)[0]["devices"] if d["id"]==cid)["visible"]== (not old)
+            req("/api/yandex/visibility",{"cloud_id":cid,"visible":old},ah)
+            req("/api/inventory/links",headers=wh,status=403)
+            # Remove only copy links for deterministic validation.
+            with sqlite3.connect(db) as con:con.execute("DELETE FROM device_links")
+            body={"cloud_id":cid,"kind":"local","target_id":did,"gateway_id":""}
+            req("/api/inventory/link",body,ah)
+            assert any(l["cloud_id"]==cid for l in req("/api/inventory/links",headers=ah)[0]["links"])
+            req("/api/inventory/link",body,ah,409)
+            req("/api/inventory/unlink",{"cloud_id":cid},ah)
+            req("/api/inventory/link",{"cloud_id":cid,"kind":"yandex","target_id":cid},ah,400)
+            cloud_metrics=[m for m in req("/api/alerts/catalog",headers=ah)[0]["metrics"] if m["source"].startswith("yandex:")]
+            assert cloud_metrics and all(m["value"] is None for m in cloud_metrics)
+            print("CLOUD TLS PASS: full admin cache selection, viewer isolation, explicit links, cloud alerts")
         print("REGISTRY/ENERGY TLS PASS: registration, encrypted key, duplicate/address checks, dependency-safe removal, topology and manual readings")
         print("SETTINGS TLS PASS: order/card CAS, per-user favorites, timezone options, scrypt compatibility, family ACL, no new control grants, revocation")
         print("ADMIN TLS PASS: scenarios, zero commands, alerts CRUD, timezone, labels, viewer denial")
