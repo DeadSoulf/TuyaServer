@@ -64,6 +64,7 @@ impl Pilot{
         let result=finish_command(&mut cache,&id,target.child_id(),target.dp(),transport.last_readback(),result);
         // If the final journal write fails, report uncertainty, never retry.
         if cache.control_event(&format!("Rust pilot: {} · {:?}",cmd.source,result)).is_err(){return Ok(Err(Failure::Unconfirmed))}
+        if result.is_ok(){self.serial.request_meter_refresh()}
         Ok(result)
     }
 }

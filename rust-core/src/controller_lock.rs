@@ -2,11 +2,14 @@
 //! is not a device retry; no packet is emitted here.
 use std::{sync::{Mutex,MutexGuard,TryLockError,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 #[derive(Default)]
-pub(crate) struct Controller{inner:Mutex<()>,reserved:AtomicBool}
+pub(crate) struct Controller{inner:Mutex<()>,reserved:AtomicBool,refresh_meters:AtomicBool}
 struct Reservation<'a>(&'a AtomicBool);
 impl Drop for Reservation<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release)}}
 pub(crate) struct CommandGuard<'a>{_guard:MutexGuard<'a,()>,_reservation:Reservation<'a>}
 impl Controller{
+    pub(crate) fn request_meter_refresh(&self){self.refresh_meters.store(true,Ordering::Release)}
+    pub(crate) fn take_meter_refresh(&self)->bool{self.refresh_meters.swap(false,Ordering::AcqRel)}
+
     pub(crate) fn try_lock(&self)->Result<MutexGuard<'_,()>,TryLockError<MutexGuard<'_,()>>>{
         if self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
         let guard=self.inner.try_lock()?;
@@ -43,6 +46,10 @@ impl Controller{
             command.join().unwrap();
         });
         assert!(c.try_lock().is_ok());
+    }
+    #[test]fn refresh_requests_coalesce(){
+        let c=Controller::default();assert!(!c.take_meter_refresh());
+        c.request_meter_refresh();c.request_meter_refresh();assert!(c.take_meter_refresh());assert!(!c.take_meter_refresh());
     }
     #[test]fn timeout_releases_reservation_without_action(){
         let c=Controller::default();let poll=c.try_lock().unwrap();

@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         else:raise RuntimeError("web preview unavailable")
         html,h=req("/")
         script=re.search(rb"<script>([\s\S]*?)</script>",html).group(1)
-        assert script==re.search(rb"<script>([\s\S]*?)</script>",ui.read_bytes().replace(b"__TUYA_VERSION__",health["version"].encode()).replace(b"if(s.safety&&data.relay!==false){input.disabled=true;row.lastElementChild.disabled=true}",b"if(data.read_only||s.read_only||(s.safety&&data.relay!==false)){input.disabled=true;row.lastElementChild.disabled=true}")).group(1)
+        assert script==re.search(rb"<script>([\s\S]*?)</script>",ui.read_bytes().replace(b"__TUYA_VERSION__",health["version"].encode()).replace(b"if(s.safety&&data.relay!==false){input.disabled=true;row.lastElementChild.disabled=true}",b"if(data.read_only||s.read_only||(s.safety&&data.relay!==false)){input.disabled=true;row.lastElementChild.disabled=true}").replace(b"finally{meterPolling=false}},10000);",b"finally{meterPolling=false}},1000);")).group(1)
         assert "sha256-"+base64.b64encode(hashlib.sha256(script).digest()).decode() in h["Content-Security-Policy"]
         assert b"UI 3" in html and "тестовый режим".encode() in html
         for size in (192,512):

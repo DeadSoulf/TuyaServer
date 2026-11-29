@@ -113,6 +113,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             }
             targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
         }
+        if serial.take_meter_refresh(){poll.refresh_meters(now)}
         let Some(j)=poll.next(now)else{drop(guard);thread::sleep(Duration::from_millis(100));continue};
         // Read target metadata again under the shared lock; the inventory
         // may have changed during a previous control or discovery operation.

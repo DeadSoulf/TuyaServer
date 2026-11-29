@@ -22,7 +22,8 @@ impl Web{
         let html=std::fs::read_to_string(path)?;
         if html.len()>1024*1024||html.matches("<script>").count()!=1||html.matches("</script>").count()!=1||!html.contains("UI 3"){anyhow::bail!("unexpected UI asset")}
         let html=html.replace("__TUYA_VERSION__",env!("CARGO_PKG_VERSION"))
-            .replace("if(s.safety&&data.relay!==false){input.disabled=true;row.lastElementChild.disabled=true}","if(data.read_only||s.read_only||(s.safety&&data.relay!==false)){input.disabled=true;row.lastElementChild.disabled=true}");
+            .replace("if(s.safety&&data.relay!==false){input.disabled=true;row.lastElementChild.disabled=true}","if(data.read_only||s.read_only||(s.safety&&data.relay!==false)){input.disabled=true;row.lastElementChild.disabled=true}") 
+            .replace("finally{meterPolling=false}},10000);","finally{meterPolling=false}},1000);");
         let (_,s)=html.split_once("<script>").ok_or_else(||anyhow::anyhow!("missing script"))?;
         let (script,_)=s.split_once("</script>").ok_or_else(||anyhow::anyhow!("missing script end"))?;
         let hash=Base64::encode_string(&Sha256::digest(script.as_bytes()));

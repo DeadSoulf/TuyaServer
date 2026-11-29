@@ -4,7 +4,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::time::{Duration,Instant};
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Kind{Meter,Local,Gateway,Relay,Climate}
-impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self::Gateway=>90,Self::Relay=>5,Self::Climate=>900}}}
+impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self::Gateway=>90,Self::Relay=>2,Self::Climate=>900}}}
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Job{pub source:String,pub kind:Kind}
 #[derive(Clone,Debug)]
@@ -22,6 +22,13 @@ impl Poller{
         self.entries.retain(|id,_|keep.contains(id));
         if let Some(j)=&self.inflight{
             self.inflight_valid&=self.entries.get(&j.source).is_some_and(|e|e.kind==j.kind);
+        }
+    }
+    /// After a confirmed switch, bring forward healthy meter reads once.
+    /// Preserve failure backoff and unrelated jobs; never schedule a write.
+    pub(crate) fn refresh_meters(&mut self,now:Instant){
+        for e in self.entries.values_mut(){
+            if e.kind==Kind::Meter&&e.failures==0{e.due=e.due.min(now)}
         }
     }
     pub fn next(&mut self,now:Instant)->Option<Job>{
@@ -65,6 +72,17 @@ impl Poller{
         p.reconcile([],now);p.reconcile([j.clone()],now);
         assert!(p.finish(&j,true,now));assert!(p.age("same",now).is_none());
         assert_eq!(p.next(now),Some(j));
+    }
+    #[test]fn expedited_meter_read_preserves_backoff_and_unrelated_jobs(){
+        let now=Instant::now();let mut p=Poller::default();
+        let a=job("a",Kind::Meter);let b=job("b",Kind::Meter);let r=job("r",Kind::Relay);
+        p.reconcile([a.clone(),b.clone(),r.clone()],now);
+        assert_eq!(p.next(now),Some(a.clone()));p.finish(&a,true,now);
+        assert_eq!(p.next(now),Some(b.clone()));p.finish(&b,false,now);
+        assert_eq!(p.next(now),Some(r.clone()));p.finish(&r,true,now);
+        p.refresh_meters(now);assert_eq!(p.next(now),Some(a.clone()));p.finish(&a,true,now);
+        assert!(p.next(now).is_none());assert_eq!(p.failures("b"),Some(1));
+        assert_eq!(p.entries["r"].due,now+Duration::from_secs(2));
     }
     #[test]fn one_inflight_and_fairness(){
         let now=Instant::now();let mut p=Poller::default();let a=job("a",Kind::Meter);let b=job("b",Kind::Relay);
