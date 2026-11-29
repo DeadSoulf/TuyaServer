@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """TLS smoke test of the Rust preview with synthetic SQLite data; no production DB."""
 import hashlib
+import os
 import json
 import pathlib
 import socket
@@ -127,3 +128,58 @@ with tempfile.TemporaryDirectory(prefix="tuya-rust-tls-") as tmp:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+    # The control pilot must fail closed even with its transport enabled.
+    # All targets below are synthetic TEST-NET addresses. None of the following
+    # requests can pass authorization or expected-state checks to reach TCP.
+    db2=root/"rust-pilot.sqlite"
+    with sqlite3.connect(db) as src,sqlite3.connect(db2) as dst:
+        src.backup(dst)
+        dst.executescript("""
+          ALTER TABLE devices ADD COLUMN local_key BLOB;
+          ALTER TABLE devices ADD COLUMN address TEXT;
+          ALTER TABLE devices ADD COLUMN version TEXT;
+          ALTER TABLE devices ADD COLUMN dps TEXT;
+          UPDATE devices SET local_key=X'01',address='192.0.2.4',version='3.5',dps='{"1":true}' WHERE id='allowed';
+          CREATE TABLE events(id INTEGER PRIMARY KEY,message TEXT NOT NULL);
+        """)
+    db2.chmod(0o600)
+    master=root/"master.key"
+    master.write_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+    master.chmod(0o600)
+    env={k:v for k,v in os.environ.items() if not k.startswith("TUYA_")}
+    env.update(TUYA_RUST_CONTROL_PILOT="1",TUYA_MOBILE_CONTROL="1",TUYA_ENABLE_CONTROL="1",
+               TUYA_WIFI_RELAY_ALLOWLIST="allowed",TUYA_NETWORKS="192.0.2.0/24")
+    argv=[str(binary),"serve-control-preview",str(db2),str(port),str(cert),str(key),str(master),"--exclusive"]
+    denied_env=dict(env,TUYA_RUST_CONTROL_PILOT="0")
+    assert subprocess.run(argv,env=denied_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode!=0
+    process=subprocess.Popen(argv,env=env,stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            if process.poll() is not None:raise RuntimeError("Control pilot exited")
+            try:request("health");break
+            except (OSError,urllib.error.URLError):time.sleep(.1)
+        else:raise RuntimeError("Control pilot failed to start")
+        # Same-directory lock prevents another native pilot.
+        assert subprocess.run(argv,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode!=0
+        cmd={"source":"wifi:allowed","expected":False,"value":True}
+        request("devices/switch",cmd,status=401)
+        viewer=request("auth/login",{"username":"member","password":password})["access_token"]
+        request("devices/switch",cmd,token=viewer,status=403)
+        admin=request("auth/login",{"username":"admin","password":password})["access_token"]
+        assert request("auth/session",token=admin)["control_enabled"] is True
+        request("devices/switch",cmd,token=admin,marker=False,status=403)
+        request("devices/switch",cmd,token=admin,status=409)
+        request("devices/switch",dict(cmd,source="wifi:hidden"),token=admin,status=403)
+        request("devices/switch",dict(cmd,value=False),token=admin,status=400)
+        request("devices/switch",dict(cmd,value="true"),token=admin,status=422)
+        request("auth/logout",{},token=admin)
+        request("devices/switch",cmd,token=admin,status=401)
+        with sqlite3.connect(db2) as c:
+            assert c.execute("SELECT COUNT(*) FROM events").fetchone()[0]==0
+            assert c.execute("SELECT dps FROM devices WHERE id='allowed'").fetchone()[0]=='{"1":true}'
+        print("CONTROL TLS PASS: opt-in, lock, auth, ACL, marker, stale state, allowlist, strict bool, logout; zero commands sent")
+    finally:
+        process.terminate()
+        try:process.wait(timeout=5)
+        except subprocess.TimeoutExpired:process.kill();process.wait()

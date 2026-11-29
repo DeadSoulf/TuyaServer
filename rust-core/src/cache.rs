@@ -17,6 +17,13 @@ impl Cache{
         if db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?!=SCHEMA_VERSION{bail!("unsupported schema")}
         Ok(Self(db))
     }
+    /// Record intent before sending a control command. Failure to journal aborts the command.
+    pub(crate) fn control_event(&mut self,message:&str)->Result<()>{
+        let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO events(message) VALUES(?1)",[message])?;
+        tx.execute("DELETE FROM events WHERE id < (SELECT max(id)-1000 FROM events)",[])?;
+        tx.commit()?;Ok(())
+    }
     pub fn prune(&mut self,now:i64)->Result<()>{
         let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let cutoff=now.saturating_sub(crate::sampling::RETENTION);

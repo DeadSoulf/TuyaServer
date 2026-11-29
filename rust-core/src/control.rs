@@ -1,5 +1,5 @@
 //! Native relay command policy and read-before-write/readback state machine.
-//! Not wired to HTTP or a physical transport until device interoperability is proven.
+//! Used by the explicitly enabled, isolated native control pilot.
 use crate::{access::Policy,storage::Storage};
 use anyhow::Result;
 use rusqlite::{params,OptionalExtension};
@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{collections::HashSet,net::Ipv4Addr};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Failure { Invalid, Denied, Changed, Blocked, Unconfirmed }
+pub enum Failure { Invalid, Denied, Changed, Blocked, Unconfirmed, Busy }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Profile { Sy1, Sys, Zigbee }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -60,7 +60,7 @@ pub fn authorize(db:&Storage,user:&str,cfg:&Config,cmd:&Command)->Result<std::re
         (id,None)
     }else if let Some(ids)=cmd.source.strip_prefix("zigbee:"){
         let Some((g,n))=ids.split_once('/')else{return Ok(Err(Failure::Invalid))};
-        if !valid(g)||!valid(n){return Ok(Err(Failure::Invalid))}
+        if !valid(g)||n.is_empty()||n.len()>128||!n.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b':')){return Ok(Err(Failure::Invalid))}
         (g,Some(n))
     }else{return Ok(Err(Failure::Denied))};
     let tx=db.connection().unchecked_transaction()?;
@@ -108,7 +108,7 @@ fn protected_on(target:&Target,r:&Readback,value:bool)->bool{
     r.dps.get("11").and_then(Value::as_bool)==Some(false)
 }
 /// A failed/ambiguous write is never repeated automatically. Readback is the only success criterion.
-/// This API does not open sockets itself; production HTTP intentionally cannot call it yet.
+/// This API does not open sockets itself; the isolated pilot supplies the transport.
 pub fn execute(t:&mut impl Transport,cmd:Authorized,recheck:impl FnOnce()->Result<bool>)->std::result::Result<bool,Failure>{
     let before=t.read(&cmd.target).map_err(|_|Failure::Unconfirmed)?;
     let before_value=state(&cmd.target,&before).ok_or(Failure::Unconfirmed)?;

@@ -140,6 +140,7 @@ async fn relay_switch(State(app): State<Shared>, headers:HeaderMap, Json(body):J
             Err(Failure::Denied)=>Err(ApiError(StatusCode::FORBIDDEN,"Control denied")),
             Err(Failure::Changed|Failure::Blocked)=>Err(ApiError(StatusCode::CONFLICT,"State changed or protection blocked")),
             Err(Failure::Unconfirmed)=>Err(ApiError(StatusCode::BAD_GATEWAY,"Command not confirmed; check physical state")),
+            Err(Failure::Busy)=>Err(ApiError(StatusCode::CONFLICT,"Controller busy")),
         }
     }).await
 }

@@ -95,6 +95,14 @@ impl Session {
         self.send(13,&serde_json::to_vec(payload)?,true)?;
         let reply=receive(&mut self.tcp,self.version,&self.key)?;
         if reply.command!=13{bail!("unexpected control acknowledgement")}
+        if !reply.payload.is_empty(){
+            let v:Value=serde_json::from_slice(strip_header(self.version,&reply.payload)?)?;
+            if !v.is_object()||v.get("Error").is_some()||v.get("Err").is_some(){bail!("invalid control acknowledgement")}
+            let expected=payload.get("cid").and_then(Value::as_str);
+            for cid in [v.get("cid"),v.get("data").and_then(|d|d.get("cid"))].into_iter().flatten(){
+                if cid.as_str()!=expected||expected.is_none(){bail!("incorrect acknowledgement identity")}
+            }
+        }
         Ok(())
     }
     #[cfg(test)]
@@ -190,25 +198,29 @@ pub(crate) fn read_gateway(address:std::net::Ipv4Addr,version:&str,key:Zeroizing
         _=>"invalid_gateway_json",
     })
 }
-/// One session for the read/write/readback state machine. Not connected to HTTP yet.
-pub struct TcpTransport { key:Zeroizing<[u8;16]>,version:Version,target:Target,last:Option<Value> }
+/// Fresh authenticated session per operation in the isolated control pilot.
+pub struct TcpTransport { key:Zeroizing<[u8;16]>,version:Version,target:Target,last:Option<Value>,address:SocketAddr }
 impl TcpTransport {
     /// Load the key only; physical connections are fresh for each operation.
     pub fn connect(db:&Storage,vault:&Vault,target:&Target)->Result<Self>{
         let encrypted:Vec<u8>=db.connection().query_row("SELECT local_key FROM devices WHERE id=?1 AND address=?2 AND version=?3",
             rusqlite::params![target.device_id(),target.address().to_string(),target.version()],|r|r.get(0))?;
-        let key=vault.local_key(&encrypted)?;
+        Self::from_encrypted(vault,target,&encrypted)
+    }
+    pub(crate) fn from_encrypted(vault:&Vault,target:&Target,encrypted:&[u8])->Result<Self>{
+        let key=vault.local_key(encrypted)?;
         let version=match target.version(){"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
-        Ok(Self{key,version,target:target.clone(),last:None})
+        Ok(Self{key,version,target:target.clone(),last:None,address:SocketAddr::V4(SocketAddrV4::new(target.address(),6668))})
     }
     fn session(&self)->Result<Session>{
-        Session::connect(SocketAddr::V4(SocketAddrV4::new(self.target.address(),6668)),self.version,Zeroizing::new(*self.key))
+        Session::connect(self.address,self.version,Zeroizing::new(*self.key))
     }
     pub(crate) fn last_readback(&self)->Option<&Value>{self.last.as_ref()}
 }
 impl Transport for TcpTransport{
     fn read(&mut self,target:&Target)->Result<Readback>{
         if target!=&self.target{bail!("target mismatch")}
+        self.last=None;
         let r=self.session()?.single_probe(target.child_id())?;
         let dps=parsed_dps(self.version,&r.payload,target.child_id())?;
         self.last=Some(dps.clone());
@@ -321,6 +333,76 @@ mod tests{
             let s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
             s.single_control(&command(None,"1",true,123)).unwrap();
             server.join().unwrap();
+        }
+    }
+    fn simulated_handshake(s:&mut TcpStream,v:Version)->[u8;16]{
+        let start=receive_request(s,v,&KEY);assert_eq!(start.command,3);
+        let mut remote=[0u8;16];getrandom::getrandom(&mut remote).unwrap();
+        let mac=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&start.payload);
+        let mut payload=remote.to_vec();payload.extend(mac.as_ref());reply(s,v,&KEY,0,4,&payload);
+        let finish=receive_request(s,v,&KEY);assert_eq!(finish.command,5);
+        hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&remote,&finish.payload).unwrap();
+        let mut session=[0;16];for i in 0..16{session[i]=remote[i]^start.payload[i]}
+        if v==Version::V34{
+            use aes::{Aes128,cipher::{BlockEncrypt,KeyInit,generic_array::GenericArray}};
+            Aes128::new(GenericArray::from_slice(&KEY)).encrypt_block(GenericArray::from_mut_slice(&mut session));
+        }else{
+            use ring::aead;
+            let k=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM,&KEY).unwrap());
+            let _tag=k.seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key(start.payload[..12].try_into().unwrap()),aead::Aad::empty(),&mut session).unwrap();
+        }
+        session
+    }
+    #[test]fn authorized_control_over_three_fresh_tcp_sessions(){
+        use crate::control::{authorize,execute,Command,Config,Network};
+        use std::fs;
+        for (v,zigbee,sys) in [(Version::V34,false,false),(Version::V34,false,true),(Version::V35,true,false)]{
+            let dir=std::env::temp_dir().join(format!("tuya-control-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&dir).unwrap();
+            let path=dir.join("db.sqlite");let db=rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("PRAGMA user_version=22; CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT); INSERT INTO admin VALUES(1,'test'); CREATE TABLE devices(id TEXT PRIMARY KEY,address TEXT,version TEXT,local_key BLOB,category TEXT,model TEXT,product TEXT,dps TEXT); CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,category TEXT,product TEXT);").unwrap();
+            let ver=if v==Version::V34{"3.4"}else{"3.5"};
+            let (cat,model,product)=if zigbee{("wg2","","")}else if sys{("dlq","TO-Q-SYS-JWT","npz3qtdolailwnw3")}else{("dlq","TO-Q-SY1-JWT","jdj6ccklup7btq3a")};
+            db.execute("INSERT INTO devices VALUES('test','192.0.2.4',?1,X'01',?2,?3,?4,?5)",rusqlite::params![ver,cat,model,product,r#"{"1":false,"16":false}"#]).unwrap();
+            db.execute("INSERT INTO zigbee_nodes VALUES('test','child:1','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
+            let storage=Storage::open(&path).unwrap();
+            let mut cfg=Config{mobile_enabled:true,wifi_enabled:true,zigbee_enabled:true,..Default::default()};
+            cfg.networks.push(Network::parse("192.0.2.0/24").unwrap());cfg.wifi_ids.insert("test".into());cfg.zigbee_ids.insert("test/child:1".into());
+            let source=if zigbee{"zigbee:test/child:1"}else{"wifi:test"};
+            let command=Command{source:source.into(),expected:false,value:true};
+            let auth=authorize(&storage,"admin",&cfg,&command).unwrap().unwrap();
+            let target=auth.target().clone();let dp=target.dp();
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                for step in 0..3{
+                    let (mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    let session=simulated_handshake(&mut s,v);
+                    let q=receive_request(&mut s,v,&session);
+                    assert_eq!(q.sequence,3);
+                    if step==1{
+                        assert_eq!(q.command,13);
+                        let body:Value=serde_json::from_slice(strip_header(v,&q.payload).unwrap()).unwrap();
+                        assert_eq!(body["data"]["dps"][dp],true);
+                        assert_eq!(body["data"]["dps"].as_object().unwrap().len(),1);
+                        if zigbee{assert_eq!(body["cid"],"child:1");assert_eq!(body["data"]["cid"],"child:1")}
+                        reply(&mut s,v,&session,77,13,b"{}");
+                    }else{
+                        assert_eq!(q.command,16);
+                        assert_eq!(serde_json::from_slice::<Value>(&q.payload).unwrap(),if zigbee{json!({"cid":"child:1"})}else{json!({})});
+                        let mut data=json!({"dps":{"108":"Remote_Mode","110":"Normal","11":false}});
+                        data["dps"][dp]=json!(step==2);
+                        if zigbee{data["cid"]=json!("child:1")}
+                        reply(&mut s,v,&session,91,16,&serde_json::to_vec(&data).unwrap());
+                    }
+                    let mut extra=[0u8;1];assert_eq!(s.read(&mut extra).unwrap(),0);
+                }
+            });
+            // Test-only address override; production always uses authorized IPv4 and port 6668.
+            let mut transport=TcpTransport{key:Zeroizing::new(KEY),version:v,target,last:None,address:addr};
+            assert_eq!(execute(&mut transport,auth,||Ok(true)),Ok(true));
+            assert_eq!(transport.last_readback().unwrap()[dp],true);
+            server.join().unwrap();
+            drop(storage);drop(db);fs::remove_dir_all(dir).unwrap();
         }
     }
     #[test]fn gateway_reply_validation(){
