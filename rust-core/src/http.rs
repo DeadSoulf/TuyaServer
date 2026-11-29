@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 #[path="web.rs"] mod web;
 #[path="mobile.rs"] mod mobile;
-struct App { preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+struct App { smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -197,7 +197,8 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         None=>None,
     };
     let preference_lock=mobile::preference_lock(&db,pilot.is_some())?;
-    let app = Arc::new(App { preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
+    let admin_write=std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()==Ok("1");
+    let app = Arc::new(App { smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()), admin_write, preference_lock, web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))

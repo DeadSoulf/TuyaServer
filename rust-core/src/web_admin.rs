@@ -1,0 +1,118 @@
+//! Admin-only preview routes. Writes are limited to explicitly isolated SQLite.
+use super::*;
+use crate::automation as a;
+use rusqlite::TransactionBehavior;
+use axum::extract::Path;
+fn now()->i64{jiff::Timestamp::now().as_second()}
+fn admin(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<(),ApiError>{
+    if principal(app,c,h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(())
+}
+async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        admin(app,&tx,&h)?;
+        let value=match which.as_str(){
+            "scenario-preview"=>a::scenario_listing(&tx).map_err(internal)?,
+            "alerts"=>a::alert_listing(&tx).map_err(internal)?,
+            "cloud"=>{
+                let(t,k,s,p,last):(i64,i64,i64,i64,Option<String>)=tx.query_row("SELECT count(*),count(local_key),count(cloud_synced),COALESCE(sum(CASE WHEN mapping IS NOT NULL AND mapping!='{}' THEN 1 ELSE 0 END),0),max(cloud_synced) FROM devices",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(internal)?;
+                json!({"total":t,"keyed":k,"synced":s,"profiles":p,"last_sync":last,"mode":"one-shot"})
+            },
+            _=>return Err(ApiError(StatusCode::NOT_IMPLEMENTED,"Маршрут пока не перенесён"))
+        };
+        tx.commit().map_err(internal)?;Ok(Json(value))
+    }).await
+}
+async fn scenario_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::scenario_catalog(&tx).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(v))}).await
+}
+async fn alert_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::alert_catalog(&tx,now(),false).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(json!({"metrics":v})))}).await
+}
+fn invalid(_:impl std::fmt::Display)->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры или запись не найдена")}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct ScenarioId{scenario_id:i64}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Test{scenario_id:i64,button:u64,event:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct AlertId{rule_id:i64}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Toggle{rule_id:i64,enabled:bool}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Ack{event_id:Option<i64>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Zone{timezone:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]location:String}
+async fn mutate(app:Shared,h:HeaderMap,f:impl FnOnce(&Connection)->Result<Value>+Send+'static)->ApiResult{
+    work(app,move|app,db|{
+        admin(app,db.connection(),&h)?;
+        if !app.admin_write||app.preference_lock.is_none(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
+        admin(app,&tx,&h)?;
+        let v=f(&tx).map_err(invalid)?;
+        tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
+macro_rules! change{($n:ident,$ty:ty,$body:ident,$expr:expr)=>{
+    async fn $n(State(app):State<Shared>,h:HeaderMap,Json($body):Json<$ty>)->ApiResult{
+        mutate(app,h,move|c|($expr)(c,$body)).await
+    }
+}}
+change!(scenario_save,a::Scenario,b,|c,b|a::scenario_save(c,b));
+change!(scenario_remove,ScenarioId,b,|c,b:ScenarioId|a::scenario_remove(c,b.scenario_id));
+change!(scenario_test,Test,b,|c,b:Test|a::simulate(c,b.scenario_id,b.button,&b.event,now()));
+change!(alert_save,a::Rule,b,|c,b|a::alert_save(c,b,now()));
+change!(alert_toggle,Toggle,b,|c,b:Toggle|a::alert_change(c,"toggle",Some(b.rule_id),Some(b.enabled)));
+change!(alert_remove,AlertId,b,|c,b:AlertId|a::alert_change(c,"remove",Some(b.rule_id),None));
+change!(alert_ack,Ack,b,|c,b:Ack|a::alert_change(c,"ack",b.event_id,None));
+change!(timezone_save,Zone,b,|c,b:Zone|a::timezone_save(c,&b.timezone,now()));
+change!(label_save,Label,b,|c:&Connection,b:Label|{
+    if b.alias.chars().count()>100||b.location.chars().count()>100||b.source.len()>300{anyhow::bail!("invalid label")}
+    if !mobile::known_local(c,&b.source)?{anyhow::bail!("unknown source")}
+    c.execute("INSERT INTO device_labels(source,alias,location) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET alias=excluded.alias,location=excluded.location",rusqlite::params![b.source,b.alias.trim(),b.location.trim()])?;
+    Ok(json!({"ok":true}))
+});
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct SmartCode{user_code:String}
+fn smart_owner(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<String,ApiError>{
+    admin(app,db,h)?;
+    if !app.admin_write||app.preference_lock.is_none()||std::env::var("TUYA_PREVIEW_SMARTLIFE").as_deref()!=Ok("1"){return Err(denied())}
+    cookie(h).ok_or_else(unauth)
+}
+async fn smart_start(State(app):State<Shared>,h:HeaderMap,Json(body):Json<SmartCode>)->ApiResult{
+    work(app,move|app,db|{
+        let owner=smart_owner(app,db.connection(),&h)?;
+        let mut s=app.smartlife.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Smart Life busy"))?;
+        Ok(Json(s.start(&owner,body.user_code.trim()).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"Не удалось получить QR-код"))?))
+    }).await
+}
+async fn smart_finish(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let owner=smart_owner(app,db.connection(),&h)?;
+        let mut s=app.smartlife.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Smart Life busy"))?;
+        let Some(items)=s.finish(&owner).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"Ошибка авторизации или импорта"))?else{return Ok(Json(json!({"state":"pending"})))};
+        smart_owner(app,db.connection(),&h)?;
+        let parent=app.db.parent().ok_or_else(||internal("pilot directory"))?;
+        let vault=crate::vault::Vault::open(&parent.join("master.key")).map_err(internal)?;
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let mut result=crate::cloud_import::apply(cache.writer(),&vault,&items).map_err(internal)?;
+        result["state"]=json!("done");Ok(Json(result))
+    }).await
+}
+async fn smart_cancel(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let owner=smart_owner(app,db.connection(),&h)?;
+        app.smartlife.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Smart Life busy"))?.cancel(&owner);
+        Ok(Json(json!({"ok":true})))
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{
+    Router::new().route("/api/smartlife/start",post(smart_start)).route("/api/smartlife/finish",post(smart_finish)).route("/api/smartlife/cancel",post(smart_cancel)).route("/api/scenario-preview",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("scenario-preview".into()))))
+        .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
+        .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
+        .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))
+        .route("/api/alerts/catalog",get(alert_catalog)).route("/api/alerts/save",post(alert_save)).route("/api/alerts/toggle",post(alert_toggle)).route("/api/alerts/remove",post(alert_remove)).route("/api/alerts/ack",post(alert_ack))
+        .route("/api/timezone",post(timezone_save)).route("/api/device-labels",post(label_save))
+}

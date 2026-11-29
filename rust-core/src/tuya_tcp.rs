@@ -170,6 +170,30 @@ pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<
     if dps.as_object().ok_or("invalid_status_reply")?.is_empty(){return Err("empty_status")}
     Ok(dps)
 }
+/// Read a fresh status followed by an explicit DP6 report request, never CONTROL.
+pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>)->std::result::Result<Value,&'static str>{
+    let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
+    let addr=SocketAddr::V4(SocketAddrV4::new(address,6668));
+    let mut s=Session::connect(addr,v,key).map_err(|_|"connection_or_handshake_failed")?;
+    s.send(16,b"{}",false).map_err(|_|"query_failed")?;
+    let first=receive(&mut s.tcp,v,&s.key).map_err(|_|"query_failed")?;
+    if first.command!=16{return Err("unexpected_command")}
+    let mut dp=parsed_dps(v,&first.payload,None).map_err(|_|"invalid_status_reply")?;
+    if dp.get("6").and_then(crate::sampling::phase).is_some(){return Ok(dp)}
+    dp.as_object_mut().ok_or("invalid_status_reply")?.remove("6");
+    let Some(relay)=dp.get("16").and_then(Value::as_bool)else{return Ok(dp)};
+    if s.send(18,br#"{"dpId":[6]}"#,false).is_err(){return Ok(dp)}
+    let deadline=Instant::now()+std::time::Duration::from_millis(1500);
+    for _ in 0..8{
+        let Ok(f)=receive_until(&mut s.tcp,v,&s.key,deadline)else{break};
+        if !matches!(f.command,8|18)||f.payload.is_empty(){continue}
+        if v==Version::V35&&f.sequence<=first.sequence{continue}
+        let Ok(report)=parsed_dps(v,&f.payload,None)else{continue};
+        if report.get("16").is_some_and(|x|x.as_bool()!=Some(relay)){break}
+        if let Some(raw)=report.get("6").filter(|x|crate::sampling::phase(x).is_some()){dp["6"]=raw.clone();break}
+    }
+    Ok(dp)
+}
 fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<String,bool>>{
     let val:Value=serde_json::from_slice(bytes)?;
     if !matches!(val.get("reqType").and_then(Value::as_str),Some("subdev_online_stat_query"|"subdev_online_stat_report")){bail!("invalid gateway response")}

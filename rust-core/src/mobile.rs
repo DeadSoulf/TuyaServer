@@ -121,7 +121,7 @@ pub(super) fn favorites_list(c:&Connection,u:&PublicAccount,p:&Policy)->Result<V
     for r in q.query_map([&u.username],|r|r.get::<_,String>(0))?{let s=r?;if p.can_view(&s){out.push(s)}}
     Ok(json!({"sources":out}))
 }
-fn known_local(c:&Connection,s:&str)->Result<bool>{
+pub(in crate::http) fn known_local(c:&Connection,s:&str)->Result<bool>{
     if let Some(id)=s.strip_prefix("wifi:"){return Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[id],|r|r.get(0))?)}
     if let Some((g,n))=s.strip_prefix("zigbee:").and_then(|v|v.split_once('/')){return Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND d.category='wg2')",params![g,n],|r|r.get(0))?)}
     Ok(false)
@@ -131,7 +131,7 @@ async fn favorite_save(State(app):State<Shared>,h:HeaderMap,Json(body):Json<Favo
     if !source_valid(&body.source){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный идентификатор"))}
     work(app,move|app,db|{
         principal(app,db.connection(),&t)?;
-        if app.preference_lock.is_none(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        if app.preference_lock.is_none()||std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1"){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=principal(app,&tx,&t)?;
@@ -154,7 +154,7 @@ async fn favorite_save(State(app):State<Shared>,h:HeaderMap,Json(body):Json<Favo
     }).await
 }
 pub(super) fn preference_lock(db:&Path,pilot:bool)->Result<Option<std::fs::File>>{
-    if std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1"){return Ok(None)}
+    if std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1")&&std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()!=Ok("1"){return Ok(None)}
     if pilot||db.file_name().and_then(|v|v.to_str())!=Some("rust-pilot.sqlite"){anyhow::bail!("preferences require an isolated non-control pilot database")}
     let lock=crate::permanent::lock_private(db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?)?;
     let _=crate::cache::Cache::open(db)?;

@@ -4,6 +4,16 @@ use rusqlite::{Connection,OptionalExtension,params};
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub(crate) const RETENTION:i64=400*86400;
+/// SYS DP6 is an 8-byte packed voltage/current/power measurement, not a switch.
+pub(crate) fn phase(v:&Value)->Option<[f64;3]>{
+    use base64ct::{Base64,Encoding};
+    let s=v.as_str().filter(|s|s.len()==12)?;
+    let b=Base64::decode_vec(s).ok()?;
+    if b.len()!=8||Base64::encode_string(&b)!=s{return None}
+    Some([u16::from_be_bytes([b[0],b[1]]) as f64/10.,
+        u32::from_be_bytes([0,b[2],b[3],b[4]]) as f64/1000.,
+        u32::from_be_bytes([0,b[5],b[6],b[7]]) as f64])
+}
 pub(crate) fn energy(c:&Connection,did:&str,model:&str,product:&str,ts:i64,dp:&Value)->Result<usize>{
     let (power,spec): (bool,&[(&str,f64)])=match (model,product){
         ("TO-Q-SY1-JWT","jdj6ccklup7btq3a")=>(true,&[("18",1000.),("19",10.),("20",10.)]),
@@ -15,6 +25,11 @@ pub(crate) fn energy(c:&Connection,did:&str,model:&str,product:&str,ts:i64,dp:&V
     for (id,scale) in spec{
         if let Some(raw)=dp.get(id).and_then(Value::as_i64){
             if raw>=0 || (model=="TO-Q-SYS-JWT"&&*id=="131"){values.insert(*id,raw as f64/scale);}
+        }
+    }
+    if model=="TO-Q-SYS-JWT"&&product=="npz3qtdolailwnw3"{
+        if let Some(v)=dp.get("6").and_then(phase){
+            for (k,x) in ["6.voltage","6.current","6.power"].into_iter().zip(v){values.insert(k,x);}
         }
     }
     if values.is_empty(){return Ok(0)}
@@ -48,6 +63,13 @@ pub(crate) fn climate(c:&Connection,source:&str,ts:i64,dp:&Value)->Result<usize>
 }
 #[cfg(test)]mod tests{
     use super::*;use serde_json::json;
+    #[test]fn strict_phase_decode(){
+        use base64ct::{Base64,Encoding};
+        let s=Base64::encode_string(&[0x08,0xfc,0,0x04,0xe2,0,0x01,0x1c]);
+        assert_eq!(phase(&json!(s)),Some([230.,1.25,284.]));
+        assert!(phase(&json!("AAAAAAAAAAAA")).is_none());
+        assert!(phase(&json!(true)).is_none());
+    }
     #[test]fn interval_reset_gap_and_scaling(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE energy_samples(device_id TEXT,metric TEXT,ts INTEGER,value REAL,span_s INTEGER DEFAULT 0,PRIMARY KEY(device_id,metric,ts)); CREATE TABLE climate_samples(source_id TEXT,metric TEXT,ts INTEGER,value REAL,PRIMARY KEY(source_id,metric,ts));").unwrap();

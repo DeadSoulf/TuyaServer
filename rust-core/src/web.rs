@@ -1,6 +1,7 @@
 //! HTTPS-only browser preview. Cookie audience is distinct from mobile bearer tokens.
 //! The existing UI is rendered from a trusted local asset; unsupported routes fail closed.
 use super::*;
+#[path="web_admin.rs"]mod administration;
 use crate::{access::Policy,auth::Audience};
 use axum::{extract::Request,response::Html};
 use base64ct::{Base64,Encoding};
@@ -20,7 +21,7 @@ impl Web{
         let csp=HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"))?;
         // Fixed notice outside the trusted script: backup reads, not a second active controller.
         let pos=html.find("<body>").ok_or_else(||anyhow::anyhow!("missing body"))?+6;
-        let mut html=html;html.insert_str(pos,"<div role=\"status\" style=\"padding:8px;text-align:center;background:#493565;color:white\">Rust: тестовый режим · копия базы · управление и изменения отключены</div>");
+        let mut html=html;html.insert_str(pos,"<div role=\"status\" style=\"padding:8px;text-align:center;background:#493565;color:white\">Rust: тестовый режим · копия базы · управление оборудованием отключено</div>");
         Ok(Self{html,csp,port})
     }
 }
@@ -198,8 +199,9 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/health",get(health)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/devices",get(devices).post(unsupported)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites).post(unsupported)).route("/api/device-order",get(order).post(unsupported)).route("/api/card-preferences",get(preferences).post(unsupported))
-        .route("/api/timezone",get(timezone).post(unsupported)).route("/api/events",get(events)).route("/api/users",get(users).post(unsupported)).route("/api/diagnostics",get(diagnostics))
+        .route("/api/timezone",get(timezone)).route("/api/events",get(events)).route("/api/users",get(users).post(unsupported)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
+        .merge(administration::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

@@ -32,3 +32,11 @@ mod sampling;
 mod discovery;
 
 pub mod yandex;
+
+pub mod cloud_import;
+
+mod automation;
+
+pub mod maintenance;
+
+mod smartlife;

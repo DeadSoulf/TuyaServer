@@ -6,7 +6,7 @@ use std::{collections::BTreeMap,path::Path,time::Duration,os::unix::fs::Metadata
 use crate::storage::SCHEMA_VERSION;
 pub(crate) struct Cache(Connection);
 pub(crate) struct Identity<'a>{pub did:&'a str,pub address:&'a str,pub version:&'a str,pub encrypted:&'a [u8],pub category:&'a str,pub model:&'a str,pub product:&'a str}
-pub(crate) enum Observation<'a>{Local(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str),Climate(&'a str,&'a Value),ClimateFailed(&'a str)}
+pub(crate) enum Observation<'a>{Local(&'a Value),SysFresh(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str),Climate(&'a str,&'a Value),ClimateFailed(&'a str)}
 impl Cache{
     pub(crate) fn writer(&mut self)->&mut Connection{&mut self.0}
     pub fn open(path:&Path)->Result<Self>{
@@ -37,11 +37,17 @@ impl Cache{
         if !matched{return Ok(false)}
         let ts:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0))?;
         match obs{
-            Observation::Local(dp)=>{
+            Observation::Local(dp)|Observation::SysFresh(dp)=>{
                 if id.category=="wg2"||!dp.is_object()||dp.as_object().is_some_and(|x|x.is_empty()){bail!("invalid local observation")}
                 // DP6 on SYS meters has a separate freshness contract; never mark cached phase data fresh.
                 let mut data=dp.clone();
-                if id.model=="TO-Q-SYS-JWT"&&id.product=="npz3qtdolailwnw3"{data.as_object_mut().expect("object").remove("6");}
+                if id.model=="TO-Q-SYS-JWT"&&id.product=="npz3qtdolailwnw3"{
+                    if matches!(obs,Observation::SysFresh(_))&&data.get("6").and_then(crate::sampling::phase).is_some(){
+                        // Store history from this fresh report only. Do not persist DP6 as ordinary cache data.
+                        crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
+                    }
+                    data.as_object_mut().expect("object").remove("6");
+                }
                 tx.execute("UPDATE devices SET connection='online',checked_at=CURRENT_TIMESTAMP,last_seen=CURRENT_TIMESTAMP,dps=?2 WHERE id=?1",params![id.did,serde_json::to_string(&data)?])?;
                 crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
             }

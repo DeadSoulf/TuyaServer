@@ -57,6 +57,8 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     poll.reconcile(targets.values().map(|e|e.job.clone()),start);
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
     let mut recovered=0u64;
+    let alerts=std::env::var("TUYA_RUST_ALERTS").as_deref()==Ok("1");
+    let mut alert_at=None;let mut alert_events=0usize;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     loop{
@@ -65,6 +67,13 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
         if pruned.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(86400)){
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             cache.prune(epoch)?;pruned=Some(now);
+        }
+        if alerts&&alert_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(30)){
+            let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let values=crate::automation::alert_catalog(&tx,epoch,true)?;
+            alert_events+=crate::automation::evaluate(&tx,epoch,&values)?;
+            tx.commit()?;alert_at=Some(now);
         }
         if now.duration_since(refreshed)>=Duration::from_secs(5){
             if let Some(discovery)=&mut discovery{
@@ -95,6 +104,12 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
                     _=>(false,cache.apply(&id,Observation::ClimateFailed(cid))?),
                 }
             }
+            (Kind::Meter,Ok(key)) if e.model=="TO-Q-SYS-JWT"&&e.product=="npz3qtdolailwnw3"&&e.category=="dlq"=>{
+                match crate::tuya_tcp::read_sys_sample(e.address,&e.version,key){
+                    Ok(dp)=>(true,cache.apply(&id,Observation::SysFresh(&dp))?),
+                    Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
+                }
+            }
             (_,Ok(key))=>match read_sample(e.address,&e.version,key,None){
                 Ok(dp)=>(true,cache.apply(&id,Observation::Local(&dp))?),
                 Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
@@ -106,7 +121,7 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
         if !applied{stale+=1;counters[2]+=1}else if success{ok+=1;counters[0]+=1}else{failed+=1;counters[1]+=1}
         poll.finish(&j,success&&applied,Instant::now());
     }
-    Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len(),"recovered_addresses":recovered,"by_kind_success_failure_skipped":stats}))
+    Ok(serde_json::json!({"status":"ok","successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"configured_jobs":targets.len(),"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats}))
 }
 
 #[cfg(test)]

@@ -1,0 +1,86 @@
+//! Offline maintenance primitives. No service switch, no automatic executable installation.
+use anyhow::{bail,Result};
+use std::{path::Path,fs::{File,OpenOptions},io::Read,os::unix::fs::{MetadataExt,OpenOptionsExt},time::Duration};
+use sha2::{Digest,Sha256};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use crate::storage::Storage;
+fn private_dir(p:&Path)->Result<()>{
+    let m=std::fs::symlink_metadata(p)?;
+    if !m.is_dir()||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("private maintenance directory required")}
+    Ok(())
+}
+pub fn backup(source:&Path,dest:&Path)->Result<Value>{
+    let parent=dest.parent().ok_or_else(||anyhow::anyhow!("missing destination directory"))?;
+    private_dir(parent)?;
+    let src=Storage::open(source)?;
+    // Reserve a new private file, never overwrite a backup or the source.
+    let f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(dest)?;drop(f);
+    let result=(||->Result<Value>{
+        let mut dst=rusqlite::Connection::open_with_flags(dest,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        {
+            let backup=rusqlite::backup::Backup::new(src.connection(),&mut dst)?;
+            // Bound retries; abort if the live writer is excessively busy.
+            let deadline=std::time::Instant::now()+Duration::from_secs(30);
+            loop{
+                if std::time::Instant::now()>=deadline{bail!("backup deadline exceeded")}
+                if matches!(backup.step(128)?,rusqlite::backup::StepResult::Done){break}
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let check:String=dst.query_row("PRAGMA quick_check",[],|r|r.get(0))?;
+        if check!="ok"{bail!("backup integrity failed")}
+        let schema:i64=dst.pragma_query_value(None,"user_version",|r|r.get(0))?;
+        if schema!=crate::storage::SCHEMA_VERSION{bail!("backup schema mismatch")}
+        drop(dst);File::open(dest)?.sync_all()?;File::open(parent)?.sync_all()?;
+        Ok(json!({"status":"ok","schema":schema,"bytes":std::fs::metadata(dest)?.len(),"database_only":true}))
+    })();
+    if result.is_err(){let _=std::fs::remove_file(dest);}
+    result
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Manifest{version:String,sha256:String,bytes:u64,schema_min:i64,schema_max:i64,architecture:String}
+fn safe_read(p:&Path,max:u64)->Result<Vec<u8>>{
+    let f=File::from(rustix::fs::open(p,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW|rustix::fs::OFlags::NONBLOCK|rustix::fs::OFlags::CLOEXEC,rustix::fs::Mode::empty())?);
+    let m=f.metadata()?;if !m.is_file()||m.len()>max{bail!("invalid file")}
+    let mut bytes=Vec::new();f.take(max+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64>max{bail!("file limit")}Ok(bytes)
+}
+fn version(s:&str)->Option<[u32;3]>{
+    let mut out=[0;3];let mut parts=s.split('.');
+    for v in &mut out{let p=parts.next()?;if p.is_empty()||p.len()>9||p.len()>1&&p.starts_with('0'){return None}*v=p.parse().ok()?}
+    if parts.next().is_some(){return None}Some(out)
+}
+/// Verify exact signed manifest bytes and executable digest; never installs.
+pub fn verify_update(dir:&Path,pubkey:&Path)->Result<Value>{
+    private_dir(dir)?;
+    let manifest=safe_read(&dir.join("manifest.json"),8192)?;
+    let signature=safe_read(&dir.join("manifest.sig"),64)?;
+    let key=safe_read(pubkey,32)?;
+    if key.len()!=32||signature.len()!=64{bail!("invalid signature format")}
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,&key).verify(&manifest,&signature).map_err(|_|anyhow::anyhow!("manifest signature rejected"))?;
+    let m:Manifest=serde_json::from_slice(&manifest)?;
+    let next=version(&m.version).ok_or_else(||anyhow::anyhow!("invalid version"))?;
+    if next<=version(env!("CARGO_PKG_VERSION")).ok_or_else(||anyhow::anyhow!("invalid current version"))?{bail!("downgrade or repeated version refused")}
+    if !(m.schema_min..=m.schema_max).contains(&crate::storage::SCHEMA_VERSION)||m.architecture!=std::env::consts::ARCH||m.bytes==0||m.bytes>128*1024*1024{bail!("incompatible release")}
+    let exe=safe_read(&dir.join("tuyaserver-core"),m.bytes)?;
+    if exe.len() as u64!=m.bytes||hex::encode(Sha256::digest(&exe))!=m.sha256{bail!("executable digest mismatch")}
+    if !exe.starts_with(b"\x7fELF"){bail!("not an ELF executable")}
+    Ok(json!({"status":"verified","version":m.version,"bytes":m.bytes,"schema":crate::storage::SCHEMA_VERSION,"installed":false}))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn signed_manifest_and_digest(){
+        use ring::{signature::{Ed25519KeyPair,KeyPair},rand::SystemRandom};
+        let dir=std::env::temp_dir().join(format!("tuya-update-{}",std::process::id()));std::fs::create_dir(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(&dir,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pkcs=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();let k=Ed25519KeyPair::from_pkcs8(pkcs.as_ref()).unwrap();
+        let key=dir.join("pubkey");std::fs::write(&key,k.public_key().as_ref()).unwrap();
+        let exe=b"\x7fELFsynthetic";std::fs::write(dir.join("tuyaserver-core"),exe).unwrap();
+        let m=serde_json::to_vec(&json!({"version":"999.0.0","sha256":hex::encode(Sha256::digest(exe)),"bytes":exe.len(),"schema_min":22,"schema_max":22,"architecture":std::env::consts::ARCH})).unwrap();
+        std::fs::write(dir.join("manifest.json"),&m).unwrap();std::fs::write(dir.join("manifest.sig"),k.sign(&m).as_ref()).unwrap();
+        assert_eq!(verify_update(&dir,&key).unwrap()["installed"],false);
+        std::fs::write(dir.join("tuyaserver-core"),b"\x7fELFtampered!").unwrap();assert!(verify_update(&dir,&key).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

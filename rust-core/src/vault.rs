@@ -60,6 +60,10 @@ impl Vault {
         })();
         let _=std::fs::remove_file(tmp);result
     }
+    pub(crate) fn encrypt_local(&self,raw:&[u8])->Result<Vec<u8>>{
+        if raw.len()!=16{bail!("invalid local key length")}
+        Ok(self.0.encrypt(raw).into_bytes())
+    }
     pub fn local_key(&self,encrypted:&[u8])->Result<Zeroizing<[u8;16]>>{
         if encrypted.len()>4096{bail!("invalid encrypted key")}
         let token=std::str::from_utf8(encrypted).map_err(|_|anyhow::anyhow!("invalid encrypted key"))?;
