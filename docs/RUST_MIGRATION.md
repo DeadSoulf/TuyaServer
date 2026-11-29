@@ -24,10 +24,14 @@ Create a consistent SQLite backup with the SQLite backup API, not a raw copy of 
 ## Stage 2 — in progress: read-only favorites and credential verification
 - Added the native per-account favorites projection with the existing mobile JSON shape. Owner retains the legacy table; other accounts, including additional administrators, use individual favorites.
 - ACL and favorites are read in the same SQLite snapshot. Disabled or unknown accounts fail closed; revoked grants and unselected Yandex records are filtered for non-admin accounts.
-- Added synthetic regression coverage for account isolation, default deny, JSON shape and permission revocation. This change has not yet been compiled or tested; run the locked release tests before deploying.
+- Added synthetic regression coverage for account isolation, default deny, JSON shape and permission revocation. Verified by locked release tests on the target Linux host.
 - Native credential verification now reads the owner and family accounts, supports both stored scrypt formats, rejects invalid/disabled accounts and rechecks the account state after password verification. The returned public account matches the Python field names; no hashes are serialized.
-- Added synthetic account verification tests (legacy owner, family member, wrong password, unknown/disabled account, password limits, and no rehash/write). The new tests are not yet executed.
+- Added synthetic account verification tests (legacy owner, family member, wrong password, unknown/disabled account, password limits, and no rehash/write). Verified by locked release tests on the target Linux host.
 - No HTTP route, session issuance, hardware command, DB write or dependency change. A subsequent HTTP stage must implement rate limits, secure tokens, session revocation and legacy rehash before production use.
+
+## Stage 2 verification — 29.11.2026
+- Commit ee6992b0d1a5: built and tested on TuyaServer with Rust 1.100.1 using an isolated source directory and existing dependency cache. `cargo test --release --locked --offline -j 2` passed all six tests; `cargo build --release --locked --offline -j 2` succeeded.
+- Python user service remained active. No production data or service files were modified. Tests used synthetic SQLite fixtures, not the live database.
 
 ## Remaining migration gates
 1. Storage/domain: stable source IDs, safe writes/migrations, transactions, history/settings and parity fixtures; preserve schema 22 and timestamps.
