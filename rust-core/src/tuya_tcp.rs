@@ -63,9 +63,20 @@ impl Session {
         self.poisoned=true;
         let f=receive(&mut self.tcp,self.version,&self.key)?;
         if f.command!=cmd{bail!("unexpected command")}
-        if self.version==Version::V34&&f.sequence!=seq{bail!("unexpected sequence")}
+        // Negotiation binds the response to a fresh client nonce via HMAC, not seq.
+        if self.version==Version::V34&&cmd!=4&&f.sequence!=seq{bail!("unexpected sequence")}
         if self.version==Version::V35&&self.last_peer.is_some_and(|x|f.sequence<=x){bail!("replayed response")}
         self.last_peer=Some(f.sequence);self.poisoned=false;Ok(f)
+    }
+    // Some 3.4 meters use their own response sequence. Permit this only for
+    // a single authenticated query on a new session, consumed here by value.
+    // The control path retains strict correlation and cannot use this helper.
+    fn single_probe(mut self,cid:Option<&str>)->Result<Frame>{
+        if self.seq!=3||self.last_peer.is_some(){bail!("probe requires fresh session")}
+        self.send(16,&serde_json::to_vec(&query(cid))?,false)?;
+        let f=receive(&mut self.tcp,self.version,&self.key)?;
+        if f.command!=16{bail!("unexpected command")}
+        Ok(f)
     }
     fn request(&mut self,cmd:u32,payload:&Value,header:bool)->Result<Frame>{
         let seq=self.send(cmd,&serde_json::to_vec(payload)?,header)?;
@@ -93,6 +104,35 @@ fn parsed_dps(v:Version,bytes:&[u8],cid:Option<&str>)->Result<Value>{
     if a.is_some()&&b.is_some()&&a!=b{bail!("ambiguous response")}
     let dps=a.or(b).filter(|x|x.is_object()).ok_or_else(||anyhow::anyhow!("missing DP"))?;
     Ok(dps.clone())
+}
+fn probe_error(error:&anyhow::Error,fallback:&'static str)->&'static str{
+    // Fixed labels only; never expose device-provided data, IP or keys.
+    match error.to_string().as_str(){
+        "unexpected sequence"=>"unexpected_sequence",
+        "unexpected command"=>"unexpected_command",
+        "invalid negotiation response"=>"invalid_negotiation_response",
+        "invalid negotiation HMAC"=>"invalid_negotiation_hmac",
+        "invalid HMAC"=>"invalid_frame_hmac",
+        "invalid GCM tag"=>"invalid_frame_tag",
+        "invalid padding"=>"invalid_padding",
+        "invalid ciphertext length"=>"invalid_ciphertext_length",
+        "invalid response length"=>"invalid_response_length",
+        "device rejected request"=>"device_rejected_request",
+        "replayed response"=>"replayed_response",
+        "unexpected prefix"=>"unexpected_prefix",
+        "connection closed"=>"connection_closed",
+        _=>fallback
+    }
+}
+/// Read-only probe. Returns count, never DP values or address. No CONTROL command.
+pub(crate) fn probe_read(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>)->std::result::Result<usize,&'static str>{
+    let version=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),version,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
+    let r=s.single_probe(cid).map_err(|e|probe_error(&e,"query_failed"))?;
+    let dps=parsed_dps(version,&r.payload,cid).map_err(|_|"invalid_status_reply")?;
+    let n=dps.as_object().ok_or("invalid_status_reply")?.len();
+    if n==0{return Err("empty_status")}
+    Ok(n)
 }
 /// One session for the read/write/readback state machine. Not connected to HTTP yet.
 pub struct TcpTransport { session:Session,target:Target }
@@ -147,7 +187,7 @@ mod tests{
                 let start=receive_request(&mut s,v,&KEY);assert_eq!(start.command,3);assert_eq!(start.payload.len(),16);
                 let remote=[9u8;16];let mac=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&start.payload);
                 let mut payload=remote.to_vec();payload.extend(mac.as_ref());
-                reply(&mut s,v,&KEY,start.sequence,4,&payload);
+                reply(&mut s,v,&KEY,if v==Version::V34{0}else{start.sequence},4,&payload);
                 let finish=receive_request(&mut s,v,&KEY);assert_eq!(finish.command,5);
                 hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&remote,&finish.payload).unwrap();
                 // Independent derivation using the documented AES operation.
@@ -172,6 +212,23 @@ mod tests{
             let r=client.request(16,&query(Some("child")),false).unwrap();assert_eq!(parsed_dps(v,&r.payload,Some("child")).unwrap()["1"],false);
             client.request(13,&command(Some("child"),"1",true,123),true).unwrap();
             let r=client.request(16,&query(Some("child")),false).unwrap();assert_eq!(parsed_dps(v,&r.payload,Some("child")).unwrap()["1"],true);
+            server.join().unwrap();
+        }
+    }
+    #[test]fn independent_sequence_only_in_single_read_probe(){
+        for diagnostic in [true,false]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let q=receive_request(&mut s,Version::V34,&KEY);
+                assert_eq!(q.command,16);assert_eq!(q.sequence,3);
+                reply(&mut s,Version::V34,&KEY,77,16,br#"{"dps":{"1":true}}"#);
+            });
+            let tcp=TcpStream::connect(addr).unwrap();
+            let mut s=Session{tcp,version:Version::V34,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            if diagnostic{assert!(s.single_probe(None).is_ok())}
+            else{assert!(s.request(16,&query(None),false).is_err())}
             server.join().unwrap();
         }
     }

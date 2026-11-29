@@ -41,7 +41,7 @@ impl Network {
         if ip&mask!=ip{return None}
         Some(Self{base:ip,mask})
     }
-    fn contains(self,ip:Ipv4Addr)->bool{
+    pub(crate) fn contains(self,ip:Ipv4Addr)->bool{
         let i=u32::from(ip);
         i&self.mask==self.base && i!=self.base && i!=(self.base|!self.mask) &&
             !ip.is_unspecified()&&!ip.is_loopback()&&!ip.is_multicast()&&!ip.is_broadcast()

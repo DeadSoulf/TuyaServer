@@ -14,13 +14,21 @@ fn run() -> Result<()> {
         let vault = tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
         let count = vault.check_device_keys(&db)?;
         println!("{}", serde_json::json!({"status":"ok","verified_local_keys":count}));
+    } else if args.len() == 4 && args[0] == "probe-read" && args[3] == "--exclusive" {
+        let db=Storage::open(Path::new(&args[1]))?;
+        let vault=tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
+        let configured=std::env::var("TUYA_NETWORKS")?;
+        let networks=configured.split(',').filter(|s|!s.trim().is_empty()).map(|s|tuyaserver_core::control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network allowlist"))).collect::<Result<Vec<_>>>()?;
+        let report=tuyaserver_core::probe::run(&db,&vault,&networks)?;
+        if report.is_empty(){bail!("no eligible online meter in allowlisted network")}
+        println!("{}",serde_json::to_string(&report)?);
     } else if args.len() == 5 && args[0] == "serve-preview" {
         let port: u16 = args[2].to_str().ok_or_else(|| anyhow::anyhow!("Invalid port"))?.parse()?;
         if port == 0 { bail!("Explicit nonzero preview port required"); }
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
             .block_on(serve_preview(PathBuf::from(&args[1]), port, PathBuf::from(&args[3]), PathBuf::from(&args[4])))?;
     } else {
-        bail!("Usage: tuyaserver-core check <sqlite-backup> | check-vault <sqlite-backup> <master.key> | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
+        bail!("Usage: tuyaserver-core check <sqlite-backup> | check-vault <sqlite-backup> <master.key> | probe-read <sqlite-backup> <master.key> --exclusive | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
     }
     Ok(())
 }
