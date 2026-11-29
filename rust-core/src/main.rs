@@ -50,6 +50,11 @@ fn run() -> Result<()> {
     } else if args.len()==4 && args[0]=="yandex-sync" && args[3]=="--exclusive-oauth" {
         let count:u32=args[2].to_str().ok_or_else(||anyhow::anyhow!("invalid count"))?.parse()?;
         tuyaserver_core::yandex::run(Path::new(&args[1]),count)?;
+    } else if args.len()==7 && args[0]=="serve-production" && args[6]=="--exclusive" {
+        let port:u16=args[2].to_str().ok_or_else(||anyhow::anyhow!("invalid port"))?.parse()?;
+        if port==0{bail!("explicit port required")}
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
+            .block_on(tuyaserver_core::http::serve_production(PathBuf::from(&args[1]),port,PathBuf::from(&args[3]),PathBuf::from(&args[4]),PathBuf::from(&args[5])))?;
     } else if args.len()==8 && args[0]=="serve-combined-preview" && args[7]=="--exclusive" {
         let port:u16=args[2].to_str().ok_or_else(||anyhow::anyhow!("invalid port"))?.parse()?;
         let seconds:u64=args[6].to_str().ok_or_else(||anyhow::anyhow!("invalid duration"))?.parse()?;

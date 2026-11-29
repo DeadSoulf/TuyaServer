@@ -88,7 +88,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                         let source=d["source_key"].as_str().unwrap_or("");
                         let relay=if child{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
                         let permitted=if let (Some(pilot),Some(expected))=(&app.pilot,relay){
-                            (app.live_since.is_none()||d["profile"]["fresh"]==true)&&pilot.can_switch(&tx,&u.username,source,expected).map_err(internal)?
+                            pilot.mobile_enabled()&&(app.live_since.is_none()||d["profile"]["fresh"]==true)&&pilot.can_switch(&tx,&u.username,source,expected).map_err(internal)?
                         }else{false};
                         devices.push(descriptor(d,child,permitted));
                     }

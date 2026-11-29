@@ -55,11 +55,28 @@ fn principal(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<Option<c
     configured(app)?;
     match cookie(h){Some(t)=>app.sessions.principal_for(db,&t,Audience::Web).map_err(internal),None=>Ok(None)}
 }
+pub(super) fn allowed_hosts(port:u16,production:bool)->Result<std::collections::BTreeSet<String>>{
+    let mut hosts=std::collections::BTreeSet::from([format!("127.0.0.1:{port}"),format!("localhost:{port}")]);
+    if production{
+        let configured=std::env::var("TUYA_RUST_HTTPS_HOSTS")?;
+        for raw in configured.split(',').map(str::trim).filter(|x|!x.is_empty()){
+            if raw.len()>253||!raw.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-')){anyhow::bail!("invalid HTTPS host")}
+            hosts.insert(format!("{}:{port}",raw.to_ascii_lowercase()));
+        }
+        if hosts.len()<=2{anyhow::bail!("production HTTPS hosts required")}
+    }
+    Ok(hosts)
+}
+fn h_host_count(h:&HeaderMap)->usize{h.get_all(header::HOST).iter().count()}
 pub(super) async fn guard(State(app):State<Shared>,req:Request,next:middleware::Next)->Response{
     if req.uri().path().starts_with("/api/v1/"){return next.run(req).await}
     let Some(web)=&app.web else{return ApiError(StatusCode::NOT_FOUND,"Not found").into_response()};
-    let host=req.headers().get(header::HOST).and_then(|x|x.to_str().ok()).unwrap_or("");
-    if host!=format!("127.0.0.1:{}",web.port)&&host!=format!("localhost:{}",web.port){return denied().into_response()}
+    // HTTP/2 uses :authority rather than a separate Host header.
+    let header_host=req.headers().get(header::HOST).and_then(|x|x.to_str().ok());
+    let authority=req.uri().authority().map(|a|a.as_str());
+    if h_host_count(req.headers())>1||header_host.zip(authority).is_some_and(|(h,a)|!h.eq_ignore_ascii_case(a)){return denied().into_response()}
+    let Some(host)=header_host.or(authority)else{return denied().into_response()};
+    if !allowed_hosts(web.port,app.production).is_ok_and(|h|h.contains(&host.to_ascii_lowercase())){return denied().into_response()}
     let h=req.headers();
     if h.get("x-tuya-ingress").is_some_and(|v|v=="mobile"){return ApiError(StatusCode::NOT_FOUND,"Not found").into_response()}
     if req.method()==axum::http::Method::POST{
@@ -71,7 +88,7 @@ pub(super) async fn guard(State(app):State<Shared>,req:Request,next:middleware::
 }
 async fn home(State(app):State<Shared>)->std::result::Result<Response,ApiError>{
     let w=configured(&app)?;
-    let html=if app.pilot.is_some(){w.html.replace("Rust: тестовый режим · копия базы · управление оборудованием отключено","Rust: тестовый режим · копия базы · управление только разрешёнными реле")}else{w.html.clone()};
+    let html=if app.production{w.html.replace("Rust: тестовый режим · копия базы · управление оборудованием отключено","Rust: рабочий режим · кандидат версии · облачная синхронизация ограничена")}else if app.pilot.is_some(){w.html.replace("Rust: тестовый режим · копия базы · управление оборудованием отключено","Rust: тестовый режим · копия базы · управление только разрешёнными реле")}else{w.html.clone()};
     let mut response=Html(html).into_response();
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,w.csp.clone());
     Ok(response)
@@ -85,7 +102,7 @@ async fn health(State(app):State<Shared>)->ApiResult{
     work(app,|app,db|{
         configured(app)?;
         let setup:bool=db.connection().query_row("SELECT NOT EXISTS(SELECT 1 FROM admin WHERE id=1)",[],|r|r.get(0)).map_err(internal)?;
-        Ok(Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":app.pilot.as_ref().is_some_and(|p|p.wifi_enabled()),"zigbee_control_enabled":app.pilot.as_ref().is_some_and(|p|p.zigbee_enabled()),"migration_preview":true})))
+        Ok(Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":app.pilot.as_ref().is_some_and(|p|p.wifi_enabled()),"zigbee_control_enabled":app.pilot.as_ref().is_some_and(|p|p.zigbee_enabled()),"migration_preview":true,"runtime":"rust","production":app.production})))
     }).await
 }
 async fn session(State(app):State<Shared>,h:HeaderMap)->ApiResult{
