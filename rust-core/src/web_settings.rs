@@ -16,11 +16,11 @@ struct Grants{username:String,revision:i64,grants:BTreeMap<String,String>}
 struct Who{username:String}
 #[derive(Deserialize)]
 struct ZoneQuery{options:Option<String>}
-fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные настройки")}
-fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
+pub(super) fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные настройки")}
+pub(super) fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
 fn account(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<PublicAccount,ApiError>{principal(app,c,h)?.ok_or_else(unauth)}
 fn is_admin(u:&PublicAccount)->std::result::Result<(),ApiError>{if u.role!="admin"{Err(denied())}else{Ok(())}}
-async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{
         let user=account(app,db.connection(),&h)?;
         if admin_only{is_admin(&user)?}

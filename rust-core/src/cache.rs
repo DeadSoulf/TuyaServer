@@ -11,7 +11,7 @@ impl Cache{
     pub(crate) fn writer(&mut self)->&mut Connection{&mut self.0}
     pub fn open(path:&Path)->Result<Self>{
         let m=std::fs::symlink_metadata(path)?;
-        if !m.is_file()||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("cache database must be private regular file")}
+        if !m.is_file()||m.nlink()!=1||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("cache database must be private regular file")}
         let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_NO_MUTEX|OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         db.busy_timeout(Duration::from_secs(3))?;
         if db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?!=SCHEMA_VERSION{bail!("unsupported schema")}

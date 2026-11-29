@@ -181,6 +181,39 @@ pub async fn serve_control_preview(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,
     let pilot=crate::control_pilot::Pilot::open(&db,vault)?;
     serve(db,port,cert,key,Some(pilot)).await
 }
+/// One isolated native process owns the database and runs TLS plus the read-only
+/// LAN poller. No hardware control, no refresh of OAuth credentials.
+pub async fn serve_combined(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf,seconds:u64)->Result<()>{
+    use std::sync::atomic::{AtomicBool,Ordering};
+    if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite")||seconds>3600{anyhow::bail!("explicit isolated combined pilot required")}
+    for flag in ["TUYA_PREVIEW_FAVORITES_WRITE","TUYA_PREVIEW_ADMIN_WRITE","TUYA_RUST_CONTROL_PILOT","TUYA_RUST_YANDEX_REFRESH","TUYA_RUST_ALERTS"]{
+        if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("combined read-only pilot refuses write/control/refresh flags")}
+    }
+    let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
+    let _lock=crate::permanent::lock_private(parent)?;
+    let _=crate::cache::Cache::open(&db)?;
+    Storage::open(&db)?.check()?;
+    let _=crate::vault::Vault::open(&vault)?;
+    let networks=std::env::var("TUYA_NETWORKS")?.split(',').filter(|s|!s.trim().is_empty()).map(|s|crate::control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network"))).collect::<Result<Vec<_>>>()?;
+    if networks.is_empty(){anyhow::bail!("empty network allowlist")}
+    // Fail before contacting hardware if the TLS material or web asset is invalid.
+    let _=axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert,&key).await?;
+    if let Some(path)=std::env::var_os("TUYA_PREVIEW_WEB_UI"){let _=web::Web::open(std::path::Path::new(&path),port)?;}
+    let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();let copy=db.clone();
+    // Polling owns its SQLite connections, never executes a relay command.
+    let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag));
+    tokio::select!{
+        result=&mut worker=>{
+            stop.store(true,Ordering::Release);
+            println!("{}",result??);Ok(())
+        }
+        result=serve(db,port,cert,key,None)=>{
+            stop.store(true,Ordering::Release);
+            let poll=worker.await?;
+            result?;poll?;Ok(())
+        }
+    }
+}
 async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>)->Result<()>{
 
     // Validate schema and integrity before accepting requests. Only a separate SQLite backup is supported.

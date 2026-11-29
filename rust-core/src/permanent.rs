@@ -50,6 +50,9 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     if path.file_name().and_then(|x|x.to_str())!=Some("rust-pilot.sqlite"){bail!("only rust-pilot.sqlite is supported")}
     let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     let _lock=lock_private(parent)?;
+    run_owned(path,key,networks,seconds,&std::sync::atomic::AtomicBool::new(false))
+}
+pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,stop:&std::sync::atomic::AtomicBool)->Result<serde_json::Value>{
     let mut cache=Cache::open(path)?;
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
     let start=Instant::now();let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
@@ -62,6 +65,7 @@ pub fn run(path:&Path,key:&Path,networks:&[Network],seconds:u64)->Result<serde_j
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     loop{
+        if stop.load(std::sync::atomic::Ordering::Acquire){break}
         let now=Instant::now();
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
         if pruned.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(86400)){

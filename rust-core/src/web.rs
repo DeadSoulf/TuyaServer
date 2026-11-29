@@ -3,6 +3,8 @@
 use super::*;
 #[path="web_admin.rs"]mod administration;
 #[path="web_settings.rs"]mod settings;
+#[path="web_energy.rs"]mod energy_admin;
+#[path="web_registry.rs"]mod registry;
 use crate::{access::Policy,auth::Audience};
 use axum::{extract::Request,response::Html};
 use base64ct::{Base64,Encoding};
@@ -198,12 +200,12 @@ async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/ap
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest))
         .route("/api/health",get(health)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
-        .route("/api/devices",get(devices).post(unsupported)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
+        .route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .merge(administration::routes())
-        .merge(settings::routes())
+        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

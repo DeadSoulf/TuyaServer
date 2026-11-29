@@ -18,7 +18,7 @@ fn descriptor(d:&Value,zig:bool,can:bool)->Value{
     json!({"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":false,"updated_at":if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"actions":{"switch":can&&relay.is_some()}})
 }
 fn tz_name(c:&Connection)->Result<String>{Ok(c.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"UTC".into()))}
-fn boundaries(zone:&str,end:i64)->Result<[i64;3]>{
+pub(in crate::http) fn boundaries(zone:&str,end:i64)->Result<[i64;3]>{
     let tz=jiff::tz::TimeZone::get(zone)?;
     let now=jiff::Timestamp::from_second(end)?.to_zoned_datetime(tz.clone());
     let date=now.date();

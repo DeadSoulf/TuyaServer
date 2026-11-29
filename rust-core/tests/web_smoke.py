@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/events",headers=wh,status=403);req("/api/users",headers=wh,status=403)
         for route in ["favorites","device-order","card-preferences","timezone","energy","climate"]:
             req("/api/"+route,headers=wh)
-        req("/api/devices",{"id":"test"},wh,501)
+        req("/api/devices",{"id":"test"},wh,422)
         req("/api/energy/consumption",headers=wh)
         req("/api/v1/auth/session",headers={"Authorization":"Bearer "+wt},status=401)
         mobile=req("/api/v1/auth/login",login)[0]["access_token"]

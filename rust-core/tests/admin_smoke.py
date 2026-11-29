@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
     env={k:v for k,v in os.environ.items() if not k.startswith("TUYA_")}
     env["TUYA_PREVIEW_WEB_UI"]=str(ui)
     env["TUYA_PREVIEW_ADMIN_WRITE"]="1"
+    env["TUYA_NETWORKS"]="192.0.2.0/24"
+    (root/"master.key").write_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+    (root/"master.key").chmod(0o600)
     p=subprocess.Popen([str(binary),"serve-preview",str(db),str(port),str(cert),str(key)],env=env,stdout=subprocess.DEVNULL)
     try:
         ctx=ssl.create_default_context(cafile=str(cert))
@@ -70,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/events",headers=wh,status=403);req("/api/users",headers=wh,status=403)
         for route in ["favorites","device-order","card-preferences","timezone","energy","climate"]:
             req("/api/"+route,headers=wh)
-        req("/api/devices",{"id":"test"},wh,501)
+        req("/api/devices",{"id":"test"},wh,422)
         req("/api/energy/consumption",headers=wh)
         req("/api/v1/auth/session",headers={"Authorization":"Bearer "+wt},status=401)
         mobile=req("/api/v1/auth/login",login)[0]["access_token"]
@@ -176,6 +179,50 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         assert req("/api/mobile-sessions/revoke",{},ah)[0]["revoked"]>=1
         req("/api/v1/auth/session",headers={"Authorization":"Bearer "+mobile},status=401)
         assert req("/api/session",headers=ah)[0]["authenticated"]
+        # Test the isolated registry; never connect to these TEST-NET addresses.
+        device={"id":"rust_synthetic_device","name":"Test meter","address":"192.0.2.99","version":"3.5","local_key":"0123456789abcdef"}
+        req("/api/devices",device,wh,403)
+        req("/api/devices",dict(device,address="127.0.0.1"),ah,400)
+        req("/api/devices",dict(device,local_key="short"),ah,400)
+        req("/api/devices",device,ah)
+        req("/api/devices",dict(device,id="rust_duplicate_address"),ah,409)
+        with sqlite3.connect(db) as con:
+            encrypted=con.execute("SELECT local_key FROM devices WHERE id=?",(device["id"],)).fetchone()[0]
+            assert encrypted!=device["local_key"].encode() and encrypted.startswith(b"gAAAA")
+        req("/api/devices",dict(device,name="Renamed",local_key=""),ah)
+        with sqlite3.connect(db) as con:
+            assert con.execute("SELECT local_key FROM devices WHERE id=?",(device["id"],)).fetchone()[0]==encrypted
+        req("/api/devices/"+device["id"]+"/delete",{},ah)
+        req("/api/devices/"+device["id"]+"/delete",{},ah,404)
+        req("/api/energy/topology",headers=wh,status=403)
+        topo=req("/api/energy/topology",headers=ah)[0]
+        ids=[d["id"] for d in topo["devices"]]
+        if len(ids)>=3:
+            a,b,c=ids[:3]
+            req("/api/energy/topology",{"root_id":a,"parents":{b:c,c:b},"revision":topo["revision"]},ah,400)
+            body={"root_id":a,"parents":{b:a,c:b},"revision":topo["revision"]}
+            saved=req("/api/energy/topology",body,ah)[0]
+            if saved["revision"]!=topo["revision"]:req("/api/energy/topology",body,ah,409)
+            assert req("/api/energy/balance?period=today",headers=ah)[0]["valid"]
+            req("/api/energy/balance?period=invalid",headers=ah,status=400)
+            req("/api/devices/"+a+"/delete",{},ah,409)
+            # Clear only test-copy outdoor rows to create deterministic manual readings.
+            with sqlite3.connect(db) as con:con.execute("DELETE FROM outdoor_readings")
+            import datetime,zoneinfo
+            zone=req("/api/timezone",headers=ah)[0]["timezone"]
+            tz=zoneinfo.ZoneInfo(zone)
+            now=datetime.datetime.now(tz)
+            t1=(now-datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
+            t2=(now-datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
+            reading={"local_time":t1,"timezone":zone,"phase_a":100,"phase_b":200,"phase_c":300,"note":"Synthetic"}
+            req("/api/energy/outdoor",reading,ah)
+            req("/api/energy/outdoor",reading,ah,409)
+            req("/api/energy/outdoor",dict(reading,local_time=t2,phase_a=99),ah,400)
+            req("/api/energy/outdoor",dict(reading,local_time=t2,phase_a=101,phase_b=201,phase_c=301),ah)
+            rows=req("/api/energy/outdoor",headers=ah)[0]["readings"]
+            assert len(rows)==2 and rows[0]["comparison"]["outdoor_kwh"]==3
+            assert rows[0]["comparison"]["status"] in ("complete","partial","no_data")
+        print("REGISTRY/ENERGY TLS PASS: registration, encrypted key, duplicate/address checks, dependency-safe removal, topology and manual readings")
         print("SETTINGS TLS PASS: order/card CAS, per-user favorites, timezone options, scrypt compatibility, family ACL, no new control grants, revocation")
         print("ADMIN TLS PASS: scenarios, zero commands, alerts CRUD, timezone, labels, viewer denial")
         req("/api/logout",{},wh)
