@@ -11,3 +11,6 @@ mod history;
 
 pub mod control;
 pub mod tuya_wire;
+
+pub mod vault;
+pub mod tuya_tcp;

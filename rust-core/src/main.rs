@@ -9,13 +9,18 @@ fn run() -> Result<()> {
     if args.len() == 2 && args[0] == "check" {
         let mut db = Storage::open(Path::new(&args[1]))?;
         println!("{}", serde_json::to_string(&db.check()?)?);
+    } else if args.len() == 3 && args[0] == "check-vault" {
+        let db = Storage::open(Path::new(&args[1]))?;
+        let vault = tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
+        let count = vault.check_device_keys(&db)?;
+        println!("{}", serde_json::json!({"status":"ok","verified_local_keys":count}));
     } else if args.len() == 5 && args[0] == "serve-preview" {
         let port: u16 = args[2].to_str().ok_or_else(|| anyhow::anyhow!("Invalid port"))?.parse()?;
         if port == 0 { bail!("Explicit nonzero preview port required"); }
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
             .block_on(serve_preview(PathBuf::from(&args[1]), port, PathBuf::from(&args[3]), PathBuf::from(&args[4])))?;
     } else {
-        bail!("Usage: tuyaserver-core check <sqlite-backup> | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
+        bail!("Usage: tuyaserver-core check <sqlite-backup> | check-vault <sqlite-backup> <master.key> | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
     }
     Ok(())
 }

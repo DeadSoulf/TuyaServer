@@ -1,6 +1,6 @@
 [package]
 name = "tuyaserver-core"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 
@@ -22,6 +22,10 @@ base64ct = { version = "=1.8.3", features = ["alloc"] }
 
 ring = "=0.17.14"
 aes = "=0.8.4"
+
+fernet = { version = "=0.2.2", default-features = false, features = ["rustcrypto"] }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+zeroize = "=1.9.2"
 
 [profile.release]
 lto = "thin"
