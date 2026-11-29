@@ -6,7 +6,7 @@ from . import db,profiles,registry,device_labels,time_settings
 INTERVAL=300
 MAX_GAP=900
 RETENTION=400*86400
-PERIODS={"day":(86400,300),"month":(30*86400,10800),"year":(365*86400,86400)}
+PERIODS={"day":(86400,300),"week":(7*86400,3600),"month":(30*86400,10800),"year":(365*86400,86400)}
 KINDS={"three_phase_meter","metering_breaker","smart_meter"}
 UNITS={"V","A","W","kWh","Hz","°C"}
 log=logging.getLogger("uvicorn.error")
