@@ -8,3 +8,6 @@ pub mod storage;
 pub mod http;
 
 mod history;
+
+pub mod control;
+pub mod tuya_wire;

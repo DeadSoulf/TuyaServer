@@ -116,3 +116,38 @@ fn account_verification_preserves_legacy_data_and_public_contract() {
     db.execute("UPDATE users SET enabled=0,revision=revision+1 WHERE username='member'", []).unwrap();
     assert!(storage.verify_credentials("member", "RustMigrationTestOnly").unwrap().is_none());
 }
+
+#[test]
+fn relay_authorization_fails_closed() {
+    use tuyaserver_core::control::{authorize, Command, Config, Failure, Network};
+    let f=Fixture::new();
+    let db=Connection::open(&f.0).unwrap();
+    db.execute_batch(r#"
+        ALTER TABLE devices ADD COLUMN model TEXT;
+        ALTER TABLE devices ADD COLUMN product TEXT;
+        ALTER TABLE devices ADD COLUMN version TEXT;
+        ALTER TABLE zigbee_nodes ADD COLUMN category TEXT;
+        ALTER TABLE zigbee_nodes ADD COLUMN product TEXT;
+        UPDATE devices SET model='TO-Q-SY1-JWT',product='jdj6ccklup7btq3a',version='3.5',dps='{"1":false}' WHERE id='light';
+        UPDATE devices SET version='3.4',address='192.0.2.6',local_key=X'03' WHERE id='hub';
+        UPDATE zigbee_nodes SET category='kg',product='LnAjU2Xj3hTvIHQ1' WHERE cid='node';
+    "#).unwrap();
+    let storage=Storage::open(&f.0).unwrap();
+    let cmd=Command{source:"wifi:light".into(),expected:false,value:true};
+    assert!(matches!(authorize(&storage,"admin",&Config::default(),&cmd).unwrap(),Err(Failure::Denied)));
+    let mut cfg=Config{mobile_enabled:true,wifi_enabled:true,zigbee_enabled:true,..Default::default()};
+    cfg.wifi_ids.insert("light".into());cfg.zigbee_ids.insert("hub/node".into());
+    cfg.networks.push(Network::parse("192.0.2.0/24").unwrap());
+    assert!(authorize(&storage,"member",&cfg,&cmd).unwrap().is_ok());
+    assert!(matches!(authorize(&storage,"guest",&cfg,&cmd).unwrap(),Err(Failure::Denied)));
+    let z=Command{source:"zigbee:hub/node".into(),expected:false,value:true};
+    assert!(matches!(authorize(&storage,"member",&cfg,&z).unwrap(),Err(Failure::Denied)));
+    let a=authorize(&storage,"admin",&cfg,&z).unwrap().unwrap();
+    assert_eq!(a.target().child_id(),Some("node"));assert_eq!(a.target().dp(),"1");
+    db.execute("UPDATE devices SET dps=?1 WHERE id='light'", [r#"{"1":true}"#]).unwrap();
+    assert!(matches!(authorize(&storage,"admin",&cfg,&cmd).unwrap(),Err(Failure::Changed)));
+    db.execute("UPDATE devices SET product='unknown' WHERE id='light'",[]).unwrap();
+    assert!(matches!(authorize(&storage,"admin",&cfg,&cmd).unwrap(),Err(Failure::Denied)));
+    db.execute("UPDATE devices SET address='192.0.3.6' WHERE id='hub'",[]).unwrap();
+    assert!(matches!(authorize(&storage,"admin",&cfg,&z).unwrap(),Err(Failure::Denied)));
+}
