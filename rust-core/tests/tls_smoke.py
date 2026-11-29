@@ -30,13 +30,24 @@ with tempfile.TemporaryDirectory(prefix="tuya-rust-tls-") as tmp:
             CREATE TABLE user_favorites(username TEXT,source TEXT);
             CREATE TABLE yandex_visible(cloud_id TEXT);
             CREATE TABLE system_timezone(id INTEGER PRIMARY KEY,name TEXT);
-            CREATE TABLE devices(id TEXT PRIMARY KEY,category TEXT);
-            CREATE TABLE zigbee_nodes(gateway_id TEXT);
+            CREATE TABLE devices(id TEXT PRIMARY KEY,category TEXT,name TEXT,model TEXT,product TEXT,connection TEXT,checked_at TEXT);
+            CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,name TEXT,category TEXT,product TEXT,online INTEGER,read_at TEXT);
+            CREATE TABLE device_labels(source TEXT PRIMARY KEY,alias TEXT,location TEXT);
+            CREATE TABLE energy_samples(device_id TEXT,metric TEXT,ts INTEGER,value REAL,span_s INTEGER);
+            CREATE TABLE climate_samples(source_id TEXT,metric TEXT,ts INTEGER,value REAL);
+            INSERT INTO devices VALUES('allowed','dlq','Meter','TO-Q-SY1-JWT','jdj6ccklup7btq3a','online',NULL),('hidden','dlq','Hidden','TO-Q-SY1-JWT','jdj6ccklup7btq3a','online',NULL),('hub','wg2','Hub',NULL,NULL,'online',NULL);
+            INSERT INTO zigbee_nodes VALUES('hub','sensor','Sensor','wsdcg','vtA4pDd6PLUZzXgZ',1,NULL);
+            INSERT INTO device_labels VALUES('wifi:allowed','Kitchen meter','Kitchen');
+            INSERT INTO family_access VALUES('member','zigbee:hub/sensor','view');
+            
             INSERT INTO device_favorites VALUES('wifi:owner');
             INSERT INTO user_favorites VALUES('member','wifi:allowed'),('member','wifi:hidden');
             INSERT INTO family_access VALUES('member','wifi:allowed','view');
             INSERT INTO system_timezone VALUES(1,'Europe/Kyiv');
         """)
+        now=int(time.time())
+        c.executemany("INSERT INTO energy_samples VALUES(?,?,?,?,?)", [('allowed','usage',now-100,1.5,300),('allowed','usage',now-400,0.5,300),('allowed','usage',now-86400+5,99,300),('hidden','usage',now-100,500,300)])
+        c.execute("INSERT INTO climate_samples VALUES(?,?,?,?)", ('zigbee:hub/sensor','temperature',now-100,22.0))
         c.execute("INSERT INTO admin VALUES(1,?)", (stored,))
         c.execute("INSERT INTO users VALUES('member','viewer',1,?,1)", (stored,))
     cert = root / "cert.pem"
@@ -87,6 +98,19 @@ with tempfile.TemporaryDirectory(prefix="tuya-rust-tls-") as tmp:
         assert session["user"]["role"] == "viewer" and session["control_enabled"] is False
         assert session["timezone"] == "Europe/Kyiv"
         assert request("favorites", token=token) == {"sources":["wifi:allowed"]}
+        inventory = request("preview/local-inventory", token=token)
+        assert {d["id"] for d in inventory["devices"]} == {"wifi:allowed","zigbee:hub/sensor"}
+        assert not inventory["cloud_available"]
+        history = request("energy/history?did=allowed&metric=usage&period=day", token=token)
+        assert history["summary"]["count"] == 2 and history["summary"]["total"] == 2 and history["summary"]["covered_seconds"] == 600
+        assert history["device"]["name"] == "Kitchen meter"
+        assert request("energy/history?did=allowed&period=week", token=token)["summary"]["total"] == 101
+        request("energy/history?did=hidden", token=token, status=403)
+        request("energy/history?did=allowed&metric=unknown", token=token, status=400)
+        request("energy/history?did=allowed&period=invalid", token=token, status=400)
+        climate = request("climate/history?did=zigbee%3Ahub%2Fsensor&metric=temperature", token=token)
+        assert climate["summary"]["count"] == 1 and climate["summary"]["last"] == 22.0
+        request("climate/history?did=zigbee%3Ahub%2Fhidden", token=token, status=403)
         request("favorites", {"source":"wifi:allowed","enabled":False}, token=token, status=405)
         request("devices/switch", {"source":"wifi:allowed","expected":False,"value":True}, token=token, status=404)
         assert request("auth/logout", {}, token=token) == {"ok":True}
@@ -95,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-rust-tls-") as tmp:
         with sqlite3.connect(db) as c:
             c.execute("UPDATE users SET revision=2 WHERE username='member'")
         request("auth/session", token=reply["access_token"], status=401)
-        print("TLS smoke PASS: verified TLS, health, login, marker, session, ACL favorites, logout, revocation, no write endpoints")
+        print("TLS smoke PASS: TLS, login, ACL favorites/inventory/energy/climate, interval coverage, week history, logout, revocation, no writes")
     finally:
         process.terminate()
         try:

@@ -6,3 +6,5 @@ pub mod auth;
 pub mod storage;
 
 pub mod http;
+
+mod history;

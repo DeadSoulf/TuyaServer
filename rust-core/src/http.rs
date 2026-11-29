@@ -1,7 +1,7 @@
 //! Native mobile API subset, exclusively on TLS loopback. Not production-ready.
-use crate::{auth::{LoginResult, Sessions}, storage::Storage};
+use crate::{auth::{LoginResult, Sessions}, storage::Storage, history::{self, Domain, Outcome}};
 use anyhow::Result;
-use axum::{extract::{DefaultBodyLimit, State}, http::{HeaderMap, HeaderValue, StatusCode, header}, middleware, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+use axum::{extract::{DefaultBodyLimit, State, Query}, http::{HeaderMap, HeaderValue, StatusCode, header}, middleware, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{net::{Ipv4Addr, SocketAddr}, path::PathBuf, sync::Arc};
@@ -85,6 +85,33 @@ async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
         Ok(Json(serde_json::to_value(db.favorites(&user.username).map_err(internal)?).map_err(internal)?))
     }).await
 }
+#[derive(Deserialize)]
+struct HistoryQuery { did:String, metric:Option<String>, period:Option<String> }
+async fn read_history(app: Shared, headers: HeaderMap, q: HistoryQuery, domain: Domain) -> ApiResult {
+    let token = token(&headers)?;
+    work(app, move |app,db| {
+        let user = app.sessions.principal(db.connection(), &token).map_err(internal)?.ok_or_else(unauthorized)?;
+        let metric=q.metric.as_deref().unwrap_or(match domain{Domain::Energy=>"usage",Domain::Climate=>"temperature"});
+        match history::history(db,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)? {
+            Outcome::Found(v)=>Ok(Json(v)),
+            Outcome::Denied=>Err(ApiError(StatusCode::FORBIDDEN,"Нет доступа к устройству")),
+            Outcome::Invalid(s)=>Err(ApiError(StatusCode::BAD_REQUEST,s)),
+        }
+    }).await
+}
+async fn energy_history(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<HistoryQuery>) -> ApiResult {
+    read_history(app,headers,q,Domain::Energy).await
+}
+async fn climate_history(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<HistoryQuery>) -> ApiResult {
+    read_history(app,headers,q,Domain::Climate).await
+}
+async fn local_inventory(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
+    let token=token(&headers)?;
+    work(app,move |app,db|{
+        let user=app.sessions.principal(db.connection(),&token).map_err(internal)?.ok_or_else(unauthorized)?;
+        Ok(Json(json!({"devices":db.local_inventory(&user.username).map_err(internal)?,"timezone":db.timezone().map_err(internal)?,"cloud_available":false,"migration_preview":true})))
+    }).await
+}
 async fn security(req: axum::extract::Request, next: middleware::Next) -> Response {
     let mut response = next.run(req).await;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -103,6 +130,9 @@ pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) 
         .route("/api/v1/auth/session", get(session))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/favorites", get(favorites))
+        .route("/api/v1/energy/history", get(energy_history))
+        .route("/api/v1/climate/history", get(climate_history))
+        .route("/api/v1/preview/local-inventory", get(local_inventory))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(security))
         .with_state(app);
