@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use std::{net::{Ipv4Addr, SocketAddr}, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
-struct App { db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
+#[path="web.rs"] mod web;
+struct App { web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -148,7 +149,12 @@ async fn security(req: axum::extract::Request, next: middleware::Next) -> Respon
     let mut response = next.run(req).await;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"));
+    if !response.headers().contains_key(header::CONTENT_SECURITY_POLICY){
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"));
+    }
+    response.headers_mut().insert(header::X_FRAME_OPTIONS,HeaderValue::from_static("DENY"));
+    response.headers_mut().insert(header::REFERRER_POLICY,HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert("permissions-policy",HeaderValue::from_static("camera=(), microphone=(), geolocation=()"));
     response
 }
 pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) -> Result<()> {
@@ -168,7 +174,12 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         (None,None)=>None,
         _=>anyhow::bail!("both cloud cache paths required"),
     };
-    let app = Arc::new(App { db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
+    let web=match std::env::var_os("TUYA_PREVIEW_WEB_UI"){
+        Some(path) if pilot.is_none()=>Some(web::Web::open(std::path::Path::new(&path),port)?),
+        Some(_)=>anyhow::bail!("browser preview cannot run with control pilot"),
+        None=>None,
+    };
+    let app = Arc::new(App { web, db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))
@@ -180,7 +191,9 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         .route("/api/v1/preview/local-inventory", get(local_inventory))
         .route("/api/v1/preview/cloud-inventory", get(cloud_inventory))
         .route("/api/v1/devices/switch", post(relay_switch))
+        .merge(web::routes())
         .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn_with_state(app.clone(),web::guard))
         .layer(middleware::from_fn(security))
         .with_state(app);
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));

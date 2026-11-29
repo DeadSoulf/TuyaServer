@@ -1,0 +1,132 @@
+//! Conservative browser-compatible projections, with no secret/raw unknown DP output.
+use super::{internal,ApiError};
+use crate::access::Policy;
+use rusqlite::Connection;
+use serde_json::{json,Value};
+type Result<T>=std::result::Result<T,ApiError>;
+fn object(raw:Option<String>)->Value{
+    raw.and_then(|s|serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(||json!({}))
+}
+fn decorate(v:&mut Value,source:&str,alias:String,location:String,default:String){
+    v["source_key"]=json!(source);v["local_alias"]=json!(alias);v["local_location"]=json!(location);
+    v["display_name"]=json!(if alias.is_empty(){default}else{alias});v["display_location"]=json!(location);
+}
+fn wifi_profile(category:&str,model:&str,product:&str,dp:&Value)->(Value,Value,Option<&'static str>){
+    let (kind,spec,relay,summary):(&str,&[(&str,&str,&str,f64)],Option<&str>,&[&str])=match (category,model,product){
+        (_,"TO-Q-SY1-JWT","jdj6ccklup7btq3a")=>("metering_breaker",&[("18","Ток","A",1000.),("19","Мощность","W",10.),("20","Напряжение","V",10.)],Some("1"),&["18","19","20"]),
+        (_,"TO-Q-SYS-JWT","npz3qtdolailwnw3")=>("smart_meter",&[("1","Всего энергии","kWh",100.),("32","Частота","Hz",100.),("131","Температура корпуса","°C",10.),("50","Коэффициент мощности","",100.)],Some("16"),&["1","32","131"]),
+        (_,"KWS-306WF","rw34oa0bvgg3arsh")=>("three_phase_meter",&[("135","Общая мощность","W",1.),("1","Всего энергии","kWh",100.),("107","Частота","Hz",1.),("125","Напряжение A","V",100.),("126","Ток A","A",1000.),("127","Мощность A","W",1.),("128","Напряжение B","V",100.),("129","Ток B","A",1000.),("130","Мощность B","W",1.),("131","Напряжение C","V",100.),("132","Ток C","A",1000.),("133","Мощность C","W",1.),("101","Коэффициент мощности","",100.),("102","Энергия A","kWh",100.),("104","Энергия B","kWh",100.),("105","Энергия C","kWh",100.)],Some("16"),&["135","1","107"]),
+        ("wg2",_,_)=>("gateway",&[],None,&[]),
+        ("ckmkzq","CKM-T","mm4hdd42e4kd6oh3")=>("gate_candidate",&[],None,&[]),
+        _=>("unknown",&[],None,&[]),
+    };
+    let mut metrics=vec![];let mut public=json!({});let mut labels=json!({});
+    for (id,label,unit,scale) in spec{
+        if let Some(raw)=dp.get(id).and_then(Value::as_i64).filter(|v|*v>=0||kind=="smart_meter"&&matches!(*id,"131"|"50")){
+            metrics.push(json!({"dp":id,"label":label,"unit":unit,"value":(raw as f64/scale*1000.).round()/1000.}));
+            public[*id]=json!(raw);labels[*id]=json!(label);
+        }
+    }
+    let relay_state=relay.and_then(|k|dp.get(k)).and_then(Value::as_bool);
+    if let (Some(k),Some(v))=(relay,relay_state){public[k]=json!(v)}
+    let control=match kind{"metering_breaker"=>Some("1"),"smart_meter" if category=="dlq"=>Some("16"),_=>None};
+    let summary_metrics:Vec<_>=metrics.iter().filter(|m|m["dp"].as_str().is_some_and(|k|summary.contains(&k))).cloned().collect();
+    let profile=json!({"matched":!spec.is_empty(),"kind":kind,"fresh":false,"metrics":metrics,"summary_metrics":summary_metrics,"relay":relay_state,"source":null,"labels":labels,"note":"Снимок базы. Не является текущим состоянием оборудования.","control_profile":control.is_some(),"provisional":kind=="gate_candidate","details":[],"reference_sources":[]});
+    (profile,public,control)
+}
+pub(super) fn wifi(c:&Connection,p:&Policy)->Result<Value>{
+    let mut q=c.prepare("SELECT d.id,d.name,d.version,d.last_seen,d.category,d.product,d.model,d.cloud_synced,d.dps,d.connection,d.checked_at,d.local_key IS NOT NULL,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id ORDER BY d.name").map_err(internal)?;
+    let mut rows=q.query([]).map_err(internal)?;let mut out=vec![];
+    while let Some(r)=rows.next().map_err(internal)?{
+        let id:String=r.get(0).map_err(internal)?;let source=format!("wifi:{id}");if !p.can_view(&source){continue}
+        let name:String=r.get(1).map_err(internal)?;
+        let cat:Option<String>=r.get(4).map_err(internal)?;let product:Option<String>=r.get(5).map_err(internal)?;let model:Option<String>=r.get(6).map_err(internal)?;
+        let raw=object(r.get(8).map_err(internal)?);
+        let (profile,dp,control)=wifi_profile(cat.as_deref().unwrap_or(""),model.as_deref().unwrap_or(""),product.as_deref().unwrap_or(""),&raw);
+        let gateway=if cat.as_deref()==Some("wg2"){json!({"checked_at":r.get::<_,Option<String>>(12).map_err(internal)?,"result":r.get::<_,Option<String>>(13).map_err(internal)?})}else{Value::Null};
+        let mut v=json!({"id":id,"name":name,"version":r.get::<_,Option<String>>(2).map_err(internal)?,"last_seen":r.get::<_,Option<String>>(3).map_err(internal)?,"category":cat,"product":product,"model":model,"cloud_synced":r.get::<_,Option<String>>(7).map_err(internal)?,"dps":dp,"connection":r.get::<_,Option<String>>(9).map_err(internal)?,"checked_at":r.get::<_,Option<String>>(10).map_err(internal)?,"has_key":r.get::<_,bool>(11).map_err(internal)?,"gateway_status":gateway,"mapping":{},"switches":[],"profile":profile,"pilot":{"eligible":control.is_some(),"permitted":false,"mode":"allowlist","dp":control}});
+        // No addresses, encrypted keys, raw DP, or factory settings in the preview, even for admins.
+        decorate(&mut v,&source,r.get(14).map_err(internal)?,r.get(15).map_err(internal)?,name);
+        out.push(v);
+    }
+    Ok(json!(out))
+}
+fn zig_profile(category:&str,product:&str,dp:&Value)->(Value,Value,bool){
+    let (kind,title)=match (category,product){
+        ("kg","LnAjU2Xj3hTvIHQ1")=>("relay","Одноканальное реле"),
+        ("wsdcg","vtA4pDd6PLUZzXgZ")=>("climate","Термометр и гигрометр"),
+        ("sj","rzeSU2h9uoklxEwq")=>("water","Датчик протечки"),
+        ("ywbj","up3pngle")=>("smoke","Датчик дыма"),
+        ("wxkg","tzvbimpq")=>("scene2","Двухкнопочный пульт"),
+        ("wxkg","sj7jbgks")=>("scene3","Трёхкнопочный пульт"),
+        _=>("unknown","Неизвестный профиль"),
+    };
+    let mut metrics=vec![];let mut public=json!({});
+    if kind=="relay"{if let Some(b)=dp.get("1").and_then(Value::as_bool){public["1"]=json!(b);metrics.push(json!({"dp":"1","label":"Реле (DP1)","value":if b{"Включено"}else{"Выключено"},"unit":""}));}}
+    if kind=="climate"{for (id,label,unit,lo,hi) in [("103","Температура","°C",-20,60),("101","Влажность","%",0,100),("102","Заряд батареи","%",0,100)]{if let Some(v)=dp.get(id).and_then(Value::as_i64).filter(|v|(lo..=hi).contains(v)){public[id]=json!(v);metrics.push(json!({"dp":id,"label":label,"unit":unit,"value":v}));}}}
+    (json!({"kind":kind,"title":title,"metrics":metrics,"unmapped":[],"expected":[],"fresh":false,"note":"Снимок базы; состояние тревог не подтверждено","source":"","control":false,"details":[],"labels":{}}),public,kind=="relay")
+}
+pub(super) fn zigbee(c:&Connection,p:&Policy)->Result<Value>{
+    let mut gateways=vec![];let mut nodes=vec![];
+    let mut q=c.prepare("SELECT d.id,d.name,d.model,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id WHERE d.category='wg2'").map_err(internal)?;
+    let mut rows=q.query([]).map_err(internal)?;
+    while let Some(r)=rows.next().map_err(internal)?{
+        let id:String=r.get(0).map_err(internal)?;let source=format!("wifi:{id}");if !p.can_view(&source){continue}
+        let name:String=r.get(1).map_err(internal)?;
+        let mut v=json!({"id":id,"name":name,"model":r.get::<_,Option<String>>(2).map_err(internal)?,"checked_at":r.get::<_,Option<String>>(3).map_err(internal)?,"result":r.get::<_,Option<String>>(4).map_err(internal)?});
+        decorate(&mut v,&source,r.get(5).map_err(internal)?,r.get(6).map_err(internal)?,name);gateways.push(v);
+    }
+    let mut q=c.prepare("SELECT n.gateway_id,n.cid,n.name,n.model,n.category,n.product,n.online,n.seen_at,n.dps,n.read_at,n.read_result,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='zigbee:'||n.gateway_id||'/'||n.cid WHERE d.category='wg2' ORDER BY COALESCE(n.name,n.cid)").map_err(internal)?;
+    let mut rows=q.query([]).map_err(internal)?;
+    while let Some(r)=rows.next().map_err(internal)?{
+        let gw:String=r.get(0).map_err(internal)?;let cid:String=r.get(1).map_err(internal)?;let source=format!("zigbee:{gw}/{cid}");if !p.can_view(&source){continue}
+        let name:Option<String>=r.get(2).map_err(internal)?;let cat:Option<String>=r.get(4).map_err(internal)?;let product:Option<String>=r.get(5).map_err(internal)?;
+        let (profile,dp,relay)=zig_profile(cat.as_deref().unwrap_or(""),product.as_deref().unwrap_or(""),&object(r.get(8).map_err(internal)?));
+        let mut v=json!({"gateway_id":gw,"cid":cid,"name":name,"model":r.get::<_,Option<String>>(3).map_err(internal)?,"category":cat,"product":product,"online":r.get::<_,Option<i64>>(6).map_err(internal)?,"seen_at":r.get::<_,Option<String>>(7).map_err(internal)?,"dps":dp,"read_at":r.get::<_,Option<String>>(9).map_err(internal)?,"read_result":r.get::<_,Option<String>>(10).map_err(internal)?,"gateway_status":{"checked_at":r.get::<_,Option<String>>(11).map_err(internal)?,"result":r.get::<_,Option<String>>(12).map_err(internal)?},"profile":profile,"relay_control":{"eligible":relay,"permitted":false,"dp":if relay{Some("1")}else{None}}});
+        let default=name.filter(|s|!s.is_empty()).unwrap_or_else(||format!("Узел {cid}"));
+        decorate(&mut v,&source,r.get(13).map_err(internal)?,r.get(14).map_err(internal)?,default);nodes.push(v);
+    }
+    Ok(json!({"gateways":gateways,"nodes":nodes}))
+}
+
+pub(super) fn energy(c:&Connection,p:&Policy)->Result<Value>{
+    let rows=wifi(c,p)?;let mut devices=vec![];
+    for d in rows.as_array().expect("array"){
+        let kind=d["profile"]["kind"].as_str().unwrap_or("");
+        let keys:&[&str]=match kind{
+            "metering_breaker"=>&["18","19","20","usage"],
+            "smart_meter"=>&["1","32","131","6.voltage","6.current","6.power","usage"],
+            "three_phase_meter"=>&["135","1","107","125","126","127","128","129","130","131","132","133","102","104","105","usage"],
+            _=>continue,
+        };
+        let id=d["id"].as_str().unwrap_or("");let mut metrics=vec![];
+        for &k in keys{
+            let known:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM energy_samples WHERE device_id=?1 AND metric=?2)",[id,k],|r|r.get(0)).map_err(internal)?;
+            let current=d["profile"]["metrics"].as_array().is_some_and(|m|m.iter().any(|x|x["dp"]==k));
+            if (known||current||k=="usage")&&crate::history::energy_spec(kind,k).is_some(){
+                let (label,unit)=crate::history::energy_spec(kind,k).unwrap();
+                metrics.push(json!({"id":k,"label":label,"unit":unit,"has_data":known,"available_now":false}));
+            }
+        }
+        devices.push(json!({"id":id,"name":d["display_name"],"model":d["model"],"kind":kind,"method":if kind=="metering_breaker"{"power_estimate"}else{"counter_delta"},"metrics":metrics}));
+    }
+    devices.sort_by(|a,b| (a["kind"]!="three_phase_meter",a["name"].as_str()).cmp(&(b["kind"]!="three_phase_meter",b["name"].as_str())));
+    Ok(json!({"devices":devices,"interval":300,"retention_days":400}))
+}
+pub(super) fn climate(c:&Connection,p:&Policy)->Result<Value>{
+    use rusqlite::OptionalExtension;
+    let rows=zigbee(c,p)?;let mut devices=vec![];
+    for d in rows["nodes"].as_array().expect("array"){
+        if d["profile"]["kind"]!="climate"{continue}
+        let source=d["source_key"].as_str().unwrap_or("");let mut metrics=vec![];
+        for (dp,id,label,unit) in [("103","temperature","Температура","°C"),("101","humidity","Влажность","%")]{
+            let last:Option<(i64,f64)>=c.query_row("SELECT ts,value FROM climate_samples WHERE source_id=?1 AND metric=?2 ORDER BY ts DESC LIMIT 1",[source,id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+            // A backup is not a live controller; report no current value, even if cached DP exists.
+            if last.is_some()||d["dps"].get(dp).is_some(){
+                metrics.push(json!({"id":id,"label":label,"unit":unit,"has_data":last.is_some(),"current":null,"source_ts":null,"age_seconds":null}));
+            }
+        }
+        devices.push(json!({"id":source,"name":d["display_name"],"source":"Zigbee","metrics":metrics}));
+    }
+    Ok(json!({"devices":devices,"retention_days":400,"local_interval":900}))
+}

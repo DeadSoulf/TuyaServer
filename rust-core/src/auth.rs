@@ -85,7 +85,10 @@ const MAX_ATTEMPTS: usize = 8;
 type Fingerprint = [u8; 32];
 fn fingerprint(s: &str) -> Fingerprint { Sha256::digest(s.as_bytes()).into() }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(crate) enum Audience { Mobile, Web }
 struct Session {
+    audience:Audience,
     user: PublicAccount,
     revision: i64,
     password: Fingerprint,
@@ -121,8 +124,11 @@ impl Sessions {
         state.attempts.push_back(now);
         Ok(true)
     }
-    // Only the TLS-only mobile preview router calls this. No web cookies issued.
+    // Both audiences share the login limiter and bounded session store.
     pub(crate) fn login(&self, db: &Connection, username: &str, password: &str) -> Result<LoginResult> {
+        self.login_for(db,username,password,Audience::Mobile)
+    }
+    pub(crate) fn login_for(&self,db:&Connection,username:&str,password:&str,audience:Audience)->Result<LoginResult>{
         if !self.permit_login()? { return Ok(LoginResult::Limited); }
         let Some(record) = verify_record(db, username, password)? else { return Ok(LoginResult::Invalid); };
         let mut state = self.state()?;
@@ -140,18 +146,23 @@ impl Sessions {
         }
         let user = record.public;
         state.sessions.insert(digest, Session {
+            audience,
             user: user.clone(), revision: record.revision, password: fingerprint(&record.password),
             expires: now + Duration::from_secs(SESSION_TTL),
         });
         Ok(LoginResult::Accepted(LoginReply { access_token: token, token_type: "Bearer", expires_in: SESSION_TTL, user }))
     }
     pub(crate) fn principal(&self, db: &Connection, token: &str) -> Result<Option<PublicAccount>> {
+        self.principal_for(db,token,Audience::Mobile)
+    }
+    pub(crate) fn principal_for(&self,db:&Connection,token:&str,audience:Audience)->Result<Option<PublicAccount>>{
         if token.len() != 43 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Ok(None);
         }
         let key = fingerprint(token);
         let mut state = self.state()?;
         let Some(s) = state.sessions.get(&key) else { return Ok(None); };
+        if s.audience!=audience{return Ok(None)}
         let valid = s.expires > Instant::now() && account(db, &s.user.username)?.is_some_and(|r|
             r.public.enabled && r.public == s.user && r.revision == s.revision &&
             bool::from(fingerprint(&r.password).ct_eq(&s.password))
@@ -160,7 +171,12 @@ impl Sessions {
         Ok(state.sessions.get(&key).map(|s| s.user.clone()))
     }
     pub(crate) fn revoke(&self, token: &str) -> Result<()> {
-        self.state()?.sessions.remove(&fingerprint(token));
+        self.revoke_for(token,Audience::Mobile)
+    }
+    pub(crate) fn revoke_for(&self,token:&str,audience:Audience)->Result<()>{
+        let mut state=self.state()?;
+        let k=fingerprint(token);
+        if state.sessions.get(&k).is_some_and(|s|s.audience==audience){state.sessions.remove(&k);}
         Ok(())
     }
 }

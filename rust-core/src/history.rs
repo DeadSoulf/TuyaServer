@@ -14,10 +14,10 @@ fn period(s: &str) -> Option<(i64,i64)> {
 fn id_part(s: &str) -> bool { !s.is_empty() && s.len()<=128 && s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-') }
 fn climate_id(s:&str)->bool {
     if let Some(id)=s.strip_prefix("yandex:"){return id_part(id)}
-    if let Some(pair)=s.strip_prefix("zigbee:"){return pair.split_once('/').is_some_and(|(g,n)|id_part(g)&&id_part(n))}
+    if let Some(pair)=s.strip_prefix("zigbee:"){return pair.split_once('/').is_some_and(|(g,n)|id_part(g)&&!n.is_empty()&&n.len()<=128&&n.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b':')))}
     false
 }
-fn energy_spec(kind:&str, metric:&str)->Option<(&'static str,&'static str)> {
+pub(crate) fn energy_spec(kind:&str, metric:&str)->Option<(&'static str,&'static str)> {
     if metric=="usage" {return Some((if kind=="metering_breaker"{"Расход (оценка по мощности)"}else{"Расход (разница счётчика)"},"kWh"))}
     match (kind,metric) {
         ("metering_breaker","18")=>Some(("Ток","A")),("metering_breaker","19")=>Some(("Мощность","W")),("metering_breaker","20")=>Some(("Напряжение","V")),
@@ -34,12 +34,17 @@ fn energy_spec(kind:&str, metric:&str)->Option<(&'static str,&'static str)> {
 }
 pub(crate) fn history(db:&Storage,user:&str,domain:Domain,id:&str,metric:&str,p:&str)->Result<Outcome>{
     let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    history_at(db,user,domain,id,metric,p,end)
+    let tx=db.connection().unchecked_transaction()?;
+    let result=history_at(&tx,user,domain,id,metric,p,end)?;
+    tx.commit()?;Ok(result)
 }
-fn history_at(db:&Storage,user:&str,domain:Domain,id:&str,metric:&str,p:&str,end:i64)->Result<Outcome>{
+pub(crate) fn history_in(c:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str)->Result<Outcome>{
+    let end=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    history_at(c,user,domain,id,metric,p,end)
+}
+fn history_at(tx:&rusqlite::Connection,user:&str,domain:Domain,id:&str,metric:&str,p:&str,end:i64)->Result<Outcome>{
     let Some((duration,bucket))=period(p)else{return Ok(Outcome::Invalid("Неизвестный период"))};
     if !match domain{Domain::Energy=>id_part(id),Domain::Climate=>climate_id(id)} || metric.len()>80 {return Ok(Outcome::Invalid("Некорректный идентификатор"))}
-    let tx=db.connection().unchecked_transaction()?;
     let source=match domain{Domain::Energy=>format!("wifi:{id}"),Domain::Climate=>id.to_owned()};
     if !Policy::load(&tx,user)?.can_view(&source){return Ok(Outcome::Denied)}
     let (device,spec,table,where_sql,covered)=match domain {
@@ -79,6 +84,5 @@ fn history_at(db:&Storage,user:&str,domain:Domain,id:&str,metric:&str,p:&str,end
         let rows=stmt.query_map(params![id,metric,start,end,bucket],|r|Ok(json!({"bucket":r.get::<_,i64>(0)?,"value":r.get::<_,f64>(1)?,"count":r.get::<_,i64>(2)?})))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    tx.commit()?;
     Ok(Outcome::Found(json!({"device":device,"metric":spec,"period":p,"start":start,"end":end,"bucket":bucket,"summary":summary,"points":points})))
 }
