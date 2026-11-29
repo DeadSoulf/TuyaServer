@@ -24,7 +24,8 @@ pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(
     work(app,move|app,db|{
         let user=account(app,db.connection(),&h)?;
         if admin_only{is_admin(&user)?}
-        if !app.admin_write||app.preference_lock.is_none(){return Err(denied())}
+        if !app.admin_write||!app.writes_allowed(){return Err(denied())}
+        let _serial=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=account(app,&tx,&h)?;
@@ -88,12 +89,13 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
     // Scrypt runs within bounded blocking worker before acquiring SQLite writer.
     work(app,move|app,db|{
         let u=account(app,db.connection(),&h)?;is_admin(&u)?;
-        if !app.admin_write||app.preference_lock.is_none(){return Err(denied())}
+        if !app.admin_write||!app.writes_allowed(){return Err(denied())}
         b.username=b.username.trim().to_ascii_lowercase();
         if !username(&b.username)||b.username=="admin"||b.username==u.username||!matches!(b.role.as_str(),"admin"|"operator"|"viewer")||
             (b.create||!b.password.is_empty())&&!(15..=256).contains(&b.password.chars().count()){return Err(bad())}
         let password=zeroize::Zeroizing::new(std::mem::take(&mut b.password));
         let hash=if password.is_empty(){None}else{Some(crate::auth::hash_password(&password).map_err(internal)?)};
+        let _serial=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let actor=account(app,&tx,&h)?;is_admin(&actor)?;if actor.username==b.username{return Err(denied())}

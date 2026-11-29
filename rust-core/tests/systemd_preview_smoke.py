@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         # Combined control requires the second opt-in before opening network sessions.
         denied=dict(env,TUYA_RUST_CONTROL_PILOT="1")
         assert subprocess.run(argv,env=denied,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+        # Ordinary flags alone must not enable writes in the combined service.
+        assert subprocess.run(argv,env=dict(env,TUYA_PREVIEW_ADMIN_WRITE="1"),timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+        env.update(TUYA_RUST_COMBINED_WRITE="1",TUYA_PREVIEW_ADMIN_WRITE="1",TUYA_PREVIEW_FAVORITES_WRITE="1")
         subprocess.run(["systemd-run","--user","--unit="+unit,"--property=Type=exec","--property=Restart=no","--property=NoNewPrivileges=yes","--property=UMask=0077","/usr/bin/env","-i",*[f"{k}={v}" for k,v in env.items()],*argv],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         wait_health();oldpid=ctl("show",unit,"-p","MainPID","--value");assert oldpid.isdigit() and oldpid!="0"
         _,h=req("/api/login",{"username":"admin","password":password});cookie=h["Set-Cookie"].split(";",1)[0]
@@ -61,11 +64,30 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         assert req("/api/zigbee-observations",cookie=cookie)[0]["push_events_verified"] is False
         diag=req("/api/diagnostics",cookie=cookie)[0]
         assert diag["manual_read_enabled"] and diag["polling"]["successful_cache_updates"]==0
+        synthetic="wifi:rust_synthetic_systemd"
+        req("/api/device-labels",{"source":synthetic,"alias":"Native settings persisted","location":"Synthetic"},cookie)
+        req("/api/favorites",{"source":synthetic,"enabled":True},cookie)
+        assert synthetic in req("/api/favorites",cookie=cookie)[0]["sources"]
+        order=req("/api/device-order",cookie=cookie)[0]
+        saved=req("/api/device-order",{"order":[synthetic],"revision":order["revision"]},cookie)[0]
+        assert saved["order"]==[synthetic]
+        req("/api/device-order",{"order":[synthetic],"revision":order["revision"]},cookie,409)
+        req("/api/smartlife/start",{"user_code":"synthetic"},cookie,403)
+        # Rename and invalid key updates are serialized with the poller.
+        req("/api/devices",{"id":"rust_synthetic_systemd","name":"Synthetic renamed","address":"192.0.2.99","version":"3.5","local_key":""},cookie)
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT local_key FROM devices WHERE id='rust_synthetic_systemd'").fetchone()[0]==b"\x01"
         req("/api/devices/rust_synthetic_systemd/switch",{"dp":"1","expected":False,"value":True},cookie,403)
         assert subprocess.run(argv,env=env,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
         ctl("restart",unit);wait_health()
         newpid=ctl("show",unit,"-p","MainPID","--value");assert newpid not in ("0",oldpid)
         assert not req("/api/session",cookie=cookie)[0]["authenticated"]
+        _,h=req("/api/login",{"username":"admin","password":password});cookie=h["Set-Cookie"].split(";",1)[0]
+        assert synthetic in req("/api/favorites",cookie=cookie)[0]["sources"]
+        assert req("/api/device-order",cookie=cookie)[0]["order"]==[synthetic]
+        assert next(d for d in req("/api/devices",cookie=cookie)[0] if d["source_key"]==synthetic)["display_name"]=="Native settings persisted"
+        print("COMBINED WRITE PASS: explicit opt-in, native preferences/registry writes, stale revision denial and restart persistence")
+
         ctl("stop",unit);assert ctl("show",unit,"-p","ActiveState","--value")=="inactive"
         assert ctl("is-active","tuyaserver.service")=="active"
         with sqlite3.connect(db) as c:assert c.execute("PRAGMA quick_check").fetchone()[0]=="ok"
@@ -74,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         assert subprocess.run(long,env=env,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
         assert subprocess.run(long,env=dict(env,TUYA_RUST_SOAK="1"),timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
         short=argv.copy();short[-2]="30"
-        safe_env=dict(env,TUYA_RUST_MANUAL_READ="0",TUYA_RUST_SOAK="1")
+        safe_env=dict(env,TUYA_RUST_MANUAL_READ="0",TUYA_RUST_SOAK="1",TUYA_RUST_COMBINED_WRITE="0",TUYA_PREVIEW_ADMIN_WRITE="0",TUYA_PREVIEW_FAVORITES_WRITE="0")
         out=subprocess.run(short,env=safe_env,timeout=45,check=True,capture_output=True,text=True)
         reports=[json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
         assert any(r.get("kind")=="poll_progress" for r in reports)

@@ -131,7 +131,8 @@ async fn favorite_save(State(app):State<Shared>,h:HeaderMap,Json(body):Json<Favo
     if !source_valid(&body.source){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный идентификатор"))}
     work(app,move|app,db|{
         principal(app,db.connection(),&t)?;
-        if app.preference_lock.is_none()||std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1"){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        if !app.writes_allowed()||std::env::var("TUYA_PREVIEW_FAVORITES_WRITE").as_deref()!=Ok("1"){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        let _serial=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=principal(app,&tx,&t)?;

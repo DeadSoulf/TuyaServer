@@ -119,6 +119,17 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         let e=targets.get(&j.source).ok_or_else(||anyhow::anyhow!("target missing"))?;
         let address=e.address.to_string();
         let id=Identity{did:&e.did,address:&address,version:&e.version,encrypted:&e.encrypted,category:&e.category,model:&e.model,product:&e.product};
+        // Revalidate the identity before any packet, not merely at cache commit:
+        // registry/key changes may have happened since the last reconciliation.
+        let current:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND COALESCE(category,'')=?5 AND COALESCE(model,'')=?6 AND COALESCE(product,'')=?7)",rusqlite::params![id.did,id.address,id.version,id.encrypted,id.category,id.model,id.product],|r|r.get(0))?;
+        let child_current=if let Some(cid)=e.cid.as_deref(){
+            db.connection().query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes WHERE gateway_id=?1 AND cid=?2 AND ((?3='relay' AND category='kg' AND product='LnAjU2Xj3hTvIHQ1') OR (?3='climate' AND category='wsdcg' AND product='vtA4pDd6PLUZzXgZ' AND online=1)))",rusqlite::params![id.did,cid,if j.kind==Kind::Relay{"relay"}else{"climate"}],|r|r.get::<_,bool>(0))?
+        }else{true};
+        if !current||!child_current{
+            stale+=1;poll.finish(&j,false,Instant::now());
+            targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),Instant::now());
+            continue
+        }
         let (success,applied)=match (j.kind,vault.local_key(&e.encrypted)){
             (Kind::Gateway,Ok(key))=>match read_gateway(e.address,&e.version,key){
                 Ok(nodes)=>(true,cache.apply(&id,Observation::Gateway(&nodes))?),

@@ -56,7 +56,8 @@ struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]locati
 async fn mutate(app:Shared,h:HeaderMap,f:impl FnOnce(&Connection)->Result<Value>+Send+'static)->ApiResult{
     work(app,move|app,db|{
         admin(app,db.connection(),&h)?;
-        if !app.admin_write||app.preference_lock.is_none(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        if !app.admin_write||!app.writes_allowed(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        let _serial=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         admin(app,&tx,&h)?;
@@ -92,7 +93,7 @@ change!(label_save,Label,b,|c:&Connection,b:Label|{
 struct SmartCode{user_code:String}
 fn smart_owner(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<String,ApiError>{
     admin(app,db,h)?;
-    if !app.admin_write||app.preference_lock.is_none()||std::env::var("TUYA_PREVIEW_SMARTLIFE").as_deref()!=Ok("1"){return Err(denied())}
+    if app.live_since.is_some()||!app.admin_write||app.preference_lock.is_none()||std::env::var("TUYA_PREVIEW_SMARTLIFE").as_deref()!=Ok("1"){return Err(denied())}
     cookie(h).ok_or_else(unauth)
 }
 async fn smart_start(State(app):State<Shared>,h:HeaderMap,Json(body):Json<SmartCode>)->ApiResult{
