@@ -8,6 +8,7 @@ use std::{net::{Ipv4Addr, SocketAddr}, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[path="web.rs"] mod web;
+#[path="http_upgrade.rs"] mod http_upgrade;
 #[path="mobile.rs"] mod mobile;
 struct App { production:bool,write_serial:Option<Arc<std::sync::Mutex<()>>>,cloud_sync:Option<(std::sync::mpsc::SyncSender<crate::yandex::SyncReply>,Arc<std::sync::Mutex<Value>>)>,station_lock:std::sync::Mutex<()>,poll_metrics:Option<Arc<std::sync::Mutex<Value>>>,diagnostics:Option<web::diagnostics::Diagnostics>,live_since:Option<i64>, smartlife:std::sync::Mutex<crate::smartlife::SmartLife>, admin_write:bool, preference_lock:Option<std::fs::File>, web:Option<web::Web>, db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
@@ -322,6 +323,11 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
         .with_state(app);
     let addr = SocketAddr::from((if production{std::env::var("TUYA_RUST_BIND_IPV4")?.parse::<Ipv4Addr>()?}else{Ipv4Addr::LOCALHOST}, port));
     println!("Rust migration TLS preview on loopback port {port}");
-    axum_server::bind_rustls(addr, tls).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
+    if production{
+        let acceptor=axum_server::tls_rustls::RustlsAcceptor::new(tls).acceptor(http_upgrade::HttpsOnly::new(web::allowed_hosts(port,true)?));
+        axum_server::bind(addr).acceptor(acceptor).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
+    }else{
+        axum_server::bind_rustls(addr, tls).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
+    }
     Ok(())
 }
