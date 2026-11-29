@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{net::{Ipv4Addr, SocketAddr}, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
-struct App { db: PathBuf, sessions: Sessions, workers: Arc<Semaphore> }
+struct App { db: PathBuf, sessions: Sessions, workers: Arc<Semaphore>, cloud: Option<(PathBuf,PathBuf)>, pilot: Option<crate::control_pilot::Pilot> }
 type Shared = Arc<App>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(StatusCode, &'static str);
@@ -63,7 +63,7 @@ async fn session(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
     let token = token(&headers)?;
     work(app, move |app, db| {
         let user = app.sessions.principal(db.connection(), &token).map_err(internal)?.ok_or_else(unauthorized)?;
-        Ok(Json(json!({"user":user,"timezone":db.timezone().map_err(internal)?,"control_enabled":false})))
+        Ok(Json(json!({"user":user,"timezone":db.timezone().map_err(internal)?,"control_enabled":app.pilot.is_some() && matches!(user.role.as_str(),"admin"|"operator")})))
     }).await
 }
 #[derive(Deserialize)]
@@ -112,6 +112,37 @@ async fn local_inventory(State(app): State<Shared>, headers: HeaderMap) -> ApiRe
         Ok(Json(json!({"devices":db.local_inventory(&user.username).map_err(internal)?,"timezone":db.timezone().map_err(internal)?,"cloud_available":false,"migration_preview":true})))
     }).await
 }
+async fn cloud_inventory(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
+    let token=token(&headers)?;
+    work(app,move|app,db|{
+        let user=app.sessions.principal(db.connection(),&token).map_err(internal)?.ok_or_else(unauthorized)?;
+        let Some((key,path))=&app.cloud else{return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,"Cloud cache not configured"))};
+        let vault=crate::vault::Vault::open(key).map_err(internal)?;
+        Ok(Json(crate::cloud_cache::inventory(db,&vault,path,&user.username).map_err(internal)?))
+    }).await
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayCommand { source:String,expected:bool,value:bool }
+async fn relay_switch(State(app): State<Shared>, headers:HeaderMap, Json(body):Json<RelayCommand>)->ApiResult{
+    post_header(&headers)?;
+    let token=token(&headers)?;
+    if body.source.len()>300||body.expected==body.value{return Err(ApiError(StatusCode::BAD_REQUEST,"Invalid command"))}
+    work(app,move |app,db|{
+        let user=app.sessions.principal(db.connection(),&token).map_err(internal)?.ok_or_else(unauthorized)?;
+        let Some(pilot)=&app.pilot else{return Err(ApiError(StatusCode::FORBIDDEN,"Native control is disabled"))};
+        let cmd=crate::control::Command{source:body.source,expected:body.expected,value:body.value};
+        let still_valid=||Ok(app.sessions.principal(db.connection(),&token)?.is_some_and(|p|p==user));
+        use crate::control::Failure;
+        match pilot.switch(db,&app.db,&user.username,&cmd,still_valid).map_err(internal)?{
+            Ok(value)=>Ok(Json(json!({"ok":true,"id":cmd.source,"relay":value}))),
+            Err(Failure::Invalid)=>Err(ApiError(StatusCode::BAD_REQUEST,"Invalid command")),
+            Err(Failure::Denied)=>Err(ApiError(StatusCode::FORBIDDEN,"Control denied")),
+            Err(Failure::Changed|Failure::Blocked)=>Err(ApiError(StatusCode::CONFLICT,"State changed or protection blocked")),
+            Err(Failure::Unconfirmed)=>Err(ApiError(StatusCode::BAD_GATEWAY,"Command not confirmed; check physical state")),
+        }
+    }).await
+}
 async fn security(req: axum::extract::Request, next: middleware::Next) -> Response {
     let mut response = next.run(req).await;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -120,10 +151,23 @@ async fn security(req: axum::extract::Request, next: middleware::Next) -> Respon
     response
 }
 pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) -> Result<()> {
+    serve(db,port,cert,key,None).await
+}
+pub async fn serve_control_preview(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf)->Result<()>{
+    let pilot=crate::control_pilot::Pilot::open(&db,vault)?;
+    serve(db,port,cert,key,Some(pilot)).await
+}
+async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::control_pilot::Pilot>)->Result<()>{
+
     // Validate schema and integrity before accepting requests. Only a separate SQLite backup is supported.
     Storage::open(&db)?.check()?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
-    let app = Arc::new(App { db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)) });
+    let cloud=match (std::env::var_os("TUYA_PREVIEW_VAULT"),std::env::var_os("TUYA_PREVIEW_YANDEX_CACHE")){
+        (Some(k),Some(p))=>Some((PathBuf::from(k),PathBuf::from(p))),
+        (None,None)=>None,
+        _=>anyhow::bail!("both cloud cache paths required"),
+    };
+    let app = Arc::new(App { db, sessions: Sessions::default(), workers: Arc::new(Semaphore::new(2)), cloud, pilot });
     let router = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/login", post(login))
@@ -133,11 +177,13 @@ pub async fn serve_preview(db: PathBuf, port: u16, cert: PathBuf, key: PathBuf) 
         .route("/api/v1/energy/history", get(energy_history))
         .route("/api/v1/climate/history", get(climate_history))
         .route("/api/v1/preview/local-inventory", get(local_inventory))
+        .route("/api/v1/preview/cloud-inventory", get(cloud_inventory))
+        .route("/api/v1/devices/switch", post(relay_switch))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(security))
         .with_state(app);
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    println!("Rust migration TLS preview on loopback port {port}; no device control");
+    println!("Rust migration TLS preview on loopback port {port}");
     axum_server::bind_rustls(addr, tls).serve(router.into_make_service()).await?;
     Ok(())
 }

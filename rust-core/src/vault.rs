@@ -27,6 +27,17 @@ impl Vault {
         }
         Ok(count)
     }
+    pub(crate) fn read_json(&self,path:&Path)->Result<serde_json::Value>{
+        const MAX:u64=8*1024*1024;
+        let fd=open(path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty())?;
+        let file=File::from(fd);let m=file.metadata()?;
+        if !m.is_file()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0||m.len()>MAX{bail!("unsafe encrypted cache")}
+        let mut data=Zeroizing::new(Vec::new());file.take(MAX+1).read_to_end(&mut data)?;
+        if data.len() as u64>MAX{bail!("encrypted cache too large")}
+        let token=std::str::from_utf8(&data).map_err(|_|anyhow::anyhow!("invalid encrypted cache"))?;
+        let raw=Zeroizing::new(self.0.decrypt(token).map_err(|_|anyhow::anyhow!("cache authentication failed"))?);
+        serde_json::from_slice(&raw).map_err(|_|anyhow::anyhow!("invalid cache format"))
+    }
     pub fn local_key(&self,encrypted:&[u8])->Result<Zeroizing<[u8;16]>>{
         if encrypted.len()>4096{bail!("invalid encrypted key")}
         let token=std::str::from_utf8(encrypted).map_err(|_|anyhow::anyhow!("invalid encrypted key"))?;

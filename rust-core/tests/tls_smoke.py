@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-rust-tls-") as tmp:
         assert climate["summary"]["count"] == 1 and climate["summary"]["last"] == 22.0
         request("climate/history?did=zigbee%3Ahub%2Fhidden", token=token, status=403)
         request("favorites", {"source":"wifi:allowed","enabled":False}, token=token, status=405)
-        request("devices/switch", {"source":"wifi:allowed","expected":False,"value":True}, token=token, status=404)
+        request("devices/switch", {"source":"wifi:allowed","expected":False,"value":True}, token=token, status=403)
         assert request("auth/logout", {}, token=token) == {"ok":True}
         request("auth/session", token=token, status=401)
         reply = request("auth/login", {"username":"member","password":password})

@@ -87,6 +87,17 @@ impl Session {
         }
         bail!("empty response")
     }
+    // A single CONTROL on a newly authenticated connection, no retransmission.
+    // Independent device sequence numbers are safe here only because the fresh
+    // session has never sent any other application command. Readback is separate.
+    fn single_control(mut self,payload:&Value)->Result<()>{
+        if self.seq!=3||self.last_peer.is_some(){bail!("control requires fresh session")}
+        self.send(13,&serde_json::to_vec(payload)?,true)?;
+        let reply=receive(&mut self.tcp,self.version,&self.key)?;
+        if reply.command!=13{bail!("unexpected control acknowledgement")}
+        Ok(())
+    }
+    #[cfg(test)]
     fn request(&mut self,cmd:u32,payload:&Value,header:bool)->Result<Frame>{
         let seq=self.send(cmd,&serde_json::to_vec(payload)?,header)?;
         self.recv(cmd,seq)
@@ -180,31 +191,34 @@ pub(crate) fn read_gateway(address:std::net::Ipv4Addr,version:&str,key:Zeroizing
     })
 }
 /// One session for the read/write/readback state machine. Not connected to HTTP yet.
-pub struct TcpTransport { session:Session,target:Target }
+pub struct TcpTransport { key:Zeroizing<[u8;16]>,version:Version,target:Target,last:Option<Value> }
 impl TcpTransport {
-    /// Call under exclusive controller lock, after authorization, using a fresh database snapshot.
+    /// Load the key only; physical connections are fresh for each operation.
     pub fn connect(db:&Storage,vault:&Vault,target:&Target)->Result<Self>{
         let encrypted:Vec<u8>=db.connection().query_row("SELECT local_key FROM devices WHERE id=?1 AND address=?2 AND version=?3",
             rusqlite::params![target.device_id(),target.address().to_string(),target.version()],|r|r.get(0))?;
         let key=vault.local_key(&encrypted)?;
         let version=match target.version(){"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
-        let session=Session::connect(SocketAddr::V4(SocketAddrV4::new(target.address(),6668)),version,key)?;
-        Ok(Self{session,target:target.clone()})
+        Ok(Self{key,version,target:target.clone(),last:None})
     }
+    fn session(&self)->Result<Session>{
+        Session::connect(SocketAddr::V4(SocketAddrV4::new(self.target.address(),6668)),self.version,Zeroizing::new(*self.key))
+    }
+    pub(crate) fn last_readback(&self)->Option<&Value>{self.last.as_ref()}
 }
 impl Transport for TcpTransport{
     fn read(&mut self,target:&Target)->Result<Readback>{
         if target!=&self.target{bail!("target mismatch")}
-        let r=self.session.request(16,&query(target.child_id()),false)?;
-        let dps=parsed_dps(self.session.version,&r.payload,target.child_id())?;
+        let r=self.session()?.single_probe(target.child_id())?;
+        let dps=parsed_dps(self.version,&r.payload,target.child_id())?;
+        self.last=Some(dps.clone());
         Ok(Readback{source:target.source().into(),dps})
     }
     fn write_once(&mut self,target:&Target,value:bool)->Result<()>{
         if target!=&self.target{bail!("target mismatch")}
         let ts=SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        // Even an acknowledged command must be followed by an independent readback.
-        self.session.request(13,&command(target.child_id(),target.dp(),value,ts),true)?;
-        Ok(())
+        self.last=None;
+        self.session()?.single_control(&command(target.child_id(),target.dp(),value,ts))
     }
 }
 #[cfg(test)]
@@ -291,6 +305,23 @@ mod tests{
         let f=s.single_read_request(64,&json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}})).unwrap();
         assert_eq!(parse_gateway(strip_header(Version::V35,&f.payload).unwrap()).unwrap()["a"],true);
         server.join().unwrap();
+    }
+    #[test]fn fresh_control_sends_once_and_accepts_authenticated_independent_ack(){
+        for v in [Version::V34,Version::V35]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let w=receive_request(&mut s,v,&KEY);assert_eq!(w.command,13);assert_eq!(w.sequence,3);
+                let body:Value=serde_json::from_slice(&w.payload[15..]).unwrap();
+                assert_eq!(body["data"]["dps"]["1"],true);
+                reply(&mut s,v,&KEY,99,13,b"");
+                let mut next=[0u8;1];assert_eq!(s.read(&mut next).unwrap(),0);
+            });
+            let tcp=TcpStream::connect(addr).unwrap();
+            let s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            s.single_control(&command(None,"1",true,123)).unwrap();
+            server.join().unwrap();
+        }
     }
     #[test]fn gateway_reply_validation(){
         let g=parse_gateway(br#"{"reqType":"subdev_online_stat_query","data":{"online":["a","b:c"],"offline":["d"]}}"#).unwrap();

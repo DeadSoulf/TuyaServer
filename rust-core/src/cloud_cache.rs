@@ -1,0 +1,59 @@
+//! Read-only Yandex cache compatibility. No OAuth token exposure or remote writes.
+use crate::{access::Policy,storage::Storage,vault::Vault};
+use anyhow::{bail,Result};
+use rusqlite::OptionalExtension;
+use serde_json::{json,Value};
+use std::path::Path;
+pub fn inventory(db:&Storage,vault:&Vault,path:&Path,user:&str)->Result<Value>{
+    let value=vault.read_json(path)?;
+    let rows=value.get("devices").and_then(Value::as_array).ok_or_else(||anyhow::anyhow!("invalid cloud cache"))?;
+    if rows.len()>10000{bail!("too many cloud devices")}
+    let tx=db.connection().unchecked_transaction()?;
+    let policy=Policy::load(&tx,user)?;
+    let mut devices=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    for row in rows{
+        let Some(id)=row.get("id").and_then(Value::as_str).filter(|s|!s.is_empty()&&s.len()<=128)else{continue};
+        if !seen.insert(id){continue}
+        let source=format!("yandex:{id}");
+        let selected:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM yandex_visible WHERE cloud_id=?1)",[id],|r|r.get(0))?;
+        if !selected||!policy.can_view(&source){continue}
+        let label:Option<(String,String)>=tx.query_row("SELECT alias,location FROM device_labels WHERE source=?1",[&source],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let (alias,location)=label.unwrap_or_default();
+        let bounded=|key:&str|row.get(key).and_then(Value::as_str).unwrap_or("").chars().take(128).collect::<String>();
+        let name=if alias.is_empty(){bounded("name")}else{alias};
+        let location=if location.is_empty(){bounded("room")}else{location};
+        let mut metrics=Vec::new();
+        if let Some(values)=row.get("values").and_then(Value::as_array){
+            for v in values.iter().take(256){
+                let Some(k)=v.get("instance").and_then(Value::as_str)else{continue};
+                if !matches!(k,"temperature"|"humidity"|"battery_level"|"power"|"voltage"|"amperage"|"brightness"){continue}
+                let Some(n)=v.get("value").filter(|n|n.as_f64().is_some_and(f64::is_finite))else{continue};
+                let unit=v.get("unit").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
+                metrics.push(json!({"id":k,"label":k,"unit":unit,"value":n}));
+            }
+        }
+        devices.push(json!({"id":source,"name":name,"location":location,"kind":bounded("type"),"transport":"yandex","online":null,"fresh":false,"updated_at":null,"metrics":metrics,"relay":null,"actions":{"switch":false}}));
+    }
+    tx.commit()?;
+    Ok(json!({"devices":devices,"cloud_available":true,"checked_at":value.get("checked_at").and_then(Value::as_str).filter(|s|s.len()<=64),"migration_preview":true}))
+}
+pub fn check(db:&Storage,vault:&Vault,path:&Path)->Result<Value>{
+    let data=inventory(db,vault,path,"admin")?;
+    Ok(json!({"status":"ok","selected_cached_devices":data["devices"].as_array().map_or(0,Vec::len),"cache_only":true}))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn selected_cloud_cache_projection(){
+        use std::{fs,os::unix::fs::PermissionsExt};
+        let dir=std::env::temp_dir().join(format!("tuya-cloud-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir(&dir).unwrap();
+        let path=dir.join("db.sqlite");let conn=rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version=22; CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT); INSERT INTO admin VALUES(1,'test'); CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER); INSERT INTO users VALUES('guest','viewer',1); CREATE TABLE family_access(username TEXT,source TEXT,level TEXT); INSERT INTO family_access VALUES('guest','yandex:yes','view'),('guest','yandex:no','view'); CREATE TABLE yandex_visible(cloud_id TEXT); INSERT INTO yandex_visible VALUES('yes'); CREATE TABLE device_labels(source TEXT,alias TEXT,location TEXT); INSERT INTO device_labels VALUES('yandex:yes','Alias','Room');").unwrap();
+        let key="AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";let k=dir.join("master.key");fs::write(&k,key).unwrap();fs::set_permissions(&k,fs::Permissions::from_mode(0o600)).unwrap();
+        let cache=dir.join("yandex_inventory.enc");let data=json!({"checked_at":"2026-01-01T00:00:00Z","devices":[{"id":"yes","name":"Original","type":"sensor","values":[{"instance":"temperature","value":20,"unit":"C"},{"instance":"password","value":123}],"secret":"never expose"},{"id":"no","name":"Hidden"}]});
+        fs::write(&cache,fernet::Fernet::new(key).unwrap().encrypt(&serde_json::to_vec(&data).unwrap())).unwrap();fs::set_permissions(&cache,fs::Permissions::from_mode(0o600)).unwrap();
+        let db=Storage::open(&path).unwrap();let vault=Vault::open(&k).unwrap();let got=inventory(&db,&vault,&cache,"guest").unwrap();
+        assert_eq!(got["devices"].as_array().unwrap().len(),1);assert_eq!(got["devices"][0]["name"],"Alias");assert_eq!(got["devices"][0]["metrics"].as_array().unwrap().len(),1);assert_eq!(got["devices"][0]["fresh"],false);
+        assert!(!got.to_string().contains("never expose"));assert!(!got.to_string().contains("Hidden"));
+        drop(db);drop(conn);fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,92 @@
+//! Transactional device cache updates. Only for an exclusively owned database.
+use anyhow::{bail,Result};
+use rusqlite::{Connection,OpenFlags,TransactionBehavior,params};
+use serde_json::Value;
+use std::{collections::BTreeMap,path::Path,time::Duration,os::unix::fs::MetadataExt};
+use crate::storage::SCHEMA_VERSION;
+pub(crate) struct Cache(Connection);
+pub(crate) struct Identity<'a>{pub did:&'a str,pub address:&'a str,pub version:&'a str,pub encrypted:&'a [u8],pub category:&'a str,pub model:&'a str,pub product:&'a str}
+pub(crate) enum Observation<'a>{Local(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str)}
+impl Cache{
+    pub fn open(path:&Path)->Result<Self>{
+        let m=std::fs::symlink_metadata(path)?;
+        if !m.is_file()||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("cache database must be private regular file")}
+        let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_NO_MUTEX|OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.busy_timeout(Duration::from_secs(3))?;
+        if db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?!=SCHEMA_VERSION{bail!("unsupported schema")}
+        Ok(Self(db))
+    }
+    pub fn apply(&mut self,id:&Identity<'_>,obs:Observation<'_>)->Result<bool>{
+        let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND COALESCE(category,'')=?5 AND COALESCE(model,'')=?6 AND COALESCE(product,'')=?7)",params![id.did,id.address,id.version,id.encrypted,id.category,id.model,id.product],|r|r.get(0))?;
+        if !matched{return Ok(false)}
+        match obs{
+            Observation::Local(dp)=>{
+                if id.category=="wg2"||!dp.is_object()||dp.as_object().is_some_and(|x|x.is_empty()){bail!("invalid local observation")}
+                // DP6 on SYS meters has a separate freshness contract; never mark cached phase data fresh.
+                let mut data=dp.clone();
+                if id.model=="TO-Q-SYS-JWT"&&id.product=="npz3qtdolailwnw3"{data.as_object_mut().expect("object").remove("6");}
+                tx.execute("UPDATE devices SET connection='online',checked_at=CURRENT_TIMESTAMP,last_seen=CURRENT_TIMESTAMP,dps=?2 WHERE id=?1",params![id.did,serde_json::to_string(&data)?])?;
+            }
+            Observation::LocalFailed=>{
+                if id.category=="wg2"{bail!("not local")}
+                tx.execute("UPDATE devices SET connection='offline',checked_at=CURRENT_TIMESTAMP WHERE id=?1",[id.did])?;
+            }
+            Observation::Gateway(nodes)=>{
+                if id.category!="wg2"{bail!("not gateway")}
+                tx.execute("UPDATE zigbee_nodes SET online=NULL WHERE gateway_id=?1",[id.did])?;
+                for (cid,online) in nodes{
+                    tx.execute("INSERT INTO zigbee_nodes(gateway_id,cid,online,seen_at) VALUES(?1,?2,?3,CURRENT_TIMESTAMP) ON CONFLICT(gateway_id,cid) DO UPDATE SET online=excluded.online,seen_at=excluded.seen_at",params![id.did,cid,online])?;
+                }
+                tx.execute("INSERT INTO zigbee_gateways(gateway_id,checked_at,result) VALUES(?1,CURRENT_TIMESTAMP,'ok') ON CONFLICT(gateway_id) DO UPDATE SET checked_at=CURRENT_TIMESTAMP,result='ok'",[id.did])?;
+            }
+            Observation::GatewayFailed=>{
+                if id.category!="wg2"{bail!("not gateway")}
+                tx.execute("UPDATE zigbee_nodes SET online=NULL WHERE gateway_id=?1",[id.did])?;
+                tx.execute("INSERT INTO zigbee_gateways(gateway_id,checked_at,result) VALUES(?1,CURRENT_TIMESTAMP,'error') ON CONFLICT(gateway_id) DO UPDATE SET checked_at=CURRENT_TIMESTAMP,result='error'",[id.did])?;
+            }
+            Observation::Relay(cid,dp)=>{
+                if id.category!="wg2"||dp.get("1").and_then(Value::as_bool).is_none(){bail!("invalid relay observation")}
+                let n=tx.execute("UPDATE zigbee_nodes SET dps=?3,read_at=CURRENT_TIMESTAMP,read_result='ok' WHERE gateway_id=?1 AND cid=?2 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1'",params![id.did,cid,serde_json::to_string(dp)?])?;
+                if n!=1{return Ok(false)}
+            }
+            Observation::RelayFailed(cid)=>{
+                if id.category!="wg2"{bail!("not gateway")}
+                let n=tx.execute("UPDATE zigbee_nodes SET read_result='no_reply' WHERE gateway_id=?1 AND cid=?2 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1'",params![id.did,cid])?;
+                if n!=1{return Ok(false)}
+            }
+        }
+        tx.commit()?;Ok(true)
+    }
+}
+#[cfg(test)]mod tests{
+    use super::*;use serde_json::json;
+    #[test]fn cache_keeps_last_good_and_rejects_changed_identity(){
+        let dir=std::env::temp_dir().join(format!("tuya-cache-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();let path=dir.join("test.sqlite");
+        let db=Connection::open(&path).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
+        db.execute_batch("PRAGMA user_version=22; CREATE TABLE devices(id TEXT PRIMARY KEY,address TEXT,version TEXT,local_key BLOB,category TEXT,model TEXT,product TEXT,connection TEXT,checked_at TEXT,last_seen TEXT,dps TEXT); CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,online INTEGER,seen_at TEXT,dps TEXT,read_at TEXT,read_result TEXT,category TEXT,product TEXT,PRIMARY KEY(gateway_id,cid)); CREATE TABLE zigbee_gateways(gateway_id TEXT PRIMARY KEY,checked_at TEXT,result TEXT); INSERT INTO devices VALUES('test','192.0.2.4','3.4',X'01','dlq','TO-Q-SYS-JWT','npz3qtdolailwnw3','online',NULL,NULL,NULL),('hub','192.0.2.5','3.5',X'02','wg2','','','online',NULL,NULL,NULL); INSERT INTO zigbee_nodes VALUES('hub','relay',1,NULL,NULL,NULL,NULL,'kg','LnAjU2Xj3hTvIHQ1');").unwrap();
+        let mut cache=Cache::open(&path).unwrap();
+        let id=Identity{did:"test",address:"192.0.2.4",version:"3.4",encrypted:&[1],category:"dlq",model:"TO-Q-SYS-JWT",product:"npz3qtdolailwnw3"};
+        assert!(cache.apply(&id,Observation::Local(&json!({"16":true,"6":"old-phase"}))).unwrap());
+        let (dp,stamp):(String,String)=db.query_row("SELECT dps,last_seen FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&dp).unwrap(),json!({"16":true}));
+        assert!(cache.apply(&id,Observation::LocalFailed).unwrap());
+        let after:(String,String,String)=db.query_row("SELECT dps,last_seen,connection FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(after,(dp,stamp,"offline".into()));
+        db.execute("UPDATE devices SET address='192.0.2.8' WHERE id='test'",[]).unwrap();
+        assert!(!cache.apply(&id,Observation::Local(&json!({"16":false}))).unwrap());
+        let hub=Identity{did:"hub",address:"192.0.2.5",version:"3.5",encrypted:&[2],category:"wg2",model:"",product:""};
+        assert!(cache.apply(&hub,Observation::Gateway(&BTreeMap::from([("relay".into(),true),("new".into(),false)]))).unwrap());
+        assert!(cache.apply(&hub,Observation::Relay("relay",&json!({"1":false}))).unwrap());
+        assert!(cache.apply(&hub,Observation::RelayFailed("relay")).unwrap());
+        assert!(!cache.apply(&hub,Observation::Relay("new",&json!({"1":true}))).unwrap());
+        assert!(cache.apply(&hub,Observation::GatewayFailed).unwrap());
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM zigbee_nodes WHERE online IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        let (dp,status):(String,String)=db.query_row("SELECT dps,read_result FROM zigbee_nodes WHERE cid='relay'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&dp).unwrap(),json!({"1":false}));assert_eq!(status,"no_reply");
+        drop(cache);drop(db);std::fs::remove_dir_all(dir).unwrap();
+    }
+}
