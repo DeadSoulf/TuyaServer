@@ -18,7 +18,9 @@ fn read_exact_deadline(s:&mut TcpStream,mut b:&mut[u8],deadline:Instant)->Result
     }Ok(())
 }
 fn receive(s:&mut TcpStream,v:Version,key:&[u8;16])->Result<Frame>{
-    let deadline=Instant::now()+TIMEOUT;
+    receive_until(s,v,key,Instant::now()+TIMEOUT)
+}
+fn receive_until(s:&mut TcpStream,v:Version,key:&[u8;16],deadline:Instant)->Result<Frame>{
     let n=if v==Version::V34{16}else{18};
     let mut buf=vec![0;n];read_exact_deadline(s,&mut buf,deadline)?;
     let prefix=u32::from_be_bytes(buf[..4].try_into()?);
@@ -71,12 +73,19 @@ impl Session {
     // Some 3.4 meters use their own response sequence. Permit this only for
     // a single authenticated query on a new session, consumed here by value.
     // The control path retains strict correlation and cannot use this helper.
-    fn single_probe(mut self,cid:Option<&str>)->Result<Frame>{
-        if self.seq!=3||self.last_peer.is_some(){bail!("probe requires fresh session")}
-        self.send(16,&serde_json::to_vec(&query(cid))?,false)?;
-        let f=receive(&mut self.tcp,self.version,&self.key)?;
-        if f.command!=16{bail!("unexpected command")}
-        Ok(f)
+    fn single_probe(self,cid:Option<&str>)->Result<Frame>{self.single_read_request(16,&query(cid))}
+    fn single_read_request(mut self,cmd:u32,payload:&Value)->Result<Frame>{
+        if self.seq!=3||self.last_peer.is_some()||!matches!(cmd,16|64){bail!("probe requires fresh session and read command")}
+        self.send(cmd,&serde_json::to_vec(payload)?,false)?;
+        let deadline=Instant::now()+TIMEOUT;
+        // A gateway may send an authenticated empty ACK before its actual report.
+        // Never resend the request; bound both the number of frames and total time.
+        for _ in 0..4{
+            let f=receive_until(&mut self.tcp,self.version,&self.key,deadline)?;
+            if f.command!=cmd{bail!("unexpected command")}
+            if !f.payload.is_empty(){return Ok(f)}
+        }
+        bail!("empty response")
     }
     fn request(&mut self,cmd:u32,payload:&Value,header:bool)->Result<Frame>{
         let seq=self.send(cmd,&serde_json::to_vec(payload)?,header)?;
@@ -89,9 +98,15 @@ fn command(cid:Option<&str>,dp:&str,value:bool,ts:u64)->Value{
     let mut data=json!({"dps":dps});if let Some(c)=cid{data["cid"]=json!(c);data["ctype"]=json!(0)}
     let mut body=json!({"protocol":5,"t":ts,"data":data});if let Some(c)=cid{body["cid"]=json!(c)}body
 }
-fn parsed_dps(v:Version,bytes:&[u8],cid:Option<&str>)->Result<Value>{
+fn strip_header(v:Version,bytes:&[u8])->Result<&[u8]>{
     let tag=if v==Version::V34{b"3.4"}else{b"3.5"};
-    let bytes=if bytes.starts_with(tag){if bytes.len()<15||bytes[3..15]!=[0;12]{bail!("invalid protocol header")} &bytes[15..]}else{bytes};
+    if bytes.starts_with(tag){
+        if bytes.len()<15||bytes[3..15]!=[0;12]{bail!("invalid protocol header")}
+        Ok(&bytes[15..])
+    }else{Ok(bytes)}
+}
+fn parsed_dps(v:Version,bytes:&[u8],cid:Option<&str>)->Result<Value>{
+    let bytes=strip_header(v,bytes)?;
     let val:Value=serde_json::from_slice(bytes)?;
     if !val.is_object()||val.get("Error").is_some()||val.get("Err").is_some(){bail!("invalid device reply")}
     let nested=val.get("data");
@@ -126,13 +141,43 @@ fn probe_error(error:&anyhow::Error,fallback:&'static str)->&'static str{
 }
 /// Read-only probe. Returns count, never DP values or address. No CONTROL command.
 pub(crate) fn probe_read(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>)->std::result::Result<usize,&'static str>{
+    Ok(read_sample(address,version,key,cid)?.as_object().ok_or("invalid_status_reply")?.len())
+}
+pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>)->std::result::Result<Value,&'static str>{
     let version=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
     let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),version,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
     let r=s.single_probe(cid).map_err(|e|probe_error(&e,"query_failed"))?;
     let dps=parsed_dps(version,&r.payload,cid).map_err(|_|"invalid_status_reply")?;
-    let n=dps.as_object().ok_or("invalid_status_reply")?.len();
-    if n==0{return Err("empty_status")}
-    Ok(n)
+    if dps.as_object().ok_or("invalid_status_reply")?.is_empty(){return Err("empty_status")}
+    Ok(dps)
+}
+fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<String,bool>>{
+    let val:Value=serde_json::from_slice(bytes)?;
+    if !matches!(val.get("reqType").and_then(Value::as_str),Some("subdev_online_stat_query"|"subdev_online_stat_report")){bail!("invalid gateway response")}
+    let mut out=std::collections::BTreeMap::new();
+    for (key,online) in [("online",true),("offline",false)]{
+        let list=val.get("data").and_then(|d|d.get(key)).and_then(Value::as_array).ok_or_else(||anyhow::anyhow!("missing gateway status"))?;
+        if list.len()>1000{bail!("too many nodes")}
+        for cid in list{
+            let cid=cid.as_str().filter(|c|!c.is_empty()&&c.len()<=128&&c.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b':'))).ok_or_else(||anyhow::anyhow!("invalid child id"))?;
+            if out.insert(cid.to_owned(),online).is_some_and(|prior|prior!=online){bail!("contradictory gateway status")}
+        }
+    }
+    Ok(out)
+}
+pub(crate) fn read_gateway(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>)->std::result::Result<std::collections::BTreeMap<String,bool>,&'static str>{
+    let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
+    let frame=s.single_read_request(64,&json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}})).map_err(|e|probe_error(&e,"gateway_query_failed"))?;
+    let body=strip_header(v,&frame.payload).map_err(|_|"invalid_gateway_header")?;
+    parse_gateway(body).map_err(|e|match e.to_string().as_str(){
+        "invalid gateway response"=>"invalid_gateway_response_type",
+        "missing gateway status"=>"missing_gateway_status",
+        "contradictory gateway status"=>"contradictory_gateway_status",
+        "invalid child id"=>"invalid_gateway_child_id",
+        "too many nodes"=>"too_many_gateway_nodes",
+        _=>"invalid_gateway_json",
+    })
 }
 /// One session for the read/write/readback state machine. Not connected to HTTP yet.
 pub struct TcpTransport { session:Session,target:Target }
@@ -231,6 +276,29 @@ mod tests{
             else{assert!(s.request(16,&query(None),false).is_err())}
             server.join().unwrap();
         }
+    }
+    #[test]fn gateway_empty_ack_and_header(){
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+        let server=thread::spawn(move||{
+            let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let q=receive_request(&mut s,Version::V35,&KEY);assert_eq!(q.command,64);
+            reply(&mut s,Version::V35,&KEY,q.sequence,64,b"");
+            let mut data=b"3.5".to_vec();data.extend([0;12]);data.extend(br#"{"reqType":"subdev_online_stat_report","data":{"online":["a"],"offline":[]}}"#);
+            reply(&mut s,Version::V35,&KEY,q.sequence+1,64,&data);
+        });
+        let tcp=TcpStream::connect(addr).unwrap();
+        let s=Session{tcp,version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+        let f=s.single_read_request(64,&json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}})).unwrap();
+        assert_eq!(parse_gateway(strip_header(Version::V35,&f.payload).unwrap()).unwrap()["a"],true);
+        server.join().unwrap();
+    }
+    #[test]fn gateway_reply_validation(){
+        let g=parse_gateway(br#"{"reqType":"subdev_online_stat_query","data":{"online":["a","b:c"],"offline":["d"]}}"#).unwrap();
+        assert_eq!(g.len(),3);assert_eq!(g["a"],true);assert_eq!(g["d"],false);
+        assert!(parse_gateway(br#"{"reqType":"subdev_online_stat_report","data":{"online":["a"],"offline":["a"]}}"#).is_err());
+        assert!(parse_gateway(br#"{"reqType":"wrong","data":{"online":[],"offline":[]}}"#).is_err());
+        assert!(parse_gateway(br#"{"reqType":"subdev_online_stat_report","data":{"online":["a/b"],"offline":[]}}"#).is_err());
+        assert!(parse_gateway(br#"{"reqType":"subdev_online_stat_report","data":{"online":[]}}"#).is_err());
     }
     #[test]fn reject_wrong_child_and_ambiguous(){
         assert!(parsed_dps(Version::V35,br#"{"dps":{"1":true}}"#,Some("child")).is_err());

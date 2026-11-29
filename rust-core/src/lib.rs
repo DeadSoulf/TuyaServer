@@ -17,3 +17,5 @@ pub mod tuya_tcp;
 
 pub mod poll;
 pub mod probe;
+
+pub mod poll_worker;

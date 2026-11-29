@@ -22,13 +22,21 @@ fn run() -> Result<()> {
         let report=tuyaserver_core::probe::run(&db,&vault,&networks)?;
         if report.is_empty(){bail!("no eligible online meter in allowlisted network")}
         println!("{}",serde_json::to_string(&report)?);
+    } else if args.len() == 6 && args[0] == "poll-preview" && args[5] == "--exclusive" {
+        let db=Storage::open(Path::new(&args[1]))?;
+        let vault=tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
+        let configured=std::env::var("TUYA_NETWORKS")?;
+        let networks=configured.split(',').filter(|s|!s.trim().is_empty()).map(|s|tuyaserver_core::control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network allowlist"))).collect::<Result<Vec<_>>>()?;
+        let seconds:u64=args[3].to_str().ok_or_else(||anyhow::anyhow!("invalid seconds"))?.parse()?;
+        let jobs:usize=args[4].to_str().ok_or_else(||anyhow::anyhow!("invalid job limit"))?.parse()?;
+        println!("{}",serde_json::to_string(&tuyaserver_core::poll_worker::run(&db,&vault,&networks,seconds,jobs)?)?);
     } else if args.len() == 5 && args[0] == "serve-preview" {
         let port: u16 = args[2].to_str().ok_or_else(|| anyhow::anyhow!("Invalid port"))?.parse()?;
         if port == 0 { bail!("Explicit nonzero preview port required"); }
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
             .block_on(serve_preview(PathBuf::from(&args[1]), port, PathBuf::from(&args[3]), PathBuf::from(&args[4])))?;
     } else {
-        bail!("Usage: tuyaserver-core check <sqlite-backup> | check-vault <sqlite-backup> <master.key> | probe-read <sqlite-backup> <master.key> --exclusive | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
+        bail!("Usage: tuyaserver-core check <sqlite-backup> | check-vault <sqlite-backup> <master.key> | probe-read <sqlite-backup> <master.key> --exclusive | poll-preview <sqlite-backup> <master.key> <seconds:1-15> <jobs:1-16> --exclusive | serve-preview <sqlite-backup> <port> <tls-cert.pem> <tls-key.pem>");
     }
     Ok(())
 }
