@@ -68,8 +68,16 @@ verified=1
 status verified
 read -r next commit digest <<<"$token"
 [[ $next =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service | sort)
-[[ $(tar -tzf "$work/package.tar.gz" | sort) == "$expected" ]]
+# Reject links, duplicate entries and oversized payloads before extraction.
+python3 - "$work/package.tar.gz" <<'PY_ARCHIVE'
+import tarfile,sys
+expected={'ARCH','VERSION','index.html','tuyaserver','tuyaserver-core','tuyaserver-maintenance','tuyaserver.service'}
+with tarfile.open(sys.argv[1],'r:gz') as archive:
+ members=archive.getmembers()
+ assert len(members)==len(expected) and {m.name for m in members}==expected
+ assert all(m.isfile() and 0<m.size<=128*1024*1024 for m in members)
+ assert sum(m.size for m in members)<=150*1024*1024
+PY_ARCHIVE
 mkdir "$work/payload"
 tar -xzf "$work/package.tar.gz" -C "$work/payload" --no-same-owner --no-same-permissions
 p="$work/payload"
@@ -78,6 +86,7 @@ for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenan
 chmod 700 "$p/tuyaserver-core"
 [[ $("$p/tuyaserver-core" --version) == "$next" ]]
 "$p/tuyaserver-core" check "$db" >/dev/null
+"$p/tuyaserver-core" check-vault "$db" "$data/master.key" >/dev/null
 status backup
 backup=$(mktemp -d "$root/before-web-update.XXXXXXXX")
 cp -p "$bin" "$backup/tuyaserver-core"
