@@ -166,6 +166,35 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/action-schedules/remove",{"rule_id":rid},ah)
         assert not any(r["id"]==rid for r in req("/api/action-schedules",headers=ah)[0]["rules"])
         print("ACTION SCHEDULES PASS: owner-only, CSRF, disabled physical mode, validation, revision, save/remove")
+        req("/api/site-plans",status=401)
+        req("/api/site-plans",headers=wh,status=403)
+        req("/api/site-plans",headers={"Authorization":"Bearer "+mobile},status=401)
+        plans=req("/api/site-plans",headers=ah)[0]
+        assert plans["writable"]
+        room={"id":"room","kind":"room","name":"Test room","x":0,"y":0,"w":100,"h":80,"angle":0,"fov":90,"range":100,"device":"","room":""}
+        camera={**room,"id":"camera","kind":"camera","name":"Camera","room":"room","fov":120}
+        device={**room,"id":"device","kind":"device","name":"Device","room":"room","device":allowed}
+        objects=[room,camera,device]+[{**room,"id":f"r{i}","name":f"Room {i}"} for i in range(60)]
+        plan={"id":None,"revision":0,"name":"Synthetic plan","objects":objects}
+        assert len(json.dumps(plan).encode())>4096
+        req("/api/site-plans/save",plan,wh,status=403)
+        req("/api/site-plans/save",plan,{**ah,"Origin":"https://evil.invalid"},status=403)
+        req("/api/site-plans/save",{**plan,"objects":[{**device,"device":"wifi:missing-synthetic-device"},room]},ah,status=403)
+        req("/api/site-plans/save",{**plan,"objects":[camera]},ah,status=400)
+        req("/api/site-plans/save",{**plan,"objects":[room,room]},ah,status=400)
+        made=req("/api/site-plans/save",plan,ah)[0]
+        pid=made["id"]
+        assert made["revision"]==1
+        loaded=req(f"/api/site-plans/{pid}",headers=ah)[0]
+        assert loaded["objects"]==objects
+        req(f"/api/site-plans/{pid}",headers=wh,status=403)
+        req("/api/site-plans/save",{**plan,"id":pid,"revision":0},ah,status=409)
+        updated=req("/api/site-plans/save",{**plan,"id":pid,"revision":1,"name":"Synthetic floor 2"},ah)[0]
+        assert updated["revision"]==2
+        req("/api/site-plans/remove",{"id":pid,"revision":1},ah,status=409)
+        req("/api/site-plans/remove",{"id":pid,"revision":2},ah)
+        req(f"/api/site-plans/{pid}",headers=ah,status=404)
+        print("SITE PLANS PASS: admin-only, CSRF, bounded large JSON, ACL, room links, revisions, save/read/remove")
         print("PERSONAL PREFS PASS: account isolation, CSRF, bearer rejection, revisions, ACL revocation, input validation")
     finally:
         p.terminate()
