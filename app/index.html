@@ -1423,7 +1423,7 @@ const site=(()=>{
  }
  const get=()=>objects.find(o=>o.id===selected);
  function status(message=''){
-  $('siteSave').textContent=dirty?'Есть несохранённые изменения':planId?'Сохранено на сервере · ревизия '+revision:'Новый план';
+  $('siteSave').textContent=planName+' · '+(dirty?'Есть несохранённые изменения':planId?'Сохранено на сервере · ревизия '+revision:'Новый план');
   $('sitePlanStatus').textContent=message||(busy?'Обмен с сервером…':!loaded?'Загрузите планы с сервера':!writable?'Режим просмотра':dirty?'Черновик не отправлен на сервер':'Планы: '+plans.length+' из 12');
   $('siteCommit').disabled=busy||!writable||!dirty||!loaded;$('sitePlan').disabled=busy||!loaded;$('siteNew').disabled=busy||!writable||plans.length>=12;$('siteRename').disabled=busy||!writable;$('siteDelete').disabled=busy||!writable||!planId;$('siteReload').disabled=busy;$('siteEdit').disabled=busy||!writable;$('siteImport').disabled=busy||!writable;$('siteLegacy').disabled=busy||!writable;$('siteAdd').hidden=!edit||busy||!writable;
  }
@@ -1431,28 +1431,28 @@ const site=(()=>{
  function discard(){return !dirty||confirm('Отказаться от несохранённых изменений плана? Перед этим можно экспортировать JSON.')}
  function selectPlan(){const sel=$('sitePlan');sel.replaceChildren();energyOption(sel,'','Новый план');for(const p of plans)energyOption(sel,String(p.id),p.name);sel.value=planId?String(planId):''}
  function resetView(){selected=null;drag=null;scale=1;ox=oy=0;setEdit(false);draw();panel()}
- function setEdit(v){edit=!!v&&writable&&!busy;for(const c of $('obsMapLayers').querySelectorAll('input'))c.disabled=edit;$('siteEdit').setAttribute('aria-pressed',String(edit));$('siteEdit').textContent=edit?'Завершить редактирование':'Редактировать карту';svg.classList.toggle('editing',edit);if(!edit&&get()&&!layers.has(get().kind))selected=null;status()}
+ function setEdit(v){edit=!!v&&writable&&!busy;for(const c of $('obsMapLayers').querySelectorAll('input'))c.disabled=edit;$('siteEdit').setAttribute('aria-pressed',String(edit));$('siteEdit').textContent=edit?'Завершить редактирование':'Редактировать карту';svg.classList.toggle('editing',edit);if(!edit&&get()&&!layers.has(get().kind))selected=null;status();panel()}
  async function choose(id,force=false){
   if(busy||!loaded)return;if(!force&&!discard()){selectPlan();return}
-  const n=++seq,who=activeUser;busy=true;setEdit(false);status();
+  const n=++seq,who=activeUser;busy=true;setEdit(false);status();let message='';
   try{
    const d=id?await api('site-plans/'+id):{id:null,revision:0,name:'Новый план',objects:[]};
    if(n!==seq||who!==activeUser)return;
    const v=normalize(d.objects);planId=d.id;revision=d.revision;planName=d.name;objects=v;dirty=false;selectPlan();resetView()
-  }catch(e){if(n===seq&&who===activeUser){selectPlan();status(e.message);return}}
-  finally{if(n===seq&&who===activeUser){busy=false;status()}}
+  }catch(e){if(n===seq&&who===activeUser){selectPlan();message=e.message}}
+  finally{if(n===seq&&who===activeUser){busy=false;status(message);panel()}}
  }
  async function pull(force=false){
   if(busy||force&&!discard())return;
-  const n=++seq,who=activeUser;busy=true;setEdit(false);status();
+  const n=++seq,who=activeUser;busy=true;setEdit(false);status();let message='';
   try{
    const d=await api('site-plans');if(n!==seq||who!==activeUser)return;
    const id=d.plans.some(p=>p.id===planId)?planId:d.plans[0]?.id||null;
    const p=id?await api('site-plans/'+id):{id:null,revision:0,name:'Новый план',objects:[]};
    if(n!==seq||who!==activeUser)return;
    const v=normalize(p.objects);plans=d.plans;writable=d.writable===true;loaded=true;planId=p.id;revision=p.revision;planName=p.name;objects=v;dirty=false;selectPlan();resetView()
-  }catch(e){if(n===seq&&who===activeUser){writable=false;status('Не удалось загрузить планы: '+e.message);return}}
-  finally{if(n===seq&&who===activeUser){busy=false;status()}}
+  }catch(e){if(n===seq&&who===activeUser){writable=false;message='Не удалось загрузить планы: '+e.message}}
+  finally{if(n===seq&&who===activeUser){busy=false;status(message);panel()}}
  }
  $('sitePlan').onchange=()=>choose(Number($('sitePlan').value)||null);
  $('siteReload').onclick=()=>pull(true);
@@ -1474,7 +1474,7 @@ const site=(()=>{
   finally{if(n===seq&&who===activeUser){busy=false;status(message);if(ok)await pull(false)}}
  };
  function importObjects(raw,name){
-  if(busy||!writable||!loaded||!discard())return;
+  if(busy||!writable||!loaded||plans.length>=12||!discard())return;
   const v=normalize(raw);if(!confirm('Импортировать '+v.length+' объектов в новый черновик? На сервере ничего не заменится до сохранения.'))return;
   planId=null;revision=0;planName=String(name||'Импортированный план').trim().slice(0,100)||'Импортированный план';objects=v;dirty=true;selectPlan();resetView();status()
  }
@@ -1506,7 +1506,8 @@ const site=(()=>{
   for(const x of objects.filter(x=>edit||layers.has(x.kind))){const b=el('button',x.name+' · '+names[x.kind]);b.setAttribute('aria-pressed',String(x.id===selected));b.onclick=()=>{selected=x.id;draw();panel()};$('siteList').append(b)}
   if(!objects.length)$('siteList').append(el('p','Нет объектов. Включите редактирование.'));
   if(!o)return;
-  if(o.device){const d=inventoryValid?list.get(o.device):null;$('siteStatus').textContent=d?d.name+' · '+d.status:'Устройство не найдено или данные не обновлены';if(d){const b=el('button','Подробнее об устройстве');b.onclick=()=>openInventoryDetail(d);box.append(b);if(!edit&&o.kind==='device'&&canOperate()&&d.raw.profile?.fresh&&(d.type==='zigbee'&&d.raw.relay_control?.permitted||d.type==='wifi'&&d.raw.pilot?.permitted)){const control=el('button','Управление реле…');control.onclick=()=>run(()=>mapSwitch(o.device));box.append(control)}}}
+  if(o.room){const room=objects.find(r=>r.id===o.room&&r.kind==='room');if(room)box.append(el('small','Помещение: '+room.name,'subtle'))}
+  if(o.device){const d=inventoryValid?list.get(o.device):null;$('siteStatus').textContent=d?d.name+' · '+d.status:'Устройство не найдено или данные не обновлены';if(d){const b=el('button','Подробнее об устройстве');b.onclick=()=>openInventoryDetail(d);box.append(b);if(!edit&&!busy&&o.kind==='device'&&canOperate()&&d.raw.profile?.fresh&&(d.type==='zigbee'&&d.raw.relay_control?.permitted||d.type==='wifi'&&d.raw.pilot?.permitted)){const control=el('button','Управление реле…');control.onclick=()=>run(()=>mapSwitch(o.device));box.append(control)}}}
   if(!edit||busy||!writable)return;
   function field(label,k,type,lo,hi){const l=el('label',label),i=el('input');i.type=type;i.value=o[k];if(type==='number'){i.min=lo;i.max=hi;i.step='1'}else i.maxLength=100;i.onchange=()=>{o[k]=type==='number'?bound(i.value,lo,hi,o[k]):i.value.trim().slice(0,100)||names[o.kind];save();draw();panel()};l.append(i);box.append(l)}
   field('Название','name','text');field('X','x','number',-4000,4000);field('Y','y','number',-4000,4000);
