@@ -3,6 +3,17 @@ use crate::{cache::{Cache,Identity,Observation},control::Network,poll::{Job,Kind
 use anyhow::{bail,Result};
 use std::{collections::BTreeMap,net::Ipv4Addr,path::Path,thread,time::{Duration,Instant},fs::File,os::unix::fs::MetadataExt};
 use rustix::fs::{open,flock,FlockOperation,Mode,OFlags};
+#[derive(Default,serde::Serialize)]
+struct Timing{attempts:u64,total_ms:u64,max_ms:u64,last_ms:u64,gaps:u64,total_gap_ms:u64,max_gap_ms:u64}
+impl Timing{
+    fn record(&mut self,elapsed:Duration,gap:Option<Duration>){
+        let ms=elapsed.as_millis().min(u64::MAX as u128) as u64;
+        self.attempts=self.attempts.saturating_add(1);self.total_ms=self.total_ms.saturating_add(ms);
+        self.max_ms=self.max_ms.max(ms);self.last_ms=ms;
+        if let Some(gap)=gap{let ms=gap.as_millis().min(u64::MAX as u128) as u64;
+            self.gaps=self.gaps.saturating_add(1);self.total_gap_ms=self.total_gap_ms.saturating_add(ms);self.max_gap_ms=self.max_gap_ms.max(ms);}
+    }
+}
 struct Endpoint{job:Job,did:String,address:Ipv4Addr,version:String,category:String,model:String,product:String,encrypted:Vec<u8>,cid:Option<String>}
 fn valid(s:&str,child:bool)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')||(child&&b==b':'))}
 fn inventory(db:&Storage,networks:&[Network])->Result<BTreeMap<String,Endpoint>>{
@@ -65,6 +76,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut alert_at=None;let mut alert_events=0usize;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
+    let mut timing:BTreeMap<&str,Timing>=BTreeMap::new();
     let mut last_report=None;let mut last_log=None;let mut invalid_keys=0u64;
     let mut phase_reports=0u64;
     let report=|elapsed:u64,ok:u64,failed:u64,stale:u64,invalid_keys:u64,phase_reports:u64,jobs:usize,recovered:u64,alert_events:usize,stats:&BTreeMap<&str,[u64;3]>|{
@@ -77,6 +89,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
             value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());
+            value["by_kind_timing"]=serde_json::json!(&timing);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
                 println!("{}",serde_json::json!({"kind":"poll_progress","metrics":value}));
@@ -131,6 +144,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),Instant::now());
             continue
         }
+        let began=Instant::now();
         let (success,applied)=match (j.kind,vault.local_key(&e.encrypted)){
             (Kind::Gateway,Ok(key))=>match read_gateway(e.address,&e.version,key){
                 Ok(nodes)=>(true,cache.apply(&id,Observation::Gateway(&nodes))?),
@@ -167,11 +181,15 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         let k=match j.kind{Kind::Meter=>"meter",Kind::Local=>"local",Kind::Gateway=>"gateway",Kind::Relay=>"relay",Kind::Climate=>"climate"};
         let counters=stats.entry(k).or_insert([0;3]);
         if !applied{stale+=1;counters[2]+=1}else if success{ok+=1;counters[0]+=1}else{failed+=1;counters[1]+=1}
-        poll.finish(&j,success&&applied,Instant::now());
+        let end=Instant::now();
+        let label=if k=="meter"&&e.model=="TO-Q-SYS-JWT"{"sys_meter"}else{k};
+        timing.entry(label).or_default().record(end.duration_since(began),if success&&applied{poll.age(&j.source,end)}else{None});
+        poll.finish(&j,success&&applied,end);
         drop(guard);
         thread::sleep(Duration::from_millis(15)); // Give an explicit command a bounded opportunity to acquire the shared lock.
     }
     let mut final_report=report(start.elapsed().as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
+    final_report["by_kind_timing"]=serde_json::json!(&timing);
     final_report["status"]=serde_json::json!("stopped");final_report["kind"]=serde_json::json!("poll_final");
     if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=final_report.clone()}
     Ok(final_report)
@@ -181,6 +199,13 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn timing_counts_success_gaps_separately(){
+        let mut t=Timing::default();
+        t.record(Duration::from_millis(200),None);
+        t.record(Duration::from_millis(800),Some(Duration::from_millis(5100)));
+        assert_eq!((t.attempts,t.total_ms,t.max_ms,t.last_ms,t.gaps,t.total_gap_ms,t.max_gap_ms),(2,1000,800,800,1,5100,5100));
+    }
     #[test]
     fn native_lock_is_exclusive() {
         let dir=std::env::temp_dir().join(format!("tuya-lock-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
