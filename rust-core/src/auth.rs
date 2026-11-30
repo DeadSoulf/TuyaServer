@@ -114,7 +114,7 @@ impl Sessions {
     fn state(&self) -> Result<MutexGuard<'_, SessionState>> {
         self.0.lock().map_err(|_| anyhow::anyhow!("Session state unavailable"))
     }
-    fn permit_login(&self) -> Result<bool> {
+    pub(crate) fn permit_login(&self) -> Result<bool> {
         let now = Instant::now();
         let mut state = self.state()?;
         while state.attempts.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {

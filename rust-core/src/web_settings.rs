@@ -117,6 +117,50 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
         Ok(Json(json!({"ok":true})))
     }).await
 }
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct PasswordChange{current_password:String,new_password:String}
+fn own_hash(c:&Connection,user:&str)->rusqlite::Result<String>{
+    if user=="admin"{c.query_row("SELECT password FROM admin WHERE id=1",[],|r|r.get(0))}
+    else{c.query_row("SELECT password FROM users WHERE username=?1 AND enabled=1",[user],|r|r.get(0))}
+}
+async fn password_change(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<PasswordChange>)->std::result::Result<Response,ApiError>{
+    let _=work(app,move|app,db|{
+        let u=account(app,db.connection(),&h)?;
+        if !app.admin_write||!app.writes_allowed(){return Err(denied())}
+        let current=zeroize::Zeroizing::new(std::mem::take(&mut b.current_password));
+        let new=zeroize::Zeroizing::new(std::mem::take(&mut b.new_password));
+        if !(1..=256).contains(&current.chars().count())||!(15..=256).contains(&new.chars().count())||new.chars().any(char::is_control)||*current==*new{
+            return Err(ApiError(StatusCode::BAD_REQUEST,"Новый пароль должен отличаться от текущего и содержать от 15 до 256 символов"))
+        }
+        if !app.sessions.permit_login().map_err(internal)?{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Слишком много попыток. Подождите минуту."))}
+        let old=zeroize::Zeroizing::new(own_hash(db.connection(),&u.username).map_err(internal)?);
+        if !crate::auth::verify_password(&current,&old){
+            return Err(ApiError(StatusCode::BAD_REQUEST,"Текущий пароль неверен"))
+        }
+        let hash=zeroize::Zeroizing::new(crate::auth::hash_password(&new).map_err(internal)?);
+        // Revalidate the authenticated account and original hash after scrypt,
+        // under the same write guard used for account and control mutations.
+        let _serial=app.write_guard()?;
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
+        let actor=account(app,&tx,&h)?;
+        if actor!=u{return Err(conflict())}
+        let changed=if u.username=="admin"{
+            tx.execute("UPDATE admin SET password=?1 WHERE id=1 AND password=?2",params![&*hash,&*old])
+        }else{
+            tx.execute("UPDATE users SET password=?1,revision=revision+1 WHERE username=?2 AND password=?3 AND enabled=1 AND revision<9223372036854775807",params![&*hash,&u.username,&*old])
+        }.map_err(internal)?;
+        if changed!=1{return Err(conflict())}
+        tx.commit().map_err(internal)?;
+        // All old sessions also fail fingerprint validation after commit.
+        app.sessions.revoke_user(&u.username).map_err(internal)?;
+        Ok(Json(json!({"ok":true})))
+    }).await?;
+    let mut response=Json(json!({"ok":true,"reauthenticate":true})).into_response();
+    response.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_static("tuya_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"));
+    Ok(response)
+}
+
 fn grants(c:&Connection,user:&str)->Result<BTreeMap<String,String>>{
     let mut q=c.prepare("SELECT source,level FROM family_access WHERE username=?1")?;
     let r=q.query_map([user],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
@@ -285,7 +329,7 @@ async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Persona
 
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/personal-preferences",get(personal_get).post(personal_save)).route("/api/device-order",post(order_save)).route("/api/card-preferences",post(card_save)).route("/api/favorites",post(favorite))
-        .route("/api/users",post(user_save)).route("/api/family-access",get(family_get).post(family_save))
+        .route("/api/account/password",post(password_change)).route("/api/users",post(user_save)).route("/api/family-access",get(family_get).post(family_save))
         .route("/api/timezone",get(zones)).route("/api/mobile-sessions/revoke",post(revoke_mobile))
 }
 #[cfg(test)]mod tests{
