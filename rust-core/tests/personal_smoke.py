@@ -123,6 +123,27 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/bulk-relays",{"items":payload["items"]*2,"value":True},ah,status=400)
         req("/api/bulk-relays",{"items":[{"source":"wifi:breaker","expected":False}],"value":True},ah,status=400)
         print("BULK RELAYS PASS: disabled preview, no bearer access, CSRF, duplicate and breaker rejection")
+        req("/api/compound-alerts",status=401)
+        req("/api/compound-alerts",headers=wh,status=403)
+        req("/api/compound-alerts",headers={"Authorization":"Bearer "+mobile},status=401)
+        assert req("/api/compound-alerts",headers=ah)[0]["mode"]=="notification_only"
+        cat=req("/api/alerts/catalog",headers=ah)[0]["metrics"]
+        assert len(cat)>0
+        m=cat[0]
+        rule={"rule_id":None,"name":"Compound synthetic","logic":"and","conditions":[{"source":m["source"],"metric":m["metric"],"op":"gt","threshold":10,"hysteresis":2}],"hold_seconds":60,"enabled":True}
+        req("/api/compound-alerts/save",rule,wh,status=403)
+        req("/api/compound-alerts/save",rule,{**ah,"Origin":"https://evil.invalid"},status=403)
+        req("/api/compound-alerts/save",{**rule,"logic":"xor"},ah,status=400)
+        req("/api/compound-alerts/save",{**rule,"conditions":rule["conditions"]*2},ah,status=400)
+        rid=req("/api/compound-alerts/save",rule,ah)[0]["id"]
+        result=req("/api/compound-alerts/test",{"rule_id":rid},ah)[0]
+        assert result["commands_sent"]==0 and result["state"]=="unknown"
+        assert any(r["id"]==rid for r in req("/api/compound-alerts",headers=ah)[0]["rules"])
+        req("/api/compound-alerts/toggle",{"rule_id":rid,"enabled":False},ah)
+        assert next(r for r in req("/api/compound-alerts",headers=ah)[0]["rules"] if r["id"]==rid)["enabled"]==0
+        req("/api/compound-alerts/remove",{"rule_id":rid},ah)
+        assert not any(r["id"]==rid for r in req("/api/compound-alerts",headers=ah)[0]["rules"])
+        print("COMPOUND ALERTS PASS: admin-only, CSRF, invalid rule rejection, save/test/toggle/remove, no hardware commands")
         print("PERSONAL PREFS PASS: account isolation, CSRF, bearer rejection, revisions, ACL revocation, input validation")
     finally:
         p.terminate()
