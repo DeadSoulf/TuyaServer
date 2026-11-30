@@ -1600,7 +1600,7 @@ async function uiCheckStaged(poll=false){
   if(!s.pending&&stage==='installed'&&p.version!==s.installed_version)currentStage='unknown';
   if(uiUpdateTarget&&stage==='installed'&&p.version!==uiUpdateTarget)currentStage='unknown';
   $('uiLocalUpdateInfo').textContent=uiStaged?'Тестовый пакет v'+uiStaged.version+' · '+uiStaged.commit.slice(0,12)+' (локальный)':'Нет нового совместимого подписанного пакета.';
-  if(currentStage!=='ready'&&(currentStage!=='unknown'||s.pending||uiUpdateTarget||p.stage))uiRenderUpdate(currentStage,currentStage==='installed'?'v'+p.version:'');
+  if(currentStage!=='ready'&&(currentStage!=='unknown'||s.pending||uiUpdateTarget||p.stage))uiRenderUpdate(currentStage,currentStage==='installed'?'v'+p.version+(typeof p.commit==='string'&&/^[0-9a-f]{40}$/i.test(p.commit)?' · '+p.commit.slice(0,12):''):'');
   else $('uiUpdateProgress').hidden=true;
   const finished=!s.pending&&(currentStage==='installed'||currentStage.startsWith('failed_'));
   if(finished){uiUpdateTarget=null;uiStopUpdatePoll();if(currentStage==='installed')$('uiUpdateHint').textContent='Текущая версия подтверждена сервером. Обновите страницу Ctrl+F5.'}
