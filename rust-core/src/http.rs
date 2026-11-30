@@ -276,6 +276,12 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
             if crate::scheduled::run(&copy,&p,&lock,&stop,start).is_err(){eprintln!("Schedule worker stopped: local execution unavailable")}
         }))
     }else{None};
+    let esp=if production{
+        let copy=db.clone();let key=vault.clone();let nets=networks.clone();let stop=stop.clone();
+        Some(tokio::task::spawn_blocking(move||{
+            if crate::esphome_store::run(&copy,&key,&nets,&stop).is_err(){eprintln!("ESPHome monitor stopped")}
+        }))
+    }else{None};
     let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag,&serial,Some(&report)));
     let handle=axum_server::Handle::new();
     let live_since=jiff::Timestamp::now().as_second().saturating_add(1);
@@ -294,6 +300,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
             r.and_then(|_|poll.map_err(anyhow::Error::from).and_then(|x|x).map(|v|println!("{v}")))
         }
     };
+    if let Some(s)=esp{s.await?;}
     if let Some(s)=scheduler{s.await?;}
     if let Some(c)=cloud{c.await??;}
     result

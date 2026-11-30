@@ -1,4 +1,4 @@
-import os,pathlib,sqlite3,subprocess,sys,tempfile,socket,ssl,urllib.request,urllib.error,time,json,hashlib,threading,http.server,ipaddress
+import os,pathlib,sqlite3,subprocess,sys,tempfile,socket,ssl,urllib.request,urllib.error,urllib.parse,time,json,hashlib,threading,http.server,ipaddress,base64
 binary,ui,source=map(lambda s:pathlib.Path(s).resolve(),sys.argv[1:4])
 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
  s.connect(('192.0.2.1',9));ip=s.getsockname()[0]
@@ -16,12 +16,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
  def log_message(self,*a):pass
 server=http.server.ThreadingHTTPServer((ip,0),Fixture)
 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+fixture=None
 try:
  with tempfile.TemporaryDirectory(prefix='tuya-discovery-api-') as td:
   p=pathlib.Path(td);data=p/'data';data.mkdir(mode=0o700);db=data/'tuyaserver.sqlite3'
   password='DiscoveryFixturePassword';salt=b'\x13'*16;stored='scrypt-v2:'+salt.hex()+':'+hashlib.scrypt(password.encode(),salt=salt,n=32768,r=8,p=3,maxmem=64*1024*1024).hex()
   with sqlite3.connect(source.as_uri()+'?mode=ro',uri=True) as a,sqlite3.connect(db) as c:
-   a.backup(c);c.execute('UPDATE devices SET local_key=NULL');c.execute('DELETE FROM family_access');c.execute('DELETE FROM users');c.execute('INSERT INTO admin(id,password) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET password=excluded.password',(stored,));c.execute("INSERT INTO users(username,role,enabled,password,revision) VALUES('viewer','viewer',1,?,1)",(stored,))
+   a.backup(c);c.execute('DROP TABLE IF EXISTS esphome_samples');c.execute('DROP TABLE IF EXISTS esphome_entities');c.execute('DROP TABLE IF EXISTS esphome_nodes');c.execute('UPDATE devices SET local_key=NULL');c.execute('DELETE FROM family_access');c.execute('DELETE FROM users');c.execute('INSERT INTO admin(id,password) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET password=excluded.password',(stored,));c.execute("INSERT INTO users(username,role,enabled,password,revision) VALUES('viewer','viewer',1,?,1)",(stored,))
   db.chmod(0o600);vault=data/'master.key';vault.write_text('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=');vault.chmod(0o600)
   cert=p/'cert.pem';key=p/'key.pem'
   subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -64,9 +65,53 @@ try:
     req('/api/esphome/read',dict(b,entity='../admin'),admin,400)
     req('/api/esphome/read',dict(b,entity='Redirect'),admin,502)
     print('ESPHOME HTTP read PASS: bounded public projection, private network restriction, traversal and redirects denied')
+    if len(sys.argv)>4:
+     fixture=subprocess.Popen([str(pathlib.Path(sys.argv[4]).resolve()),ip],stdout=subprocess.PIPE,text=True)
+     native_port=int(fixture.stdout.readline());secret=base64.b64encode(bytes([7])*32).decode()
+     b={'address':ip,'port':native_port,'key':secret}
+     req('/api/esphome/nodes',cookie=viewer,code=403)
+     req('/api/esphome/nodes',b,viewer,403)
+     req('/api/esphome/nodes',dict(b,address='127.0.0.1'),admin,400)
+     req('/api/esphome/nodes',dict(b,key='invalid'),admin,400)
+     assert req('/api/esphome/nodes',cookie=admin)[0]['nodes']==[]
+     # The only successful handshake registers the synthetic device.
+     result=req('/api/esphome/nodes',b,admin)[0];assert result['components']==1
+     node=result['id'];src='esphome:'+node
+     def snapshot():
+      ns=req('/api/esphome/nodes',cookie=admin)[0]['nodes']
+      assert len(ns)==1 and secret not in json.dumps(ns)
+      return ns[0]
+     failed=False
+     for _ in range(100):
+      n=snapshot()
+      if not n['online']:failed=True
+      if failed and n['online'] and n['entities'][0]['value']==103.0:break
+      time.sleep(.5)
+     else:raise AssertionError('ESPHome failure/recovery not observed')
+     print('ESPHOME Native registration, failed poll, automatic recovery PASS')
+     with sqlite3.connect(db) as c:
+      token=c.execute('SELECT key_token FROM esphome_nodes').fetchone()[0]
+      assert bytes([7])*32 not in token and secret.encode() not in token
+     subprocess.run([str(binary),'check-vault',str(db),str(vault)],check=True,stdout=subprocess.DEVNULL)
+     hist=req('/api/esphome/history?'+urllib.parse.urlencode({'id':node,'key':'0-42','hours':1}),cookie=admin)[0]
+     assert hist['unit']=='W' and hist['points'] and hist['kind']=='readings'
+     cat=req('/api/alerts/catalog',cookie=admin)[0]['metrics']
+     assert any(m['source']==src and m['unit']=='W' for m in cat)
+     o={'id':'synthetic-esp','kind':'device','name':'ESPHome','x':100,'y':100,'w':120,'h':80,'angle':0,'fov':90,'range':100,'device':src,'room':''}
+     plan={'id':None,'revision':0,'name':'Synthetic ESP plan','objects':[o]}
+     saved=req('/api/site-plans/save',plan,admin)[0]
+     assert req('/api/site-plans/'+str(saved['id']),cookie=admin)[0]['objects'][0]['device']==src
+     req('/api/esphome/remove',{'id':node},admin,409)
+     req('/api/site-plans/remove',{'id':saved['id'],'revision':saved['revision']},admin)
+     req('/api/esphome/remove',{'id':node},admin)
+     assert req('/api/esphome/nodes',cookie=admin)[0]['nodes']==[]
+     print('ESPHOME encrypted key, numeric history, threshold catalog, persistent map binding, dependency-safe removal PASS')
    finally:
     if proc.poll() is not None: print(log.read_text(),file=sys.stderr)
     proc.terminate()
     try:proc.wait(timeout=10)
     except subprocess.TimeoutExpired:proc.kill();proc.wait()
-finally:server.shutdown();server.server_close()
+finally:
+ if fixture is not None:
+  fixture.terminate();fixture.wait(timeout=5)
+ server.shutdown();server.server_close()

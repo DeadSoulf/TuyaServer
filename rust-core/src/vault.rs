@@ -25,6 +25,10 @@ impl Vault {
             let _key=self.local_key(&encrypted)?;
             count+=1;
         }
+        if crate::esphome_store::exists(db.connection())?{
+            let mut q=db.connection().prepare("SELECT key_token FROM esphome_nodes")?;
+            for r in q.query_map([],|r|r.get::<_,Vec<u8>>(0))?{let _=self.esphome_key(&r?)?;}
+        }
         Ok(count)
     }
     pub(crate) fn read_json(&self,path:&Path)->Result<serde_json::Value>{
@@ -59,6 +63,19 @@ impl Vault {
             f.write_all(encrypted.as_bytes())?;f.sync_all()?;std::fs::rename(&tmp,path)?;File::open(parent)?.sync_all()?;Ok(())
         })();
         let _=std::fs::remove_file(tmp);result
+    }
+    pub(crate) fn encrypt_esphome(&self,raw:&[u8])->Result<Vec<u8>>{
+        if raw.len()!=32{bail!("invalid ESPHome key length")}
+        // Domain separation prevents a Tuya key or other token from being adopted.
+        let mut bytes=Zeroizing::new(b"esphome-key-v1:".to_vec());bytes.extend_from_slice(raw);
+        Ok(self.0.encrypt(&bytes).into_bytes())
+    }
+    pub(crate) fn esphome_key(&self,encrypted:&[u8])->Result<Zeroizing<Vec<u8>>>{
+        if encrypted.len()>4096{bail!("invalid encrypted ESPHome key")}
+        let token=std::str::from_utf8(encrypted)?;
+        let raw=Zeroizing::new(self.0.decrypt(token).map_err(|_|anyhow::anyhow!("ESPHome secret authentication failed"))?);
+        let key=raw.strip_prefix(b"esphome-key-v1:").filter(|k|k.len()==32).ok_or_else(||anyhow::anyhow!("invalid ESPHome key"))?;
+        Ok(Zeroizing::new(key.to_vec()))
     }
     pub(crate) fn encrypt_local(&self,raw:&[u8])->Result<Vec<u8>>{
         if raw.len()!=16{bail!("invalid local key length")}

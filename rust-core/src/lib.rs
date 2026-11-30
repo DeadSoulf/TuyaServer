@@ -30,6 +30,8 @@ mod control_pilot;
 mod sampling;
 
 mod discovery;
+mod esphome_native;
+mod esphome_store;
 
 pub mod yandex;
 

@@ -140,6 +140,7 @@ pub(crate) fn alert_catalog_since(c:&Connection,now:i64,live:bool,since:i64)->Re
             add(&source,&name,&format!("{metric}_unavailable"),"Нет свежих данных","",Some(if valid{0.}else{1.}));
         }
     }
+    out.extend(crate::esphome_store::alerts(c,now,live,since)?);
     Ok(out)
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]

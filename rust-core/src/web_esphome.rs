@@ -133,7 +133,56 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Entity>)->ApiRes
         Ok(Json(v))
     }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/esphome/discover",post(scan)).route("/api/esphome/read",post(read))}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct NativeAdd{address:String,port:u16,key:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct NativeRemove{id:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct NativeHistory{id:String,key:String,hours:i64}
+async fn native_add(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<NativeAdd>)->ApiResult{
+    work(app,move|app,db|{
+        let u=admin(app,db.connection(),&h)?;
+        if !app.admin_write||!app.writes_allowed(){return Err(denied())}
+        let address:Ipv4Addr=b.address.parse().map_err(|_|invalid())?;
+        if !allowed(address,&nets()?)||b.port==0{return Err(invalid())}
+        let raw=zeroize::Zeroizing::new(std::mem::take(&mut b.key));
+        let k=crate::esphome_native::key(&raw).map_err(|_|ApiError(StatusCode::BAD_REQUEST,"Нужен ключ шифрования ESPHome: 32 байта в Base64"))?;
+        let v=crate::esphome_native::snapshot(address,b.port,&k).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"Не удалось подтвердить ESPHome Native API: проверьте адрес, порт и ключ"))?;
+        let vault=crate::vault::Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)?;
+        let token=vault.encrypt_esphome(&k).map_err(internal)?;
+        let _guard=app.write_guard()?;
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+        if principal(app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
+        crate::esphome_store::register(&tx,address,b.port,&token,&v,jiff::Timestamp::now().as_second()).map_err(|_|ApiError(StatusCode::CONFLICT,"Узел уже зарегистрирован, достигнут лимит или реестр недоступен"))?;
+        tx.commit().map_err(internal)?;
+        Ok(Json(json!({"id":v.mac,"name":v.name,"components":v.entities.len(),"read_only":true})))
+    }).await
+}
+async fn native_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{
+        admin(app,db.connection(),&h)?;
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let v=crate::esphome_store::listing(&tx,jiff::Timestamp::now().as_second()).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(Json(json!({"nodes":v,"max_nodes":crate::esphome_store::MAX_NODES})))
+    }).await
+}
+async fn native_history(State(app):State<Shared>,h:HeaderMap,axum::extract::Query(b):axum::extract::Query<NativeHistory>)->ApiResult{
+    work(app,move|app,db|{
+        admin(app,db.connection(),&h)?;
+        let v=crate::esphome_store::history(db.connection(),&b.id,&b.key,b.hours,jiff::Timestamp::now().as_second()).map_err(|_|invalid())?;
+        Ok(Json(v))
+    }).await
+}
+async fn native_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<NativeRemove>)->ApiResult{
+    super::settings::mutate(app,h,true,move|app,c,_|{
+        if !app.production{return Err(denied())}
+        if !crate::esphome_store::remove(c,&b.id).map_err(|_|ApiError(StatusCode::CONFLICT,"Сначала удалите привязки к карте и правилам"))?{return Err(ApiError(StatusCode::NOT_FOUND,"ESPHome не найден"))}
+        Ok(Json(json!({"ok":true})))
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/esphome/discover",post(scan)).route("/api/esphome/read",post(read)).route("/api/esphome/nodes",get(native_list).post(native_add)).route("/api/esphome/history",get(native_history)).route("/api/esphome/remove",post(native_remove))}
 #[cfg(test)]mod tests{
     use super::*;
     fn labels(s:&str)->Vec<u8>{let mut b=vec![];for l in s.split('.') {b.push(l.len() as u8);b.extend(l.as_bytes())}b.push(0);b}

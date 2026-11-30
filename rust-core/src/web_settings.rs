@@ -347,7 +347,7 @@ fn site_shape(b:&SiteSave)->bool{
         site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"device"|"camera")&&
         (-4000. ..=4000.).contains(&o.x)&&(-4000. ..=4000.).contains(&o.y)&&(20. ..=1000.).contains(&o.w)&&(20. ..=1000.).contains(&o.h)&&
         (0. ..=359.).contains(&o.angle)&&(10. ..=180.).contains(&o.fov)&&(20. ..=600.).contains(&o.range)&&
-        (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&mobile::source_valid(&o.device))&&
+        (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)))&&
         (o.room.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&rooms.contains(o.room.as_str()))
     })
 }
@@ -396,7 +396,8 @@ async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):a
         let u=account(app,&tx,&h)?;is_admin(&u)?;
         let Some((name,raw,revision))=site_row(&tx,id).map_err(internal)? else{return Err(ApiError(StatusCode::NOT_FOUND,"План не найден"))};
         let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
-        let(sources,_)=prefs_visible(app,&tx,&u)?;
+        let(mut sources,_)=prefs_visible(app,&tx,&u)?;
+        sources.extend(crate::esphome_store::sources(&tx).map_err(internal)?);
         // Do not expose obsolete source identifiers. Geometry remains intact.
         for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
         tx.commit().map_err(internal)?;Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
@@ -405,7 +406,8 @@ async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):a
 async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{
     mutate(app,h,true,move|app,c,u|{
         if !site_shape(&b){return Err(bad())}
-        let(sources,_)=prefs_visible(app,c,u)?;
+        let(mut sources,_)=prefs_visible(app,c,u)?;
+        sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
         if b.objects.iter().any(|o|!o.device.is_empty()&&!sources.contains(&o.device)){return Err(denied())}
         Ok(Json(site_store(c,&b)?))
     }).await
