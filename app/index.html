@@ -1448,7 +1448,7 @@ setInterval(()=>{if(overviewVisible())loadOverviewLive().catch(()=>{})},60000);
 
 
 /* Obsidian energy analytics: use existing authorized read APIs, never send relay commands. */
-let obsPowerSeq=0,obsPowerMeterSelected='',obsMonthlyLimits={};
+let obsPowerSeq=0,obsPowerMeterSelected='',obsMonthlyLimits={},obsPowerLastResponse=null;
 function obsPowerMetric(kind){return {metering_breaker:'19',smart_meter:'6.power',three_phase_meter:'135'}[kind]||null}
 function obsEnergyVisible(){return !!activeUser&&!$('panel').hidden&&!$('energy').hidden&&!$('energyPaneOverview').hidden&&!document.hidden}
 function obsFreshPower(d,now=Date.now()){
@@ -1462,12 +1462,15 @@ function obsFreshPower(d,now=Date.now()){
  return {watts:m.value,age};
 }
 function obsLivePowerRender(ok){
+ if(ok===true)obsPowerLastResponse=performance.now();else if(ok===false)obsPowerLastResponse=null;
+ const recent=obsPowerLastResponse!==null&&performance.now()-obsPowerLastResponse<=3500&&!document.hidden;
  for(const [meter,value,age] of [['overviewMeter','obsOverviewWatts','obsOverviewWattsAge'],['obsPowerMeter','obsLiveWatts','obsLiveWattsAge']]){
-  const d=deviceData.find(x=>x.id===$(meter).value),v=ok?obsFreshPower(d):null;
+  const d=deviceData.find(x=>x.id===$(meter).value),v=recent?obsFreshPower(d):null;
   $(value).textContent=v===null?'—':energyNum(v.watts)+' Вт';
-  $(age).textContent=v?'Локальный опрос · '+Math.floor(v.age)+' с назад':d?.profile?.kind==='smart_meter'?'SYS DP6: только история':ok?'Нет подтверждённых свежих данных':'Ожидание свежего ответа';
+  $(age).textContent=v?'Локальный опрос · '+Math.floor(v.age)+' с назад':d?.profile?.kind==='smart_meter'?'SYS DP6: только история':recent?'Нет подтверждённых свежих данных':'Ожидание свежего ответа';
  }
 }
+setInterval(()=>{if(activeUser&&!$('panel').hidden)obsLivePowerRender()},1000);
 function obsPowerMeterOptions(){
  const sel=$('obsPowerMeter'),prior=obsPowerMeterSelected||sel.value;sel.replaceChildren();
  for(const d of energyData.devices||[])if(obsPowerMetric(d.kind))energyOption(sel,d.id,d.name);
