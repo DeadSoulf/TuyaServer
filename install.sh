@@ -80,7 +80,8 @@ chmod 700 "$p/tuyaserver-core"
 useradd --system --user-group --home-dir /var/lib/tuyaserver --shell /usr/sbin/nologin tuyaserver
 install -d -m755 /opt/tuyaserver/releases "/opt/tuyaserver/releases/$v"
 install -d -m750 -o root -g tuyaserver /etc/tuyaserver /etc/tuyaserver/tls
-install -d -m700 -o tuyaserver -g tuyaserver /var/lib/tuyaserver /var/lib/tuyaserver/data
+install -d -m750 -o root -g tuyaserver /var/lib/tuyaserver
+install -d -m700 -o tuyaserver -g tuyaserver /var/lib/tuyaserver/data
 install -d -m700 /var/backups/tuyaserver
 install -m755 "$p/tuyaserver-core" "$p/tuyaserver" "$p/tuyaserver-maintenance" "/opt/tuyaserver/releases/$v/"
 install -m644 "$p/index.html" "/opt/tuyaserver/releases/$v/"

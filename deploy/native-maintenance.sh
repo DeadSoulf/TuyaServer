@@ -23,9 +23,10 @@ stopped(){
   [[ $status == inactive || $status == failed ]] && [[ $(systemctl show "$unit" -p MainPID --value) == 0 ]] || die 'Stop the service first, after verifying no command is in flight: tuyaserver stop'
 }
 health(){
- local attempt
+ local attempt reply expected
+ expected=$("$bin" --version)
  for ((attempt=0;attempt<25;attempt++)); do
-  if systemctl is-active --quiet "$unit" && curl --noproxy '*' --cacert "$config/tls/cert.pem" -fsS --max-time 2 "https://127.0.0.1:$port/api/health" >/dev/null 2>&1; then return 0;fi
+  if systemctl is-active --quiet "$unit" && reply=$(curl --noproxy '*' --cacert "$config/tls/cert.pem" -fsS --max-time 2 "https://127.0.0.1:$port/api/health" 2>/dev/null) && [[ $reply == *'"runtime":"rust"'* && $reply == *'"production":true'* && $reply == *\"version\":\""$expected"\"* ]]; then return 0;fi
   sleep 1
  done
  return 1
