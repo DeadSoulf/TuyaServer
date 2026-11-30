@@ -33,7 +33,7 @@ jobs:
           cargo +1.100.1 build --release --locked --target "${{ matrix.target }}"
       - run: |
           bash deploy/package.sh "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" "${{ matrix.arch }}" dist
-          bash -n install.sh deploy/tuyaserverctl deploy/package.sh
+          bash -n install.sh deploy/tuyaserverctl deploy/package.sh deploy/native-maintenance.sh
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.arch }}

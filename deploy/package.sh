@@ -12,7 +12,8 @@ install -m755 "$binary" "$tmp/tuyaserver-core"
 install -m644 app/index.html "$tmp/index.html"
 install -m644 deploy/tuyaserver-native.service "$tmp/tuyaserver.service"
 install -m755 deploy/tuyaserverctl "$tmp/tuyaserver"
+install -m755 deploy/native-maintenance.sh "$tmp/tuyaserver-maintenance"
 printf '%s\n' "$version" > "$tmp/VERSION"
 printf '%s\n' "$arch" > "$tmp/ARCH"
-tar -C "$tmp" -czf "$dest/tuyaserver-linux-$arch.tar.gz" ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver.service
+tar -C "$tmp" -czf "$dest/tuyaserver-linux-$arch.tar.gz" ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service
 (cd "$dest"; sha256sum "tuyaserver-linux-$arch.tar.gz" > "tuyaserver-linux-$arch.tar.gz.sha256")

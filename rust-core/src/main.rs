@@ -6,7 +6,7 @@ use tuyaserver_core::{storage::Storage, http::serve_preview};
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len()==1 && args[0]=="--version" { println!("{}",env!("CARGO_PKG_VERSION")); } else if args.len()==2 && args[0]=="init" { println!("{}",tuyaserver_core::bootstrap::initialize(Path::new(&args[1]))?); } else if args.len() == 2 && args[0] == "check" {
+    if args.len()==1 && args[0]=="--version" { println!("{}",env!("CARGO_PKG_VERSION")); } else if args.len()==2 && args[0]=="check-networks" { let raw=args[1].to_str().ok_or_else(||anyhow::anyhow!("invalid network list"))?; for n in raw.split(',').filter(|n|!n.is_empty()){ if tuyaserver_core::control::Network::parse(n).is_none(){bail!("invalid network CIDR")} } println!("ok"); } else if args.len()==2 && args[0]=="init" { println!("{}",tuyaserver_core::bootstrap::initialize(Path::new(&args[1]))?); } else if args.len() == 2 && args[0] == "check" {
         let mut db = Storage::open(Path::new(&args[1]))?;
         println!("{}", serde_json::to_string(&db.check()?)?);
     } else if args.len() == 3 && args[0] == "check-vault" {

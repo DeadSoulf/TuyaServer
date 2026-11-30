@@ -1,6 +1,6 @@
 #!/bin/bash
 # Download under the invoking user's GitHub identity; install only a signed package.
-# Usage: bash install.sh --version 0.99.1 --pubkey /path/to/trusted-release.pem
+# Usage: bash install.sh --version 0.99.2 --pubkey /path/to/trusted-release.pem
 # Offline: sudo bash install.sh --bundle /path/package.tar.gz --pubkey /path/trusted.pem
 set -euo pipefail
 umask 077
@@ -43,7 +43,8 @@ bundle=$(realpath "$bundle")
 [[ -f $bundle && -f $bundle.sig && ! -L $bundle.sig ]] || die 'Missing bundle or signature'
 openssl pkeyutl -verify -pubin -inkey "$pubkey" -rawin -in "$bundle" -sigfile "$bundle.sig" >/dev/null || die 'Signature verification failed'
 if [[ $EUID != 0 ]]; then
-  sudo bash "$(realpath "$0")" --bundle "$bundle" --pubkey "$pubkey" --network "$network" --host "$host" --port "$port"
+  pin=(); [[ -z $version ]] || pin=(--version "$version")
+  sudo bash "$(realpath "$0")" --bundle "$bundle" --pubkey "$pubkey" --network "$network" --host "$host" --port "$port" "${pin[@]}"
   exit
 fi
 # Only fresh installations; never silently overwrite a migrated/user service.
@@ -63,11 +64,11 @@ install -m600 "$bundle" "$tmp/bundle.tar.gz"
 install -m600 "$bundle.sig" "$tmp/bundle.sig"
 install -m600 "$pubkey" "$tmp/trusted.pem"
 openssl pkeyutl -verify -pubin -inkey "$tmp/trusted.pem" -rawin -in "$tmp/bundle.tar.gz" -sigfile "$tmp/bundle.sig" >/dev/null
-expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver.service | sort)
+expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service | sort)
 [[ $(tar -tzf "$tmp/bundle.tar.gz" | sort) == "$expected" ]] || die 'Unexpected package entries'
 mkdir "$tmp/payload"
 tar --extract --gzip --file "$tmp/bundle.tar.gz" --directory "$tmp/payload" --no-same-owner --no-same-permissions
-for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver.service; do [[ -f $tmp/payload/$f && ! -L $tmp/payload/$f ]] || die 'Invalid package file'; done
+for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service; do [[ -f $tmp/payload/$f && ! -L $tmp/payload/$f ]] || die 'Invalid package file'; done
 p="$tmp/payload"
 [[ $(cat "$p/ARCH") == "$arch" ]] || die 'Architecture mismatch'
 v=$(cat "$p/VERSION")
@@ -75,16 +76,17 @@ v=$(cat "$p/VERSION")
 [[ -z $version || $v == "$version" ]] || die 'Version mismatch'
 chmod 700 "$p/tuyaserver-core"
 [[ $("$p/tuyaserver-core" --version) == "$v" ]] || die 'Executable version mismatch'
+"$p/tuyaserver-core" check-networks "$network" >/dev/null
 useradd --system --user-group --home-dir /var/lib/tuyaserver --shell /usr/sbin/nologin tuyaserver
 install -d -m755 /opt/tuyaserver/releases "/opt/tuyaserver/releases/$v"
 install -d -m750 -o root -g tuyaserver /etc/tuyaserver /etc/tuyaserver/tls
 install -d -m700 -o tuyaserver -g tuyaserver /var/lib/tuyaserver /var/lib/tuyaserver/data
 install -d -m700 /var/backups/tuyaserver
-install -m755 "$p/tuyaserver-core" "/opt/tuyaserver/releases/$v/"
+install -m755 "$p/tuyaserver-core" "$p/tuyaserver" "$p/tuyaserver-maintenance" "/opt/tuyaserver/releases/$v/"
 install -m644 "$p/index.html" "/opt/tuyaserver/releases/$v/"
 ln -s "releases/$v" /opt/tuyaserver/current
 install -m644 "$tmp/trusted.pem" /etc/tuyaserver/release-public.pem
-install -m755 "$p/tuyaserver" /usr/local/bin/tuyaserver
+ln -s /opt/tuyaserver/current/tuyaserver /usr/local/bin/tuyaserver
 install -m644 "$p/tuyaserver.service" /etc/systemd/system/tuyaserver.service
 cat >/etc/tuyaserver/server.env <<EOF
 TUYA_PORT=$port
