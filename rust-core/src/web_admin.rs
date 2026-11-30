@@ -14,6 +14,7 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
         let value=match which.as_str(){
             "scenario-preview"=>a::scenario_listing(&tx).map_err(internal)?,
             "alerts"=>a::alert_listing(&tx).map_err(internal)?,
+            "compound-alerts"=>a::compound_listing(&tx).map_err(internal)?,
             "cloud"=>{
                 let(t,k,s,p,last):(i64,i64,i64,i64,Option<String>)=tx.query_row("SELECT count(*),count(local_key),count(cloud_synced),COALESCE(sum(CASE WHEN mapping IS NOT NULL AND mapping!='{}' THEN 1 ELSE 0 END),0),max(cloud_synced) FROM devices",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(internal)?;
                 json!({"total":t,"keyed":k,"synced":s,"profiles":p,"last_sync":last,"mode":"one-shot"})
@@ -73,6 +74,26 @@ macro_rules! change{($n:ident,$ty:ty,$body:ident,$expr:expr)=>{
 change!(scenario_save,a::Scenario,b,|c,b|a::scenario_save(c,b));
 change!(scenario_remove,ScenarioId,b,|c,b:ScenarioId|a::scenario_remove(c,b.scenario_id));
 change!(scenario_test,Test,b,|c,b:Test|a::simulate(c,b.scenario_id,b.button,&b.event,now()));
+async fn compound_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<a::Compound>)->ApiResult{
+    super::settings::mutate(app,h,true,move|app,c,_|{
+        let catalog=metrics(app,c).map_err(internal)?;
+        Ok(Json(a::compound_save(c,b,&catalog).map_err(invalid)?))
+    }).await
+}
+change!(compound_toggle,Toggle,b,|c,b:Toggle|a::compound_change(c,b.rule_id,Some(b.enabled)));
+change!(compound_remove,AlertId,b,|c,b:AlertId|a::compound_change(c,b.rule_id,None));
+async fn compound_test(State(app):State<Shared>,h:HeaderMap,Json(b):Json<AlertId>)->ApiResult{
+    super::settings::mutate(app,h,true,move|app,c,_|{
+        let now=now();
+        let mut values=a::alert_catalog_since(c,now,app.live_since.is_some(),app.live_since.unwrap_or(0)).map_err(internal)?;
+        if let Some((key,path))=&app.cloud{
+            if let Ok(vault)=crate::vault::Vault::open(key){
+                if let Ok(extra)=a::cloud_alerts(c,&vault,path,now,app.live_since){values.extend(extra)}
+            }
+        }
+        Ok(Json(a::compound_test(c,b.rule_id,&values,now).map_err(invalid)?))
+    }).await
+}
 async fn alert_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<a::Rule>)->ApiResult{
     super::settings::mutate(app,h,true,move|app,c,_|{
         let catalog=metrics(app,c).map_err(internal)?;
@@ -128,6 +149,8 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
         .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
         .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))
+        .route("/api/compound-alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("compound-alerts".into()))))
+        .route("/api/compound-alerts/save",post(compound_save)).route("/api/compound-alerts/toggle",post(compound_toggle)).route("/api/compound-alerts/remove",post(compound_remove)).route("/api/compound-alerts/test",post(compound_test))
         .route("/api/alerts/catalog",get(alert_catalog)).route("/api/alerts/save",post(alert_save)).route("/api/alerts/toggle",post(alert_toggle)).route("/api/alerts/remove",post(alert_remove)).route("/api/alerts/ack",post(alert_ack))
         .route("/api/timezone",post(timezone_save)).route("/api/device-labels",post(label_save))
 }
