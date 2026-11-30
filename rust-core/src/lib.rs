@@ -45,3 +45,5 @@ mod smartlife;
 mod scene_values;
 
 mod controller_lock;
+
+pub mod bootstrap;
