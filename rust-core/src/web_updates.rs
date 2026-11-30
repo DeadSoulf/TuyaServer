@@ -1,0 +1,86 @@
+//! Read-only release discovery. No credentials, executable downloads or service changes.
+use super::*;
+use std::{io::Read,sync::Mutex,time::{Duration,Instant}};
+const REPO:&str="https://api.github.com/repos/DeadSoulf/TuyaServer/releases?per_page=100";
+type Checked=std::result::Result<Value,&'static str>;
+static CACHE:Mutex<Option<(Instant,Checked)>>=Mutex::new(None);
+#[derive(Deserialize)]
+struct Release { tag_name:String, draft:bool, prerelease:bool, assets:Vec<Asset> }
+#[derive(Deserialize)]
+struct Asset { name:String, state:String, size:u64 }
+fn describe(rows:&[Release],current:&str,arch:&str)->Checked{
+    let installed=crate::maintenance::version(current).ok_or("Некорректная установленная версия")?;
+    let mut valid=rows.iter().filter(|r|!r.draft).filter_map(|r|{
+        let tag=r.tag_name.strip_prefix('v')?;
+        let v=crate::maintenance::version(tag)?;
+        Some((v,r,tag))
+    }).collect::<Vec<_>>();
+    valid.sort_unstable_by_key(|x|std::cmp::Reverse(x.0));
+    let Some((version,release,tag))=valid.first().copied()else{
+        return Ok(json!({"status":"no_releases","installed_version":current,"latest_version":null,"newer":false,"package_available":false,"install_available":false,"architecture":arch}))
+    };
+    let package=format!("tuyaserver-linux-{arch}.tar.gz");
+    let has=|name:&str,limit:u64|release.assets.iter().any(|a|a.name==name&&a.state=="uploaded"&&a.size>0&&a.size<=limit);
+    let available=matches!(arch,"x86_64"|"aarch64")&&has(&package,128*1024*1024)&&has(&format!("{package}.sig"),1024)&&has(&format!("{package}.sha256"),4096);
+    Ok(json!({"status":"ok","installed_version":current,"latest_version":tag,"prerelease":release.prerelease||tag.contains("-rc."),"newer":version>installed,"package_available":available,"install_available":false,"architecture":arch,"release_url":format!("https://github.com/DeadSoulf/TuyaServer/releases/tag/v{tag}")}))
+}
+fn fetch()->Checked{
+    let _=rustls::crypto::ring::default_provider().install_default();
+    let client=reqwest::blocking::Client::builder().https_only(true).no_proxy()
+        .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(10))
+        .user_agent(concat!("TuyaServer/",env!("CARGO_PKG_VERSION")))
+        .build().map_err(|_|"Не удалось настроить HTTPS для GitHub")?;
+    let response=client.get(REPO).header("Accept","application/vnd.github+json")
+        .send().map_err(|_|"Нет связи с GitHub. Проверьте интернет и DNS.")?;
+    if matches!(response.status().as_u16(),403|429){return Err("GitHub ограничил частоту запросов. Повторите позднее.")}
+    if !response.status().is_success(){return Err("GitHub не вернул список релизов")}
+    let mut bytes=Vec::new();response.take(2*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"Не удалось прочитать ответ GitHub")?;
+    if bytes.len()>2*1024*1024{return Err("Слишком большой ответ GitHub")}
+    let rows:Vec<Release>=serde_json::from_slice(&bytes).map_err(|_|"Некорректный ответ GitHub")?;
+    describe(&rows,env!("CARGO_PKG_VERSION"),std::env::consts::ARCH)
+}
+fn cached()->std::result::Result<Value,ApiError>{
+    let mut cache=CACHE.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Проверка GitHub уже выполняется"))?;
+    let result=match cache.as_ref(){
+        Some((when,result)) if when.elapsed()<Duration::from_secs(60)=>result.clone(),
+        _=>{let result=fetch();*cache=Some((Instant::now(),result.clone()));result}
+    };
+    result.map_err(|message|ApiError(StatusCode::BAD_GATEWAY,message))
+}
+pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    // Release requests do not occupy controller or SQLite worker slots.
+    let auth_headers=h.clone();
+    let _=work(app.clone(),move|app,db|{
+        principal(app,db.connection(),&auth_headers)?.ok_or_else(unauth)?;
+        Ok(Json(json!(null)))
+    }).await?;
+    let result=tokio::task::spawn_blocking(cached).await.map_err(internal)??;
+    work(app,move|app,db|{
+        principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        Ok(Json(result))
+    }).await
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    fn release(tag:&str,draft:bool,pre:bool,complete:bool)->Release{
+        let mut assets=vec![Asset{name:"tuyaserver-linux-x86_64.tar.gz".into(),state:"uploaded".into(),size:1024}];
+        if complete{for suffix in [".sig",".sha256"]{assets.push(Asset{name:format!("tuyaserver-linux-x86_64.tar.gz{suffix}"),state:"uploaded".into(),size:64})}}
+        Release{tag_name:tag.into(),draft,prerelease:pre,assets}
+    }
+    #[test]fn empty_and_drafts_are_not_updates(){
+        for rows in [vec![],vec![release("v9.0.0",true,false,true),release("invalid",false,false,true)]]{
+            let r=describe(&rows,"0.99.2","x86_64").unwrap();
+            assert_eq!(r["status"],"no_releases");assert_eq!(r["newer"],false);
+        }
+    }
+    #[test]fn version_order_and_assets_are_distinct(){
+        let rows=[release("v0.99.9",false,false,true),release("v0.99.10-rc.2",false,true,false),release("v0.99.10-rc.1",false,true,true),release("v9.0.0",true,false,true)];
+        let r=describe(&rows,"0.99.9","x86_64").unwrap();
+        assert_eq!(r["latest_version"],"0.99.10-rc.2");assert_eq!(r["newer"],true);assert_eq!(r["prerelease"],true);assert_eq!(r["package_available"],false);assert_eq!(r["install_available"],false);
+        let stable=[release("v0.99.10",false,false,true)];
+        assert_eq!(describe(&stable,"0.99.10-rc.2","x86_64").unwrap()["package_available"],true);
+        assert_eq!(describe(&stable,"0.99.10","x86_64").unwrap()["newer"],false);
+        assert_eq!(describe(&stable,"0.99.11","aarch64").unwrap()["package_available"],false);
+    }
+}

@@ -46,7 +46,7 @@ fn safe_read(p:&Path,max:u64)->Result<Vec<u8>>{
     let mut bytes=Vec::new();f.take(max+1).read_to_end(&mut bytes)?;
     if bytes.len() as u64>max{bail!("file limit")}Ok(bytes)
 }
-fn version(s:&str)->Option<[u32;4]>{
+pub(crate) fn version(s:&str)->Option<[u32;4]>{
     let (core,rank)=if let Some((core,rc))=s.split_once("-rc."){
         if rc.is_empty()||rc.len()>9||rc.starts_with('0')||!rc.bytes().all(|b|b.is_ascii_digit()){return None}
         (core,rc.parse::<u32>().ok()?)

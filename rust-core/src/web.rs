@@ -9,6 +9,7 @@ use super::*;
 #[path="web_diagnostics.rs"]pub(super) mod diagnostics;
 #[path="web_cloud.rs"]mod cloud_admin;
 #[path="web_icons.rs"]mod icons;
+#[path="web_updates.rs"]mod updates;
 use crate::{access::Policy,auth::Audience};
 use axum::{extract::Request,response::Html};
 use base64ct::{Base64,Encoding};
@@ -394,7 +395,7 @@ async fn bulk_switch(State(app):State<Shared>,h:HeaderMap,Json(b):Json<BulkReque
 async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/api/v1/"){ApiError(StatusCode::NOT_FOUND,"Not found")}else{ApiError(StatusCode::NOT_IMPLEMENTED,"Маршрут пока не перенесён в Rust")}}
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
-        .route("/api/health",get(health)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
+        .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
