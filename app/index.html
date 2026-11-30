@@ -351,7 +351,7 @@ section>h2::before,.section-heading h2::before{background:linear-gradient(#f5d5a
 .stat-icon,.stat-icon.purple,.stat-icon.blue,.stat-icon.violet,.obs-integration-icon{background:radial-gradient(ellipse at 24% 10%,#9d784052,transparent 80%),linear-gradient(155deg,#59452b,#3b2d1e 50%,#282018);color:#f1cd94;border:1px solid #9b794b;border-radius:13px;box-shadow:var(--obs-gold-shadow)}
 .stat-icon.green{background:radial-gradient(ellipse at 20% 0%,#8ce2b32b,transparent 75%),linear-gradient(150deg,#365646,#233e32 55%,#172a23);color:#b5e7cc;border:1px solid #608b73;box-shadow:inset 0 1px 0 #c2ffdc27,0 4px 10px #0007,0 0 15px #83d6a614}
 .stat-icon .ui-icon,.obs-integration-icon .ui-icon{filter:drop-shadow(0 2px 3px #0009)}
-button:not(.favorite-star):not(.device-title-link):not(.meter-open-title),.device-menu>summary{
+button:where(:not(.favorite-star):not(.device-title-link):not(.meter-open-title)),.device-menu>summary{
  background:linear-gradient(170deg,#3e3b3e,#2c2a2d 42%,#222123);border:1px solid #504b4e;border-top-color:#696367;color:#ede7df;
  box-shadow:inset 0 1px 0 #ffffff12,inset 0 -1px 0 #0009,0 3px 7px #0005;border-radius:11px;
 }
@@ -376,7 +376,7 @@ button.relay-power.relay-off{background:linear-gradient(170deg,#454246,#303033 5
 button.relay-power.relay-on,.meter-power-area button.is-on{background:linear-gradient(155deg,#426b55,#284c3b 52%,#20372c);border-color:#739d84;color:#d2f4df;box-shadow:inset 0 1px 0 #b5ecc52f,0 4px 10px #0007,0 0 19px #91d7a72a}
 button.relay-power::before{content:"";display:inline-block;vertical-align:middle;width:9px;height:9px;border-radius:50%;margin-right:8px;background:#b3aba2;box-shadow:inset 0 1px 2px #0008}
 button.relay-power.relay-on::before{background:#b8f4ce;box-shadow:0 0 6px #a3f4c4a0,0 0 13px #a3f4c44a}
-.meter-power-area button:not(.is-on){background:radial-gradient(circle at 30% 20%,#795c37,#3b2d20 57%,#241b14);border-color:#ae8a57;color:#f1cc91;box-shadow:var(--obs-gold-shadow),0 10px 24px #0009}
+.meter-power-area button{border-radius:50%}.meter-power-area button:not(.is-on){background:radial-gradient(circle at 30% 20%,#795c37,#3b2d20 57%,#241b14);border-color:#ae8a57;color:#f1cc91;box-shadow:var(--obs-gold-shadow),0 10px 24px #0009}
 .meter-power-area button.is-on{box-shadow:inset 0 1px 0 #d5ffe24a,0 8px 22px #0009,0 0 22px #90e3b32a}
 .favorite-star{background:transparent;box-shadow:none}.favorite-star[aria-pressed=true]{color:#f0c982;text-shadow:0 0 12px #e6b97455}
 .overview-room{background:var(--obs-raised);border-color:#4d494d;box-shadow:var(--obs-shadow)}
