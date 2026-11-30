@@ -232,6 +232,19 @@ pub(in crate::http) fn live_wifi(app:&App,c:&Connection,p:&Policy,user:&str)->st
         let fresh=fresh(app,c,d,false)?;
         d["profile"]["fresh"]=json!(fresh);
         if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
+        if fresh&&d["profile"]["kind"]=="smart_meter"{
+            let now=jiff::Timestamp::now().as_second();
+            if let (Some(start),Some(id))=(app.live_since,d["id"].as_str()){
+                if let Some((ts,values))=crate::cache::phase_live(c,id,start,now).map_err(internal)?{
+                    d["profile"]["phase_ts"]=json!(ts);
+                    for ((dp,label,unit),value) in [("6.voltage","Напряжение","V"),("6.current","Ток","A"),("6.power","Мощность","W")].into_iter().zip(values){
+                        let metric=json!({"dp":dp,"label":label,"unit":unit,"value":value,"source_ts":ts});
+                        d["profile"]["metrics"].as_array_mut().expect("metrics").push(metric.clone());
+                        d["profile"]["summary_metrics"].as_array_mut().expect("summary").push(metric);
+                    }
+                }
+            }
+        }
         if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["profile"]["relay"].as_bool(),d["source_key"].as_str()){
             d["pilot"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
         }
