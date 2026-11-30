@@ -171,13 +171,13 @@ pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<
     Ok(dps)
 }
 /// Read a fresh status followed by an explicit DP6 report request, never CONTROL.
-pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>)->std::result::Result<Value,&'static str>{
+pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,probe_phase:bool)->std::result::Result<Value,&'static str>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
     let addr=SocketAddr::V4(SocketAddrV4::new(address,6668));
     let s=Session::connect(addr,v,key).map_err(|_|"connection_or_handshake_failed")?;
-    read_sys_session(s)
+    read_sys_session(s,probe_phase)
 }
-fn read_sys_session(mut s:Session)->std::result::Result<Value,&'static str>{
+fn read_sys_session(mut s:Session,probe_phase:bool)->std::result::Result<Value,&'static str>{
     let v=s.version;
     s.send(16,b"{}",false).map_err(|_|"query_failed")?;
     let deadline=Instant::now()+TIMEOUT;
@@ -193,6 +193,7 @@ fn read_sys_session(mut s:Session)->std::result::Result<Value,&'static str>{
     let mut dp=parsed_dps(v,&first.payload,None).map_err(|_|"invalid_status_reply")?;
     if dp.get("6").and_then(crate::sampling::phase).is_some(){return Ok(dp)}
     dp.as_object_mut().ok_or("invalid_status_reply")?.remove("6");
+    if !probe_phase{return Ok(dp)}
     let Some(relay)=dp.get("16").and_then(Value::as_bool)else{return Ok(dp)};
     if s.send(18,br#"{"dpId":[6]}"#,false).is_err(){return Ok(dp)}
     let deadline=Instant::now()+std::time::Duration::from_millis(1500);
@@ -491,9 +492,33 @@ mod tests{
                     reply(&mut tcp,v,&session,53,8,&serde_json::to_vec(&report).unwrap());
                 });
                 let s=Session::connect(addr,v,Zeroizing::new(KEY)).unwrap();
-                let got=read_sys_session(s).unwrap();
+                let got=read_sys_session(s,true).unwrap();
                 assert_eq!(got["16"],true);
                 if changed{assert!(got.get("6").is_none())}else{assert_eq!(got["6"],raw)}
+                server.join().unwrap();
+            }
+        }
+    }
+    #[test]fn sys_without_optional_probe_keeps_status_and_accepts_direct_phase(){
+        use base64ct::{Base64,Encoding};
+        for v in [Version::V34,Version::V35]{
+            for direct in [false,true]{
+                let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+                let raw=Base64::encode_string(&[0x08,0xfc,0,0x04,0xe2,0,0x01,0x1c]);let phase=raw.clone();
+                let server=thread::spawn(move||{
+                    let(mut tcp,_)=listener.accept().unwrap();tcp.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    let session=simulated_handshake(&mut tcp,v);
+                    assert_eq!(receive_request(&mut tcp,v,&session).command,16);
+                    let mut body=json!({"dps":{"16":true,"1":100}});
+                    if direct{body["dps"]["6"]=json!(phase);}
+                    reply(&mut tcp,v,&session,50,16,&serde_json::to_vec(&body).unwrap());
+                    let mut extra=[0u8;1];
+                    assert_eq!(std::io::Read::read(&mut tcp,&mut extra).unwrap(),0,"must not send optional request");
+                });
+                let s=Session::connect(addr,v,Zeroizing::new(KEY)).unwrap();
+                let got=read_sys_session(s,false).unwrap();
+                assert_eq!(got["16"],true);
+                if direct{assert_eq!(got["6"],raw)}else{assert!(got.get("6").is_none())}
                 server.join().unwrap();
             }
         }
