@@ -128,3 +128,34 @@ pub fn web_release(dir:&Path,key:&Path,verify_bytes:bool)->Result<WebRelease>{
     }
     Ok(m)
 }
+
+
+// A second, operator-provisioned public key is exclusively for GitHub releases.
+// Never fetch trust material from a release. Keep the existing local trust.
+pub fn web_release_trusted(dir:&Path,key:&Path,verify_bytes:bool)->Result<WebRelease>{
+    web_release(dir,key,verify_bytes).or_else(|error|{
+        if key.file_name().and_then(|v|v.to_str())!=Some("trusted.key"){return Err(error)}
+        web_release(dir,&key.with_file_name("github-trusted.key"),verify_bytes)
+    })
+}
+
+#[cfg(test)]mod github_trust_tests{
+    use super::*;
+    use ring::{signature::{Ed25519KeyPair,KeyPair},rand::SystemRandom};
+    #[test]fn github_key_is_separate_and_no_downgrade(){
+        let d=std::env::temp_dir().join(format!("tuya-github-trust-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
+        std::fs::create_dir(&d).unwrap();
+        let k=Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
+        let other=Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
+        let local=d.join("trusted.key");let remote=d.join("github-trusted.key");
+        std::fs::write(&local,other.public_key().as_ref()).unwrap();std::fs::write(&remote,k.public_key().as_ref()).unwrap();
+        let bytes=b"fixture archive";std::fs::write(d.join("package.tar.gz"),bytes).unwrap();
+        let m=|version:&str|serde_json::to_vec(&json!({"version":version,"commit":"0123456789abcdef0123456789abcdef01234567","architecture":std::env::consts::ARCH,"schema":crate::storage::SCHEMA_VERSION,"bytes":bytes.len(),"sha256":hex::encode(Sha256::digest(bytes))})).unwrap();
+        let raw=m("999.0.0");std::fs::write(d.join("ready.json"),&raw).unwrap();std::fs::write(d.join("ready.sig"),k.sign(&raw).as_ref()).unwrap();
+        assert!(web_release(&d,&local,true).is_err());assert!(web_release_trusted(&d,&local,true).is_ok());
+        std::fs::write(d.join("package.tar.gz"),b"tampered archive").unwrap();assert!(web_release_trusted(&d,&local,true).is_err());
+        std::fs::write(d.join("package.tar.gz"),bytes).unwrap();let raw=m(env!("CARGO_PKG_VERSION"));
+        std::fs::write(d.join("ready.json"),&raw).unwrap();std::fs::write(d.join("ready.sig"),k.sign(&raw).as_ref()).unwrap();
+        assert!(web_release_trusted(&d,&local,true).is_err());std::fs::remove_dir_all(d).unwrap();
+    }
+}

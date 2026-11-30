@@ -8,25 +8,59 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.ref }}
+  group: native-release
   cancel-in-progress: false
 jobs:
   draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
-      - name: Create draft only for a tagged release
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare draft for a new numeric version
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
           RELEASE_KEY: ${{ secrets.TUYASERVER_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          test -n "$RELEASE_KEY" || { echo 'Configure the Ed25519 release signing key first'; exit 1; }
+          version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' rust-core/Cargo.toml | head -1)
+          [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          tag=v$version
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            [[ $GITHUB_REF_NAME == "$tag" ]]
+          elif [[ $GITHUB_REF != refs/heads/main ]]; then
+            exit 0
+          fi
+          if [[ -z $RELEASE_KEY ]]; then
+            echo 'Release signing secret not configured; build/test only.'
+            if [[ $GITHUB_REF == refs/tags/* ]]; then exit 1; fi
+            exit 0
+          fi
+          umask 077
+          key=$(mktemp); trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$key"
           unset RELEASE_KEY
-          gh release create "$TAG" --repo "${{ github.repository }}" --verify-tag --draft --prerelease --title "TuyaServer $TAG" --notes "Native signed Linux packages; candidate."
+          expected=$(cat deploy/github-release-public.hex)
+          actual=$(openssl pkey -in "$key" -pubout -outform DER | tail -c32 | od -An -v -tx1 | tr -d ' \n')
+          [[ "$actual" == "$expected" ]] || { echo 'Signing secret does not match pinned GitHub public key'; exit 1; }
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish 2>/dev/null); then
+            if [[ $(jq -r .isDraft <<<"$release") == false ]]; then
+              echo 'Version already published; never overwrite it.'
+              exit 0
+            fi
+            [[ $(jq -r .targetCommitish <<<"$release") == "$GITHUB_SHA" ]] || { echo 'Existing draft refers to another commit; resolve it manually.'; exit 1; }
+          else
+            if ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null); then
+            [[ "$ref" == "$GITHUB_SHA" ]] || { echo 'Existing tag points to another commit'; exit 1; }
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "TuyaServer $tag" --notes "Tested, signed Linux packages. Install only after owner confirmation."
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
   build:
     needs: draft
     if: always() && (needs.draft.result == 'success' || needs.draft.result == 'skipped')
@@ -61,15 +95,16 @@ jobs:
           bash deploy/package.sh "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" "${{ matrix.arch }}" dist
           for script in install.sh deploy/tuyaserverctl deploy/package.sh deploy/native-maintenance.sh deploy/ci-install-smoke.sh deploy/web-update-user.sh deploy/web-update-system.sh; do bash -n "$script"; done
           node rust-core/tests/update_ui_smoke.js app/index.html
+          python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)
       - name: Clean systemd VM install and rollback test
         run: sudo env GITHUB_ACTIONS=true bash deploy/ci-install-smoke.sh "dist/tuyaserver-linux-${{ matrix.arch }}.tar.gz"
       - name: Sign and upload tested package into the draft release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: needs.draft.outputs.tag != ''
         env:
           RELEASE_KEY: ${{ secrets.TUYASERVER_RELEASE_SIGNING_KEY }}
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.draft.outputs.tag }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
@@ -78,13 +113,19 @@ jobs:
           key=$(mktemp); trap 'rm -f "$key"' EXIT
           printf '%s\n' "$RELEASE_KEY" > "$key"
           unset RELEASE_KEY
+          [[ $(openssl pkey -in "$key" -pubout -outform DER | tail -c32 | od -An -v -tx1 | tr -d ' \n') == "$(cat deploy/github-release-public.hex)" ]]
           f="dist/tuyaserver-linux-$ARCH.tar.gz"
           test "v$(tar -xOzf "$f" VERSION)" = "$TAG"
+          test "$(tar -xOzf "$f" ARCH)" = "$ARCH"
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           openssl pkeyutl -sign -rawin -inkey "$key" -in "$f" -out "$f.sig"
-          gh release upload "$TAG" "$f" "$f.sig" "$f.sha256" --repo "${{ github.repository }}"
+          python3 deploy/github-release-manifest.py "$f" "${TAG#v}" "$GITHUB_SHA" "$ARCH"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in "$f.manifest.json" -out "$f.manifest.sig"
+          test "$(stat -c %s "$f.manifest.sig")" = 64
+          gh release upload "$TAG" "$f" "$f.sig" "$f.sha256" "$f.manifest.json" "$f.manifest.sig" --clobber --repo "$GITHUB_REPOSITORY"
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: needs.draft.outputs.tag != ''
+    needs: [draft, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -92,12 +133,12 @@ jobs:
       - name: Publish only after both architectures pass
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.draft.outputs.tag }}
         run: |
           set -euo pipefail
           for arch in x86_64 aarch64; do
-            for suffix in tar.gz tar.gz.sig tar.gz.sha256; do
+            for suffix in tar.gz tar.gz.sig tar.gz.sha256 tar.gz.manifest.json tar.gz.manifest.sig; do
               gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -Fx "tuyaserver-linux-$arch.$suffix"
             done
           done
-          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --prerelease=false --latest

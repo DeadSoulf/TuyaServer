@@ -10,9 +10,9 @@ struct Release { tag_name:String, draft:bool, prerelease:bool, assets:Vec<Asset>
 struct Asset { name:String, state:String, size:u64 }
 fn describe(rows:&[Release],current:&str,arch:&str)->Checked{
     let installed=crate::maintenance::version(current).ok_or("Некорректная установленная версия")?;
-    let mut valid=rows.iter().filter(|r|!r.draft).filter_map(|r|{
+    let mut valid=rows.iter().filter(|r|!r.draft&&!r.prerelease).filter_map(|r|{
         let tag=r.tag_name.strip_prefix('v')?;
-        let v=crate::maintenance::version(tag)?;
+        let v=crate::maintenance::version(tag)?;if v[3]!=u32::MAX{return None}
         Some((v,r,tag))
     }).collect::<Vec<_>>();
     valid.sort_unstable_by_key(|x|std::cmp::Reverse(x.0));
@@ -21,7 +21,7 @@ fn describe(rows:&[Release],current:&str,arch:&str)->Checked{
     };
     let package=format!("tuyaserver-linux-{arch}.tar.gz");
     let has=|name:&str,limit:u64|release.assets.iter().any(|a|a.name==name&&a.state=="uploaded"&&a.size>0&&a.size<=limit);
-    let available=matches!(arch,"x86_64"|"aarch64")&&has(&package,128*1024*1024)&&has(&format!("{package}.sig"),1024)&&has(&format!("{package}.sha256"),4096);
+    let available=matches!(arch,"x86_64"|"aarch64")&&has(&package,128*1024*1024)&&has(&format!("{package}.manifest.sig"),64)&&has(&format!("{package}.manifest.json"),4096);
     Ok(json!({"status":"ok","installed_version":current,"latest_version":tag,"prerelease":release.prerelease||tag.contains("-rc."),"newer":version>installed,"package_available":available,"install_available":false,"architecture":arch,"release_url":format!("https://github.com/DeadSoulf/TuyaServer/releases/tag/v{tag}")}))
 }
 fn fetch()->Checked{
@@ -65,7 +65,7 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     use super::*;
     fn release(tag:&str,draft:bool,pre:bool,complete:bool)->Release{
         let mut assets=vec![Asset{name:"tuyaserver-linux-x86_64.tar.gz".into(),state:"uploaded".into(),size:1024}];
-        if complete{for suffix in [".sig",".sha256"]{assets.push(Asset{name:format!("tuyaserver-linux-x86_64.tar.gz{suffix}"),state:"uploaded".into(),size:64})}}
+        if complete{for suffix in [".manifest.sig",".manifest.json"]{assets.push(Asset{name:format!("tuyaserver-linux-x86_64.tar.gz{suffix}"),state:"uploaded".into(),size:64})}}
         Release{tag_name:tag.into(),draft,prerelease:pre,assets}
     }
     #[test]fn empty_and_drafts_are_not_updates(){
@@ -77,7 +77,7 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     #[test]fn version_order_and_assets_are_distinct(){
         let rows=[release("v0.99.9",false,false,true),release("v0.99.10-rc.2",false,true,false),release("v0.99.10-rc.1",false,true,true),release("v9.0.0",true,false,true)];
         let r=describe(&rows,"0.99.9","x86_64").unwrap();
-        assert_eq!(r["latest_version"],"0.99.10-rc.2");assert_eq!(r["newer"],true);assert_eq!(r["prerelease"],true);assert_eq!(r["package_available"],false);assert_eq!(r["install_available"],false);
+        assert_eq!(r["latest_version"],"0.99.9");assert_eq!(r["newer"],false);assert_eq!(r["prerelease"],false);assert_eq!(r["package_available"],true);assert_eq!(r["install_available"],false);
         let stable=[release("v0.99.10",false,false,true)];
         assert_eq!(describe(&stable,"0.99.10-rc.2","x86_64").unwrap()["package_available"],true);
         assert_eq!(describe(&stable,"0.99.10","x86_64").unwrap()["newer"],false);
@@ -89,7 +89,7 @@ fn staged(app:&App,verify:bool)->Option<crate::maintenance::WebRelease>{
     if !app.production||!app.admin_write||app.write_serial.is_none(){return None}
     let dir=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_STAGE")?);
     let key=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_KEY")?);
-    crate::maintenance::web_release(&dir,&key,verify).ok()
+    crate::maintenance::web_release_trusted(&dir,&key,verify).ok()
 }
 // Expose only recognized maintenance stages, never arbitrary worker output.
 fn status_value(raw:&str)->Value{
@@ -128,8 +128,9 @@ pub(super) async fn staged_status(State(app):State<Shared>,h:HeaderMap)->ApiResu
         let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
         if !user.owner{return Err(denied())}
         let result=staged(app,false);
+        let source=if result.is_some() && std::env::var_os("TUYA_WEB_UPDATE_STAGE").zip(std::env::var_os("TUYA_WEB_UPDATE_KEY")).is_some_and(|(d,k)|crate::maintenance::web_release(std::path::Path::new(&d),&std::path::Path::new(&k).with_file_name("github-trusted.key"),false).is_ok()){"github"}else{"local_test"};
         let pending=app.db.parent().is_some_and(|p|p.join("web-update.request").exists());
-        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":"local_test","installed_version":env!("CARGO_PKG_VERSION"),"progress":worker_status()})))
+        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":source,"installed_version":env!("CARGO_PKG_VERSION"),"progress":worker_status()})))
     }).await
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -138,7 +139,7 @@ pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):
     work(app,move|app,db|{
         let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
         if !user.owner{return Err(denied())}
-        let m=staged(app,true).ok_or(ApiError(StatusCode::CONFLICT,"Подписанный тестовый пакет отсутствует или не прошёл проверку"))?;
+        let m=staged(app,true).ok_or(ApiError(StatusCode::CONFLICT,"Подписанный пакет отсутствует или не прошёл проверку"))?;
         if b.version!=m.version||b.commit!=m.commit||b.sha256!=m.sha256{return Err(ApiError(StatusCode::CONFLICT,"Пакет изменился; повторите проверку"))}
         let serial=app.write_serial.as_ref().ok_or_else(denied)?;
         let guard=serial.command(Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите позже"))?;

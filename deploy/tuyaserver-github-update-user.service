@@ -1,0 +1,10 @@
+[Unit]
+Description=Check and stage signed TuyaServer GitHub release (no installation)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/tuyaserver-web-update/github-update-fetch.py user
+TimeoutStartSec=240
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
