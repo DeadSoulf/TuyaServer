@@ -20,6 +20,12 @@ old=$("$bin" --version)
 verified=0
 switched=0
 success=0
+status(){
+ local tmp
+ tmp=$(mktemp "$base/.status.XXXXXXXX")
+ printf '%s\n' "$*" >"$tmp"
+ mv -Tf "$tmp" "$base/status"
+}
 health(){
  local v=$1 response i
  for ((i=0;i<30;i++));do
@@ -33,6 +39,7 @@ finish(){
  trap - EXIT
  if (( ! success ));then
   if ((verified));then
+   status rollback
    systemctl --user stop "$unit" || true
    if [[ $(systemctl --user show "$unit" -p MainPID --value) == 0 ]];then
     if ((switched));then
@@ -42,22 +49,23 @@ finish(){
      mv -Tf "$ui.restore" "$ui"
     fi
     systemctl --user reset-failed "$unit" || true
-    if systemctl --user start "$unit" && health "$old";then echo failed_previous_restored >"$base/status";else echo failed_service_unhealthy >"$base/status";fi
-   else echo failed_service_not_stopped >"$base/status";fi
-  else echo failed_verification_manual_restart_required >"$base/status";fi
+    if systemctl --user start "$unit" && health "$old";then status failed_previous_restored;else status failed_service_unhealthy;fi
+   else status failed_service_not_stopped;fi
+  else status failed_verification_manual_restart_required;fi
  fi
  rm -f "$request";rm -rf -- "$work"
  exit "$code"
 }
 trap finish EXIT
 trap 'exit 130' HUP INT TERM
-echo checking >"$base/status"
+status checking
 for f in ready.json ready.sig package.tar.gz;do [[ -f $base/stage/$f && ! -L $base/stage/$f ]];done
 [[ $(stat -c %s "$base/stage/package.tar.gz") -le 134217728 ]]
 install -m600 "$base/stage/ready.json" "$base/stage/ready.sig" "$base/stage/package.tar.gz" "$work/"
 token=$("$bin" verify-web-release "$work" "$base/trusted.key")
 [[ $(stat -c %s "$request") -le 256 && $(cat "$request") == "$token" ]]
 verified=1
+status verified
 read -r next commit digest <<<"$token"
 [[ $next =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service | sort)
@@ -70,11 +78,12 @@ for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenan
 chmod 700 "$p/tuyaserver-core"
 [[ $("$p/tuyaserver-core" --version) == "$next" ]]
 "$p/tuyaserver-core" check "$db" >/dev/null
+status backup
 backup=$(mktemp -d "$root/before-web-update.XXXXXXXX")
 cp -p "$bin" "$backup/tuyaserver-core"
 cp -p "$ui" "$backup/index.html"
 "$bin" backup "$db" "$backup/tuyaserver.sqlite3" >/dev/null
-echo switching >"$base/status"
+status switching
 sleep 2
 systemctl --user stop "$unit"
 [[ $(systemctl --user show "$unit" -p MainPID --value) == 0 ]]
@@ -83,8 +92,10 @@ install -m700 "$p/tuyaserver-core" "$root/tuyaserver-core.new"
 install -m600 "$p/index.html" "$ui.new"
 mv -Tf "$root/tuyaserver-core.new" "$bin"
 mv -Tf "$ui.new" "$ui"
+status restarting
 systemctl --user start "$unit"
+status healthcheck
 health "$next"
-printf 'installed %s %s\n' "$next" "$commit" >"$base/status"
+status installed "$next" "$commit"
 success=1
 echo "Installed $next; previous binary, UI and SQLite snapshot retained."

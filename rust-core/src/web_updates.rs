@@ -91,13 +91,45 @@ fn staged(app:&App,verify:bool)->Option<crate::maintenance::WebRelease>{
     let key=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_KEY")?);
     crate::maintenance::web_release(&dir,&key,verify).ok()
 }
+// Expose only recognized maintenance stages, never arbitrary worker output.
+fn status_value(raw:&str)->Value{
+    let mut fields=raw.split_whitespace();
+    let stage=fields.next().unwrap_or("");
+    match stage{
+        "ready"|"checking"|"verified"|"backup"|"switching"|"restarting"|"healthcheck"|"rollback"|"failed_previous_restored"|"failed_service_unhealthy"|"failed_service_not_stopped"|"failed_verification_manual_restart_required"=>{
+            if fields.next().is_none(){json!({"stage":stage})}else{json!({"stage":"unknown"})}
+        },
+        "installed"=>{
+            let v=fields.next().unwrap_or("");
+            let commit=fields.next().unwrap_or("");
+            if crate::maintenance::version(v).is_some()&&commit.len()==40&&commit.bytes().all(|b|b.is_ascii_hexdigit())&&fields.next().is_none(){
+                json!({"stage":"installed","version":v,"commit":commit})
+            }else{json!({"stage":"unknown"})}
+        },
+        _=>json!({"stage":"unknown"})
+    }
+}
+fn worker_status()->Value{
+    use std::io::Read;
+    let Some(dir)=std::env::var_os("TUYA_WEB_UPDATE_STAGE").map(std::path::PathBuf::from)else{return json!({"stage":"unknown"})};
+    let Some(parent)=dir.parent()else{return json!({"stage":"unknown"})};
+    let path=std::env::var_os("TUYA_WEB_UPDATE_STATUS").map(std::path::PathBuf::from).unwrap_or_else(||parent.join("status"));
+    let result=(||->Option<Value>{
+        let file=std::fs::File::from(rustix::fs::open(&path,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW|rustix::fs::OFlags::NONBLOCK|rustix::fs::OFlags::CLOEXEC,rustix::fs::Mode::empty()).ok()?);
+        if !file.metadata().ok()?.is_file(){return None}
+        let mut bytes=Vec::new();file.take(257).read_to_end(&mut bytes).ok()?;
+        if bytes.len()>256{return None}
+        Some(status_value(std::str::from_utf8(&bytes).ok()?))
+    })();
+    result.unwrap_or_else(||json!({"stage":"unknown"}))
+}
 pub(super) async fn staged_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
         let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
         if !user.owner{return Err(denied())}
         let result=staged(app,false);
         let pending=app.db.parent().is_some_and(|p|p.join("web-update.request").exists());
-        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":"local_test"})))
+        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":"local_test","installed_version":env!("CARGO_PKG_VERSION"),"progress":worker_status()})))
     }).await
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -126,4 +158,15 @@ pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):
         if published.is_err(){serial.unfreeze(&guard);return Err(ApiError(StatusCode::CONFLICT,"Запрос уже существует или недоступен"))}
         Ok(Json(json!({"accepted":true,"version":m.version})))
     }).await
+}
+
+#[cfg(test)]mod progress_tests{
+    use super::*;
+    #[test]fn status_is_allowlisted_and_bounded(){
+        assert_eq!(status_value("backup\n")["stage"],"backup");
+        assert_eq!(status_value("installed 0.99.6 0123456789abcdef0123456789abcdef01234567\n")["version"],"0.99.6");
+        for raw in ["installed 0.99.6 wrong","checking secret","unknown secret","installed invalid 0123456789abcdef0123456789abcdef01234567"]{
+            assert_eq!(status_value(raw),json!({"stage":"unknown"}));
+        }
+    }
 }
