@@ -9,15 +9,15 @@
 
 Для работы готовой сборки не нужны Python, Cargo или Docker. При необходимости установите перечисленные системные утилиты средствами пакетного менеджера вашей ОС. Автоматическая сборка пакетов musl настроена для обеих архитектур; совместимость с конкретными дистрибутивами должна быть подтверждена испытаниями.
 
-## 2. Установка на чистый Debian одной командой (временный режим локальной сборки)
+## 2. Установка на чистый Debian одной командой (локальная сборка)
 
-**Не нужно заранее устанавливать gh, Rust, Python, Docker или создавать базу.** На чистом Debian достаточно учётной записи root либо пользователя, знающего пароль root. Репозиторий приватный, а готовый подписанный релиз ещё не опубликован. Поэтому пока используется автоматическая локальная сборка из доверенных исходников. Понадобятся интернет, не менее 6 ГиБ свободного места в /var/tmp и GitHub fine-grained personal access token с правом Contents: Read-only только для TuyaServer. Введите токен в терминале, не в чат; ввод скрыт. Токен не передаётся компилятору и удаляется после скачивания.
+**Репозиторий публичный: токен GitHub и авторизация больше не нужны.** На чистом Debian требуется интернет, учётная запись root либо права sudo и не менее 6 ГиБ свободного места в /var/tmp. Предварительно устанавливать gh, curl, Rust, Python или Docker не нужно. Готового подписанного бинарного релиза пока нет, поэтому выполняется автоматическая сборка из исходников.
 
 ```bash
-su -s /bin/bash -c 'set -euo pipefail; umask 077; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; read -rsp "GitHub token (Contents: read): " token </dev/tty; echo; [[ $token =~ ^[A-Za-z0-9_]+$ ]] || exit 1; printf "Authorization: Bearer %s\n" "$token" > "$d/headers"; unset token; curl --proto "=https" --tlsv1.2 -fsSL --max-time 180 -H @"$d/headers" https://api.github.com/repos/DeadSoulf/TuyaServer/tarball/main -o "$d/source.tar.gz"; rm -f "$d/headers"; tar --wildcards -xOzf "$d/source.tar.gz" "*/deploy/bootstrap-debian.sh" > "$d/bootstrap.sh"; bash "$d/bootstrap.sh" "$d/source.tar.gz"'
+su -s /bin/bash -c 'set -euo pipefail; umask 077; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; apt-get update; apt-get install -y --no-install-recommends ca-certificates curl tar gzip; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL --retry 2 --max-time 180 https://api.github.com/repos/DeadSoulf/TuyaServer/tarball/df4d57e705e3df73b768a88cb3fabcfd74b6dedc -o "$d/source.tar.gz"; tar --wildcards -xOzf "$d/source.tar.gz" "*/deploy/bootstrap-debian.sh" > "$d/bootstrap.sh"; bash "$d/bootstrap.sh" "$d/source.tar.gz"'
 ```
 
-Команда использует актуальную ветку main; запускайте её только если доверяете текущим исходникам. Для воспроизводимости замените main в URL на проверенный SHA коммита. Если root-пароль не установлен, а sudo настроен, замените начальное `su -s /bin/bash -c` на `sudo bash -c`.
+Команда привязана к конкретному коммиту, а не к изменяемой ветке main. Используйте её только если доверяете исходникам проекта; загрузка выполняется по HTTPS. Если root-пароль не установлен, а sudo настроен, замените начальное `su -s /bin/bash -c` на `sudo bash -c`. На запрос системного пароля введите пароль локальной учётной записи root (или пароль пользователя при sudo), не токен GitHub.
 
 Загрузчик сам устанавливает системные зависимости, создаёт временного непривилегированного пользователя, скачивает Rust 1.100.1, собирает и тестирует ядро с Cargo.lock, упаковывает его и запускает штатный установщик. Временный компилятор и исходники удаляются. Если однозначно определён локальный приватный IPv4-маршрут, он сохраняется; иначе список сетей остаётся пустым. Управление физическими устройствами не включается автоматически.
 

@@ -1,7 +1,18 @@
 # TuyaServer
 
 Самостоятельная веб-панель мониторинга устройств Tuya, Zigbee и Яндекса.
-Текущая сохранённая рабочая версия: **0.8.2.13**.
+Кандидат нативной версии Rust: **0.99.2**. Старые версии Python оставлены для совместимости и истории.
+
+## Установка на чистый Debian одной командой
+
+Репозиторий публичный. Токен GitHub, `gh`, Python, Docker и заранее установленный Rust не нужны. Понадобятся пароль root (либо права sudo), интернет и не менее 6 ГиБ свободного места в `/var/tmp`.
+
+```bash
+su -s /bin/bash -c 'set -euo pipefail; umask 077; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; apt-get update; apt-get install -y --no-install-recommends ca-certificates curl tar gzip; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL --retry 2 --max-time 180 https://api.github.com/repos/DeadSoulf/TuyaServer/tarball/df4d57e705e3df73b768a88cb3fabcfd74b6dedc -o "$d/source.tar.gz"; tar --wildcards -xOzf "$d/source.tar.gz" "*/deploy/bootstrap-debian.sh" > "$d/bootstrap.sh"; bash "$d/bootstrap.sh" "$d/source.tar.gz"'
+```
+
+При настроенном sudo можно заменить начальное `su -s /bin/bash -c` на `sudo bash -c`. Команда скачивает проверяемый по SHA исходный снимок, автоматически устанавливает зависимости и собирает Rust. После успешного запуска будут выведены HTTPS-адрес и первоначальный пароль. Это кандидат установщика, полный цикл на чистом Debian ещё не подтверждён. Готовые подписанные бинарные релизы пока отсутствуют. [Подробная инструкция](docs/INSTALL_NATIVE.md).
+
 
 ## Возможности
 
@@ -15,7 +26,7 @@
 Физическое переключение реле требует стендовой проверки; по умолчанию управление отключено.
 Данные устройств и ключи не входят в репозиторий.
 
-## Установка на Debian / Linux
+## Архивная установка Python (старые версии, не для новой установки Rust)
 
 Требуется Python 3.13, Git и доступ к локальной сети устройств.
 Из каталога проекта:
