@@ -112,6 +112,17 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         assert filtered["prefs"]["groups"][0]["keys"]==[]
         assert filtered["revision"]==1
         req("/api/personal-preferences",{"revision":1,"prefs":prefs},wh,status=403)
+        req("/api/bulk-relays",status=401)
+        req("/api/bulk-relays",headers={"Authorization":"Bearer "+mobile},status=401)
+        assert req("/api/bulk-relays",headers=ah)[0]=={"enabled":False,"max_items":4,"candidates":[]}
+        assert req("/api/bulk-relays",headers=wh)[0]["candidates"]==[]
+        payload={"items":[{"source":"zigbee:synthetic/relay","expected":False}],"value":True}
+        req("/api/bulk-relays",payload,ah,status=403)
+        req("/api/bulk-relays",payload,wh,status=403)
+        req("/api/bulk-relays",payload,{**ah,"Origin":"https://evil.invalid"},status=403)
+        req("/api/bulk-relays",{"items":payload["items"]*2,"value":True},ah,status=400)
+        req("/api/bulk-relays",{"items":[{"source":"wifi:breaker","expected":False}],"value":True},ah,status=400)
+        print("BULK RELAYS PASS: disabled preview, no bearer access, CSRF, duplicate and breaker rejection")
         print("PERSONAL PREFS PASS: account isolation, CSRF, bearer rejection, revisions, ACL revocation, input validation")
     finally:
         p.terminate()
