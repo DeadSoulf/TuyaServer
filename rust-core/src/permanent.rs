@@ -132,7 +132,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             // An invalid compound rule must not stop the existing poller or notifications.
             {
                 let sp=tx.savepoint()?;
-                match crate::automation::compound_evaluate(&sp,epoch,&values){
+                match crate::automation::compound_evaluate(&sp,epoch,&values).and_then(|n|Ok(n+crate::scheduled::simulate_due(&sp,epoch,epoch_start)?)){
                     Ok(n)=>{sp.commit()?;alert_events+=n;},
                     Err(_)=>{sp.finish()?;compound_errors=compound_errors.saturating_add(1);}
                 }
