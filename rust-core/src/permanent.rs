@@ -84,7 +84,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
     let mut recovered=0u64;
     let alerts=std::env::var("TUYA_RUST_ALERTS").as_deref()==Ok("1");
-    let mut alert_at=None;let mut alert_events=0usize;
+    let mut alert_at=None;let mut alert_events=0usize;let mut compound_errors=0u64;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     let mut timing:BTreeMap<&str,Timing>=BTreeMap::new();
@@ -99,7 +99,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
-            value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());
+            value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());value["compound_errors"]=serde_json::json!(compound_errors);
             value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
@@ -121,7 +121,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         }
         if alerts&&alert_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(30)){
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
-            let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut values=crate::automation::alert_catalog_since(&tx,epoch,true,epoch_start)?;
             if std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1"){
                 if let Some(parent)=path.parent(){
@@ -129,6 +129,14 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
                 }
             }
             alert_events+=crate::automation::evaluate(&tx,epoch,&values)?;
+            // An invalid compound rule must not stop the existing poller or notifications.
+            {
+                let sp=tx.savepoint()?;
+                match crate::automation::compound_evaluate(&sp,epoch,&values){
+                    Ok(n)=>{sp.commit()?;alert_events+=n;},
+                    Err(_)=>{sp.finish()?;compound_errors=compound_errors.saturating_add(1);}
+                }
+            }
             tx.commit()?;alert_at=Some(now);
         }
         if now.duration_since(refreshed)>=Duration::from_secs(5){
@@ -205,6 +213,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     }
     let mut final_report=report(start.elapsed().as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
     final_report["by_kind_timing"]=serde_json::json!(&timing);final_report["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);final_report["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
+    final_report["compound_errors"]=serde_json::json!(compound_errors);
     final_report["status"]=serde_json::json!("stopped");final_report["kind"]=serde_json::json!("poll_final");
     if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=final_report.clone()}
     Ok(final_report)
