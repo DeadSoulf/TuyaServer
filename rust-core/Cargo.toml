@@ -1,6 +1,6 @@
 [package]
 name = "tuyaserver-core"
-version = "0.99.5"
+version = "0.99.6"
 edition = "2021"
 publish = false
 
