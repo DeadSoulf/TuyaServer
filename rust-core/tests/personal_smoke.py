@@ -144,6 +144,28 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/compound-alerts/remove",{"rule_id":rid},ah)
         assert not any(r["id"]==rid for r in req("/api/compound-alerts",headers=ah)[0]["rules"])
         print("COMPOUND ALERTS PASS: admin-only, CSRF, invalid rule rejection, save/test/toggle/remove, no hardware commands")
+        req("/api/action-schedules",status=401)
+        req("/api/action-schedules",headers=wh,status=403)
+        req("/api/action-schedules",headers={"Authorization":"Bearer "+mobile},status=401)
+        sched=req("/api/action-schedules",headers=ah)[0]
+        assert not sched["physical_enabled"] and sched["targets"]
+        target=sched["targets"][0]["source"]
+        rule={"id":None,"revision":None,"name":"Synthetic schedule","time":"08:00","target":target,"value":True,"enabled":True,"physical":False}
+        req("/api/action-schedules/save",rule,wh,status=403)
+        req("/api/action-schedules/save",rule,{**ah,"Origin":"https://evil.invalid"},status=403)
+        req("/api/action-schedules/save",{**rule,"physical":True},ah,status=403)
+        req("/api/action-schedules/save",{**rule,"time":"24:00"},ah,status=400)
+        req("/api/action-schedules/save",{**rule,"target":"wifi:breaker"},ah,status=400)
+        rid=req("/api/action-schedules/save",rule,ah)[0]["id"]
+        saved=next(r for r in req("/api/action-schedules",headers=ah)[0]["rules"] if r["id"]==rid)
+        assert saved["revision"]==1 and saved["enabled"] and not saved["physical"]
+        req("/api/action-schedules/save",{**rule,"id":rid,"revision":1,"enabled":False},ah)
+        req("/api/action-schedules/save",{**rule,"id":rid,"revision":1},ah,status=400)
+        saved=next(r for r in req("/api/action-schedules",headers=ah)[0]["rules"] if r["id"]==rid)
+        assert saved["revision"]==2 and not saved["enabled"]
+        req("/api/action-schedules/remove",{"rule_id":rid},ah)
+        assert not any(r["id"]==rid for r in req("/api/action-schedules",headers=ah)[0]["rules"])
+        print("ACTION SCHEDULES PASS: owner-only, CSRF, disabled physical mode, validation, revision, save/remove")
         print("PERSONAL PREFS PASS: account isolation, CSRF, bearer rejection, revisions, ACL revocation, input validation")
     finally:
         p.terminate()
