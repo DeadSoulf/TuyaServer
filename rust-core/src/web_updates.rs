@@ -113,12 +113,17 @@ pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):
         if !principal(app,db.connection(),&h)?.is_some_and(|u|u.owner){return Err(denied())}
         let path=app.db.parent().ok_or_else(denied)?.join("web-update.request");
         use std::{io::Write,os::unix::fs::OpenOptionsExt};
-        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)
+        let temporary=path.with_extension("request.tmp");
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)
             .map_err(|_|ApiError(StatusCode::CONFLICT,"Запрос уже создан или недоступен"))?;
-        serial.freeze(&guard);
         if file.write_all(m.token().as_bytes()).and_then(|_|file.sync_all()).is_err(){
-            let _=std::fs::remove_file(&path);serial.unfreeze(&guard);return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR,"Не удалось сохранить запрос"))
+            let _=std::fs::remove_file(&temporary);return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR,"Не удалось сохранить запрос"))
         }
+        drop(file);
+        serial.freeze(&guard);
+        let published=std::fs::hard_link(&temporary,&path);
+        let _=std::fs::remove_file(&temporary);
+        if published.is_err(){serial.unfreeze(&guard);return Err(ApiError(StatusCode::CONFLICT,"Запрос уже существует или недоступен"))}
         Ok(Json(json!({"accepted":true,"version":m.version})))
     }).await
 }
