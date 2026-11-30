@@ -1,20 +1,122 @@
-# TuyaServer native installation (candidate 0.99.2)
+# Установка TuyaServer на Linux (кандидат версии 0.99.2)
 
-Fresh Linux installation, systemd, x86-64 / ARM64. Runtime requires bash, curl, openssl, iproute2, GNU tar/coreutils, useradd/runuser and systemd; no Python, Cargo or Docker. Install those standard OS packages if absent. CI is configured to build musl packages; supported OS/architecture combinations still require actual installation testing.
+## 1. Требования
 
-The repository is private. Do not change its visibility or embed an access token in URLs. A release operator must configure an Ed25519 signing key as the GitHub Actions secret TUYASERVER_RELEASE_SIGNING_KEY and distribute its public key independently over a trusted channel. Generate signing material on an authorized, protected machine, not in the repository. Verify the tag and workflow result before distributing packages. Tag v0.99.2 triggers the release job after builds/tests. Unsigned artifacts are never installed.
+- Linux с systemd.
+- Архитектура процессора x86-64 или ARM64.
+- Стандартные системные утилиты: bash, curl, openssl, iproute2, GNU tar и coreutils, useradd и runuser.
+- Права администратора (sudo).
 
-Once a signed release exists, with authenticated gh and the independently obtained public key:
+Для работы готовой сборки не нужны Python, Cargo или Docker. При необходимости установите перечисленные системные утилиты средствами пакетного менеджера вашей ОС. Автоматическая сборка пакетов musl настроена для обеих архитектур; совместимость с конкретными дистрибутивами должна быть подтверждена испытаниями.
+
+## 2. Подготовка к выпуску
+
+Репозиторий приватный. Для скачивания потребуется авторизация через GitHub CLI (`gh`). Не размещайте токены доступа в URL и не меняйте видимость репозитория без отдельного решения владельца.
+
+Ответственный за выпуск должен настроить закрытый ключ подписи Ed25519 в секрете GitHub Actions `TUYASERVER_RELEASE_SIGNING_KEY`. Открытый ключ необходимо передать пользователям по независимому доверенному каналу. Создавайте ключи на защищённом компьютере, не добавляйте их в репозиторий.
+
+Тег `v0.99.2` запускает процесс сборки и публикации после тестов. Перед распространением проверьте тег и результат GitHub Actions. Неподписанные пакеты не устанавливаются.
+
+## 3. Установка одной командой
+
+**Команда станет доступна после публикации подписанного релиза.** Предварительно авторизуйтесь в `gh` и получите доверенный открытый ключ подписи.
 
 ```sh
 d=$(mktemp -d) && gh api 'repos/DeadSoulf/TuyaServer/contents/install.sh?ref=v0.99.2' --jq .content | base64 -d > "$d/install.sh" && bash "$d/install.sh" --version 0.99.2 --pubkey /path/to/trusted-release.pem --network YOUR_LAN_CIDR
 ```
 
-The command creates a private temporary directory; remove it after installation. Replace YOUR_LAN_CIDR with a canonical authorized IPv4 subnet; omit --network to start with no device access. Optional --host and --port (default 8080). The installer verifies the signed bundle again as root, refuses existing paths/port/service, creates a dedicated service user, initializes a new private SQLite DB and random credentials, installs HTTPS and enables systemd only after health succeeds. Initial admin password is printed once and retained in a root-only recovery file until the operator removes it. No automatic enabling of physical control. Trust the TLS certificate out of band, restrict access to LAN/VPN, and configure verified device profiles and allowlists explicitly.
+Замените `/path/to/trusted-release.pem` на путь к доверенному открытому ключу, а `YOUR_LAN_CIDR` — на разрешённую локальную IPv4-подсеть в формате CIDR. Если не указать `--network`, сервер запустится без доступа к устройствам. Необязательные параметры: `--host` и `--port` (по умолчанию 8080).
 
-Offline installation: `sudo bash install.sh --bundle /path/to/tuyaserver-linux-x86_64.tar.gz --pubkey /path/to/trusted-release.pem` (adjacent .sig required). The installer assumes an independently trusted copy of install.sh. Never run an unverified downloaded root script.
+Команда создаёт защищённый временный каталог; после установки его можно удалить. Запускайте установочный скрипт только из доверенного источника. Проверка подписи пакета не заменяет проверку самого скрипта.
 
-Commands: `tuyaserver status`, `start`, `stop`, `restart`, `logs`, `version`, `backup`, `uninstall --keep-data`. Backup contains SQLite, master key and configuration; not OAuth tokens. Backups are sensitive, keep private. Existing live controller must not be migrated automatically; use an explicit maintenance procedure. Manual signed offline updates: first stop the service when no command is in flight, then run `tuyaserver update /path/to/package.tar.gz` (adjacent signature required). It backs up data, checks schema and key compatibility, switches the release symlink, starts and checks HTTPS; health failure restores the previous release. `tuyaserver rollback` uses the previous release and retains current history. `tuyaserver restore /var/backups/tuyaserver/backup.XXXXXXXX --confirm` restores SQLite and master key only, preserves the full previous data directory and current configuration, and checks health. All three require the service to be stopped explicitly. Updated service unit formats or incompatible schemas require separate migration. The web update controls and migration of existing installations are subsequent work. No release key or private data are committed. No signed release or clean-host deployment is claimed until CI and real host tests succeed.
+### Что делает установщик
 
+1. Проверяет архитектуру и доступность порта, отсутствие существующих каталогов и службы TuyaServer.
+2. Проверяет подпись пакета, в том числе после получения прав администратора.
+3. Создаёт отдельного системного пользователя и необходимые каталоги.
+4. Инициализирует новую защищённую SQLite, мастер-ключ и случайный пароль администратора.
+5. Настраивает HTTPS и systemd.
+6. Запускает службу и проверяет её состояние. Автозапуск включается только после успешной проверки.
 
-CI on main builds and tests both architectures and performs a clean VM installation test with a disposable test key (including restore and failure-triggered rollback); it does not retain build artifacts. Tagged releases use a draft release, upload signed assets directly after each architecture passes, and publish only after both jobs succeed. A real release signing key and independently trusted public key are still required. Do not reuse CI test keys for releases.
+Первоначальный пароль администратора выводится при установке и сохраняется в файле `/etc/tuyaserver/initial-admin-password`, доступном только root. Сохраните пароль в безопасном месте и удалите этот файл после получения пароля. Установите доверие к TLS-сертификату по защищённому каналу, ограничьте доступ локальной сетью или VPN. Физическое управление не включается автоматически: необходимо отдельно настроить проверенные профили устройств и списки разрешений.
+
+## 4. Установка без доступа к GitHub
+
+Подготовьте подписанный архив соответствующей архитектуры, файл подписи `.sig` рядом с ним, доверенный открытый ключ и проверенную копию установщика:
+
+```sh
+sudo bash install.sh --bundle /path/to/tuyaserver-linux-x86_64.tar.gz --pubkey /path/to/trusted-release.pem
+```
+
+Для ARM64 используйте пакет соответствующей архитектуры. Не запускайте непроверенные скачанные скрипты с правами root.
+
+## 5. Управление сервером
+
+| Команда | Назначение |
+|---|---|
+| `tuyaserver status` | Состояние службы |
+| `tuyaserver start` | Запуск |
+| `tuyaserver stop` | Остановка |
+| `tuyaserver restart` | Перезапуск |
+| `tuyaserver logs` | Журнал |
+| `tuyaserver version` | Установленная версия |
+| `tuyaserver backup` | Создание резервной копии |
+| `tuyaserver update /path/to/package.tar.gz` | Установка подписанного обновления |
+| `tuyaserver rollback` | Возврат к предыдущей версии |
+| `tuyaserver restore /var/backups/tuyaserver/backup.XXXXXXXX --confirm` | Восстановление |
+| `tuyaserver uninstall --keep-data` | Удаление службы с сохранением данных |
+
+Операции обслуживания, требующие прав администратора, запрашивают sudo.
+
+## 6. Резервное копирование
+
+```sh
+tuyaserver backup
+```
+
+Резервная копия содержит SQLite, мастер-ключ и конфигурацию, но не OAuth-токены. Храните копии в защищённом месте: они содержат конфиденциальные данные.
+
+## 7. Обновление и откат
+
+Перед обслуживанием убедитесь, что физические команды управления не выполняются, затем остановите службу:
+
+```sh
+tuyaserver stop
+tuyaserver update /path/to/package.tar.gz
+```
+
+Рядом с архивом должен находиться файл подписи `.sig`. Установщик обновлений создаёт резервную копию, проверяет совместимость схемы базы данных и ключей, переключает ссылку на новый выпуск, запускает службу и проверяет HTTPS. При ошибке проверки возвращается предыдущий выпуск.
+
+Для ручного отката:
+
+```sh
+tuyaserver stop
+tuyaserver rollback
+```
+
+Откат сохраняет текущую историю базы данных. При изменении формата systemd-службы или несовместимой схемы базы необходима отдельная процедура миграции.
+
+## 8. Восстановление из резервной копии
+
+```sh
+tuyaserver stop
+tuyaserver restore /var/backups/tuyaserver/backup.XXXXXXXX --confirm
+```
+
+Восстанавливаются SQLite и мастер-ключ. Текущая конфигурация сохраняется, прежний каталог данных остаётся доступным, состояние службы проверяется после запуска. Подставьте фактический путь к резервной копии.
+
+Обновление, ручной откат и восстановление требуют предварительной явной остановки службы. Существующая рабочая установка не переносится автоматически.
+
+## 9. Сборка и испытания
+
+GitHub Actions в ветке `main` собирает и тестирует обе архитектуры. На чистых виртуальных машинах предусмотрены испытания установки с одноразовым тестовым ключом, восстановления и отката при ошибке. Обычные сборки не сохраняют архивы в хранилище Actions Artifacts.
+
+При создании тега формируется черновик релиза. После успешного испытания каждой архитектуры подписанные пакеты загружаются непосредственно в GitHub Releases. Публикация происходит только после прохождения обеих сборок.
+
+Для выпуска необходим настоящий ключ подписи и независимо полученный доверенный открытый ключ. Не используйте временные тестовые ключи для релизов.
+
+## 10. Текущие ограничения
+
+- Подписанный релиз и успешная установка на чистом сервере должны быть подтверждены результатами испытаний.
+- Обновление через веб-интерфейс и автоматический перенос существующей установки остаются следующими этапами разработки.
+- Закрытые ключи подписи и личные данные в репозиторий не добавляются.
