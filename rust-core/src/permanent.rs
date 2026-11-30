@@ -14,6 +14,17 @@ impl Timing{
             self.gaps=self.gaps.saturating_add(1);self.total_gap_ms=self.total_gap_ms.saturating_add(ms);self.max_gap_ms=self.max_gap_ms.max(ms);}
     }
 }
+// Optional phase queries that repeatedly yield no DP6 must not consume every
+// normal status cycle. A direct phase report is always accepted, even in cooldown.
+#[derive(Default)]
+struct PhaseRetry{next:BTreeMap<String,Instant>}
+impl PhaseRetry{
+    fn due(&self,source:&str,now:Instant)->bool{self.next.get(source).is_none_or(|t|now>=*t)}
+    fn observe(&mut self,source:&str,probe:bool,has_phase:bool,now:Instant){
+        if has_phase{self.next.remove(source);}else if probe{self.next.insert(source.to_owned(),now+Duration::from_secs(15));}
+    }
+    fn retain(&mut self,targets:&BTreeMap<String,Endpoint>){self.next.retain(|s,_|targets.contains_key(s));}
+}
 struct Endpoint{job:Job,did:String,address:Ipv4Addr,version:String,category:String,model:String,product:String,encrypted:Vec<u8>,cid:Option<String>}
 fn valid(s:&str,child:bool)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')||(child&&b==b':'))}
 fn inventory(db:&Storage,networks:&[Network])->Result<BTreeMap<String,Endpoint>>{
@@ -78,7 +89,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     let mut timing:BTreeMap<&str,Timing>=BTreeMap::new();
     let mut last_report=None;let mut last_log=None;let mut invalid_keys=0u64;
-    let mut phase_reports=0u64;
+    let mut phase_reports=0u64;let mut phase_retry=PhaseRetry::default();let(mut phase_probe_cycles,mut phase_status_cycles)=(0u64,0u64);
     let report=|elapsed:u64,ok:u64,failed:u64,stale:u64,invalid_keys:u64,phase_reports:u64,jobs:usize,recovered:u64,alert_events:usize,stats:&BTreeMap<&str,[u64;3]>|{
         serde_json::json!({"status":if ok==0{"waiting_for_confirmed_reads"}else{"running"},"uptime_seconds":elapsed,"successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"invalid_key_attempts":invalid_keys,"confirmed_phase_reports":phase_reports,"configured_jobs":jobs,"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats})
     };
@@ -89,7 +100,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
             value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());
-            value["by_kind_timing"]=serde_json::json!(&timing);
+            value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
                 println!("{}",serde_json::json!({"kind":"poll_progress","metrics":value}));
@@ -124,7 +135,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             if let Some(discovery)=&mut discovery{
                 if discovery.recover(&db,cache.writer(),&vault,networks)?{recovered+=1;}
             }
-            targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
+            targets=inventory(&db,networks)?;phase_retry.retain(&targets);poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
         }
         if serial.take_meter_refresh(){poll.refresh_meters(now)}
         let Some(j)=poll.next(now)else{drop(guard);thread::sleep(Duration::from_millis(100));continue};
@@ -165,9 +176,13 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
                 }
             }
             (Kind::Meter,Ok(key)) if e.model=="TO-Q-SYS-JWT"&&e.product=="npz3qtdolailwnw3"&&e.category=="dlq"=>{
-                match crate::tuya_tcp::read_sys_sample(e.address,&e.version,key){
+                let probe=phase_retry.due(&j.source,began);
+                if probe{phase_probe_cycles+=1}else{phase_status_cycles+=1}
+                match crate::tuya_tcp::read_sys_sample(e.address,&e.version,key,probe){
                     Ok(dp)=>{let applied=cache.apply(&id,Observation::SysFresh(&dp))?;
-                        if applied&&dp.get("6").and_then(crate::sampling::phase).is_some(){phase_reports+=1;}
+                        let has_phase=dp.get("6").and_then(crate::sampling::phase).is_some();
+                        phase_retry.observe(&j.source,probe,applied&&has_phase,Instant::now());
+                        if applied&&has_phase{phase_reports+=1;}
                         (true,applied)},
                     Err(_)=>(false,cache.apply(&id,Observation::LocalFailed)?),
                 }
@@ -189,7 +204,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         thread::sleep(Duration::from_millis(15)); // Give an explicit command a bounded opportunity to acquire the shared lock.
     }
     let mut final_report=report(start.elapsed().as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
-    final_report["by_kind_timing"]=serde_json::json!(&timing);
+    final_report["by_kind_timing"]=serde_json::json!(&timing);final_report["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);final_report["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
     final_report["status"]=serde_json::json!("stopped");final_report["kind"]=serde_json::json!("poll_final");
     if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=final_report.clone()}
     Ok(final_report)
@@ -199,6 +214,17 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn phase_cooldown_does_not_postpone_status_or_direct_reports(){
+        let mut p=PhaseRetry::default();let now=Instant::now();let s="wifi:sys";
+        assert!(p.due(s,now));p.observe(s,true,false,now);
+        assert!(!p.due(s,now+Duration::from_secs(1)));
+        p.observe(s,false,false,now+Duration::from_secs(5));
+        assert!(p.due(s,now+Duration::from_secs(15)));
+        p.observe(s,true,false,now+Duration::from_secs(15));
+        p.observe(s,false,true,now+Duration::from_secs(16));
+        assert!(p.due(s,now+Duration::from_secs(16)));
+    }
     #[test]
     fn timing_counts_success_gaps_separately(){
         let mut t=Timing::default();
