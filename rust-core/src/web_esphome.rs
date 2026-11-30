@@ -161,9 +161,21 @@ async fn native_add(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Native
 }
 async fn native_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
-        admin(app,db.connection(),&h)?;
+        let user=admin(app,db.connection(),&h)?;
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
-        let v=crate::esphome_store::listing(&tx,jiff::Timestamp::now().as_second()).map_err(internal)?;
+        let mut v=crate::esphome_store::listing(&tx,jiff::Timestamp::now().as_second()).map_err(internal)?;
+        for n in &mut v{
+            let id=n["id"].as_str().unwrap_or_default().to_owned();
+            let fresh=n["online"]==true&&app.live_since.is_some_and(|since|n["checked"].as_i64().is_some_and(|t|t>=since));
+            if !fresh{n["online"]=json!(false);}
+            if let Some(entities)=n["entities"].as_array_mut(){
+                for e in entities{
+                    if !fresh||app.live_since.is_none_or(|since|e["ts"].as_i64().is_none_or(|t|t<since)){e["value"]=Value::Null;}
+                    let permit=user.owner&&app.admin_write&&app.writes_allowed()&&fresh&&e["kind"]=="switch"&&e["value"].is_boolean()&&e["key"].as_str().is_some_and(|k|crate::esphome_store::switch_allowed(&id,k));
+                    e["switch_allowed"]=json!(permit);
+                }
+            }
+        }
         tx.commit().map_err(internal)?;
         Ok(Json(json!({"nodes":v,"max_nodes":crate::esphome_store::MAX_NODES})))
     }).await
@@ -182,7 +194,35 @@ async fn native_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<NativeR
         Ok(Json(json!({"ok":true})))
     }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/esphome/discover",post(scan)).route("/api/esphome/read",post(read)).route("/api/esphome/nodes",get(native_list).post(native_add)).route("/api/esphome/history",get(native_history)).route("/api/esphome/remove",post(native_remove))}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct NativeSwitch{id:String,key:String,expected:bool,value:bool}
+async fn native_switch(State(app):State<Shared>,h:HeaderMap,Json(b):Json<NativeSwitch>)->ApiResult{
+    work(app,move|app,db|{
+        let u=admin(app,db.connection(),&h)?;
+        if !u.owner||!app.admin_write||!crate::esphome_store::switch_allowed(&b.id,&b.key)||b.expected==b.value{return Err(denied())}
+        let since=app.live_since.ok_or_else(denied)?;
+        let _guard=app.write_guard()?;
+        let _io=crate::esphome_store::IO.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"ESPHome опрашивается; повторите вручную"))?;
+        let (address,port,token)=crate::esphome_store::switch_target(db.connection(),&b.id,&b.key,b.expected,jiff::Timestamp::now().as_second(),since).map_err(|_|ApiError(StatusCode::CONFLICT,"Состояние или разрешение изменилось"))?;
+        let ip:Ipv4Addr=address.parse().map_err(|_|invalid())?;
+        if !allowed(ip,&nets()?)||principal(app,db.connection(),&h)?.as_ref()!=Some(&u){return Err(denied())}
+        let vault=crate::vault::Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)?;
+        let key=vault.esphome_key(&token).map_err(internal)?;
+        // Record intent and invalidate cached state before the network attempt.
+        // This leaves no falsely confirmed state if transport or database fails.
+        let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+        let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+        tx.execute("UPDATE esphome_nodes SET online=0 WHERE id=?1",[&b.id]).map_err(internal)?;
+        tx.execute("INSERT INTO events(message) VALUES(?1)",[format!("ESPHome: ручная команда {} / {}",b.id,b.key)]).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        let r=crate::esphome_native::switch_once(ip,port,&key,crate::esphome_native::SwitchIntent{mac:&b.id,entity:&b.key,expected:b.expected,value:b.value});
+        let status=match r{Ok(true)=>"confirmed",Ok(false)=>"unconfirmed",Err(_)=>"rejected"};
+        // No automatic retry and no automation/actuator API exposure.
+        let _=cache.writer().execute("INSERT INTO events(message) VALUES(?1)",[format!("ESPHome: {} / {} — {status}",b.id,b.key)]);
+        Ok(Json(json!({"status":status,"automatic_retry":false})))
+    }).await
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/esphome/discover",post(scan)).route("/api/esphome/read",post(read)).route("/api/esphome/nodes",get(native_list).post(native_add)).route("/api/esphome/history",get(native_history)).route("/api/esphome/remove",post(native_remove)).route("/api/esphome/switch",post(native_switch))}
 #[cfg(test)]mod tests{
     use super::*;
     fn labels(s:&str)->Vec<u8>{let mut b=vec![];for l in s.split('.') {b.push(l.len() as u8);b.extend(l.as_bytes())}b.push(0);b}

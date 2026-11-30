@@ -77,6 +77,11 @@ try:
      # The only successful handshake registers the synthetic device.
      result=req('/api/esphome/nodes',b,admin)[0];assert result['components']==1
      node=result['id'];src='esphome:'+node
+     command={'id':node,'key':'0-42','expected':False,'value':True}
+     req('/api/esphome/switch',command,code=401)
+     req('/api/esphome/switch',command,viewer,403)
+     req('/api/esphome/switch',command,admin,403)
+     print('ESPHOME command rejected without explicit allowlist and owner permission')
      def snapshot():
       ns=req('/api/esphome/nodes',cookie=admin)[0]['nodes']
       assert len(ns)==1 and secret not in json.dumps(ns)

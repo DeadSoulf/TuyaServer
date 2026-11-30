@@ -2,7 +2,7 @@
 //! The existing UI is rendered from a trusted local asset; unsupported routes fail closed.
 use super::*;
 #[path="web_admin.rs"]mod administration;
-#[path="web_settings.rs"]mod settings;
+#[path="web_settings.rs"]pub(super) mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]mod registry;
 #[path="web_esphome.rs"]mod esphome;
@@ -146,7 +146,7 @@ async fn logout(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->std::
     r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_static("tuya_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"));
     Ok(r)
 }
-#[derive(Clone,Copy)]enum Read{Devices,Zigbee,Live,Favorites,Order,Preferences,Events,Users,Diagnostics,Energy,Climate,Yandex,Consumption}
+#[derive(Clone,Copy)]enum Read{Modules,Cost,Devices,Zigbee,Live,Favorites,Order,Preferences,Events,Users,Diagnostics,Energy,Climate,Yandex,Consumption}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     work(app,move|app,db|{
         // Session, role and resource projection all use a single SQLite read snapshot.
@@ -155,6 +155,8 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         if matches!(which,Read::Events|Read::Users|Read::Diagnostics)&&u.role!="admin"{return Err(denied())}
         let value=match which{
+            Read::Modules=>crate::modules::catalog(u.role=="admin"),
+            Read::Cost=>mobile::cost_in(&tx,&policy,&u.username,jiff::Timestamp::now().as_second())?,
             Read::Yandex=>cloud_admin::account(app,&tx,&u,&policy)?,
             Read::Consumption=>mobile::consumption_in(&tx,&policy,jiff::Timestamp::now().as_second())?,
             Read::Energy=>inventory::energy(&tx,&policy)?,
@@ -200,7 +202,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     }).await
 }
 macro_rules! handler{($name:ident,$v:ident)=>{async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v).await}}}
-handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);handler!(yandex,Yandex);
+handler!(modules,Modules);handler!(cost,Cost);handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);handler!(yandex,Yandex);
 async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
@@ -397,7 +399,7 @@ async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/ap
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/updates/staged",get(updates::staged_status)).route("/api/updates/install-staged",post(updates::install_staged)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
-        .route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
+        .route("/api/modules",get(modules)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))

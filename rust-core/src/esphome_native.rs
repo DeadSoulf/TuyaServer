@@ -5,7 +5,7 @@ use base64ct::{Base64,Encoding};
 use esphome_client::types::{self as t,EspHomeMessage as M};
 use serde::{Serialize,Deserialize};
 use serde_json::{Value,json};
-use std::{collections::BTreeMap,io::{Read,Write},net::{TcpStream,SocketAddr,Ipv4Addr},time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},io::{Read,Write},net::{TcpStream,SocketAddr,Ipv4Addr},time::{Duration,Instant}};
 use zeroize::Zeroizing;
 
 const LIMIT:usize=65535;
@@ -141,6 +141,13 @@ fn ingest(map:&mut BTreeMap<String,Entity>,m:M)->Result<bool>{
     }Ok(false)
 }
 pub(crate) fn snapshot(ip:Ipv4Addr,port:u16,key:&[u8])->Result<Snapshot>{
+    exchange(ip,port,key,None).map(|(s,_)|s)
+}
+pub(crate) struct SwitchIntent<'a>{pub mac:&'a str,pub entity:&'a str,pub expected:bool,pub value:bool}
+pub(crate) fn switch_once(ip:Ipv4Addr,port:u16,key:&[u8],intent:SwitchIntent<'_>)->Result<bool>{
+    exchange(ip,port,key,Some(intent)).map(|(_,confirmed)|confirmed)
+}
+fn exchange(ip:Ipv4Addr,port:u16,key:&[u8],intent:Option<SwitchIntent<'_>>)->Result<(Snapshot,bool)>{
     if key.len()!=32||port==0{bail!("invalid ESPHome connection")}
     let deadline=Instant::now()+Duration::from_secs(10);
     let mut s=TcpStream::connect_timeout(&SocketAddr::from((ip,port)),Duration::from_secs(2))?;
@@ -166,11 +173,19 @@ pub(crate) fn snapshot(ip:Ipv4Addr,port:u16,key:&[u8])->Result<Snapshot>{
     }
     send(&mut s,&mut c,M::DeviceInfoRequest(t::DeviceInfoRequest{}),deadline)?;
     send(&mut s,&mut c,M::ListEntitiesRequest(t::ListEntitiesRequest{}),deadline)?;
-    let mut info=None;let mut entries=BTreeMap::new();let mut done=false;
+    let mut info=None;let mut entries=BTreeMap::new();let mut eligible=BTreeSet::new();let mut done=false;
     for _ in 0..384{match recv(&mut s,&mut c,deadline)?{
         Some(M::DeviceInfoResponse(v))=>info=Some((bounded(&v.name,100),identity(&v.mac_address)?,bounded(&v.esphome_version,64))),
         Some(M::PingRequest(_))=>send(&mut s,&mut c,M::PingResponse(t::PingResponse{}),deadline)?,
-        Some(m)=>{if ingest(&mut entries,m)?{done=true}},
+        Some(m)=>{
+            if let M::ListEntitiesSwitchResponse(v)=&m{
+                // Do not offer diagnostic, configuration, restart or assumed-state switches.
+                if !v.assumed_state&&!v.disabled_by_default&&v.entity_category==0&&matches!(v.device_class.as_str(),""|"switch"|"outlet"){
+                    eligible.insert(entity_id(v.device_id,v.key));
+                }
+            }
+            if ingest(&mut entries,m)?{done=true}
+        },
         None=>{}
     }if done&&info.is_some(){break}}
     if !done{bail!("incomplete ESPHome list")}
@@ -181,13 +196,35 @@ pub(crate) fn snapshot(ip:Ipv4Addr,port:u16,key:&[u8])->Result<Snapshot>{
         if Instant::now()>=until{break}
         match recv(&mut s,&mut c,until){
             Ok(Some(M::PingRequest(_)))=>{send(&mut s,&mut c,M::PingResponse(t::PingResponse{}),until)?;},
-            Ok(Some(m))=>{ingest(&mut entries,m)?;},
+            Ok(Some(m))=>{ingest(&mut entries,m)?;
+                if intent.as_ref().is_some_and(|i|entries.get(i.entity).is_some_and(|e|e.value.is_boolean())){break}
+            },
             Ok(None)=>{},
-            Err(_)=>break
+            Err(_)=>{if intent.is_some(){bail!("ESPHome initial state unavailable")}break}
         }
     }
-    // No retry, no commands; dropping TCP ends the subscription.
-    Ok(Snapshot{name,mac,firmware,entities:entries.into_values().collect()})
+    let mut confirmed=false;
+    if let Some(cmd)=intent{
+        if cmd.mac!=mac||cmd.expected==cmd.value||!eligible.contains(cmd.entity)||
+            entries.get(cmd.entity).is_none_or(|e|e.kind!="switch"||e.value.as_bool()!=Some(cmd.expected)){
+            bail!("ESPHome switch identity, profile or expected state not confirmed")
+        }
+        let (d,k)=cmd.entity.split_once('-').ok_or_else(||anyhow::anyhow!("invalid switch key"))?;
+        let (device_id,key)=(d.parse::<u32>()?,k.parse::<u32>()?);
+        // No retry after a send attempt, including partial write or timeout.
+        let command_deadline=Instant::now()+Duration::from_secs(3);
+        if send(&mut s,&mut c,M::SwitchCommandRequest(t::SwitchCommandRequest{key,state:cmd.value,device_id}),command_deadline).is_ok(){
+            for _ in 0..128{
+                match recv(&mut s,&mut c,command_deadline){
+                    Ok(Some(M::SwitchStateResponse(v))) if v.device_id==device_id&&v.key==key&&v.state==cmd.value=>{confirmed=true;break},
+                    Ok(Some(M::PingRequest(_)))=>{if send(&mut s,&mut c,M::PingResponse(t::PingResponse{}),command_deadline).is_err(){break}},
+                    Ok(_)=>{},
+                    Err(_)=>break
+                }
+            }
+        }
+    }
+    Ok((Snapshot{name,mac,firmware,entities:entries.into_values().collect()},confirmed))
 }
 #[cfg(test)]
 mod tests{
@@ -199,9 +236,10 @@ mod tests{
     }
     // Independent Noise responder: verify that actual wire exchange succeeds,
     // fragmented encrypted frames are reassembled, and only read requests arrive.
-    #[test]fn encrypted_snapshot_and_wrong_key(){
+    #[test]fn encrypted_snapshot_wrong_key_and_switch_policy(){
         use std::net::TcpListener;
-        for wrong in [false,true]{
+        for mode in 0..6{
+            let wrong=mode==1;
             let l=TcpListener::bind("127.0.0.1:0").unwrap();let port=l.local_addr().unwrap().port();
             let server=std::thread::spawn(move||->Result<()>{
                 let(mut s,_)=l.accept()?;let end=Instant::now()+Duration::from_secs(8);
@@ -225,18 +263,30 @@ mod tests{
                 assert!(matches!(recv(&mut s,&mut c,end)?,Some(M::ListEntitiesRequest(_))));
                 send(&mut s,&mut c,M::DeviceInfoResponse(t::DeviceInfoResponse{name:"fixture".into(),mac_address:"AA:BB:CC:DD:EE:01".into(),esphome_version:"test".into(),..Default::default()}),end)?;
                 send(&mut s,&mut c,M::ListEntitiesSensorResponse(t::ListEntitiesSensorResponse{object_id:"power".into(),name:"Power".into(),key:42,unit_of_measurement:"W".into(),device_class:"power".into(),..Default::default()}),end)?;
-                send(&mut s,&mut c,M::ListEntitiesSwitchResponse(t::ListEntitiesSwitchResponse{object_id:"switch".into(),name:"Switch".into(),key:43,..Default::default()}),end)?;
+                send(&mut s,&mut c,M::ListEntitiesSwitchResponse(t::ListEntitiesSwitchResponse{object_id:"switch".into(),name:"Switch".into(),key:43,assumed_state:mode==4,..Default::default()}),end)?;
                 send(&mut s,&mut c,M::ListEntitiesDoneResponse(t::ListEntitiesDoneResponse{}),end)?;
                 assert!(matches!(recv(&mut s,&mut c,end)?,Some(M::SubscribeStatesRequest(_))));
                 send(&mut s,&mut c,M::PingRequest(t::PingRequest{}),end)?;
                 assert!(matches!(recv(&mut s,&mut c,end)?,Some(M::PingResponse(_))));
                 send(&mut s,&mut c,M::SensorStateResponse(t::SensorStateResponse{key:42,state:21.5,missing_state:false,device_id:0}),end)?;
                 send(&mut s,&mut c,M::SwitchStateResponse(t::SwitchStateResponse{key:43,state:true,device_id:0}),end)?;
+                if matches!(mode,2|5){
+                    let Some(M::SwitchCommandRequest(cmd))=recv(&mut s,&mut c,end)? else{bail!("expected exactly one command")};
+                    assert_eq!((cmd.device_id,cmd.key,cmd.state),(0,43,false));
+                    if mode==2{send(&mut s,&mut c,M::SwitchStateResponse(t::SwitchStateResponse{key:43,state:false,device_id:0}),end)?;}
+                }else if matches!(mode,3|4){
+                    assert!(recv(&mut s,&mut c,end).is_err(),"invalid command must not be sent");
+                }
                 Ok(())
             });
-            let v=snapshot(Ipv4Addr::LOCALHOST,port,&[if wrong{8}else{7};32]);
+            if mode<2{
+                let v=snapshot(Ipv4Addr::LOCALHOST,port,&[if wrong{8}else{7};32]);
+                if wrong{assert!(v.is_err())}else{let v=v.unwrap();assert_eq!(v.mac,"aabbccddee01");assert_eq!(v.entities.len(),2);assert_eq!(v.entities[0].value,21.5);assert_eq!(v.entities[1].value,true);}
+            }else{
+                let v=switch_once(Ipv4Addr::LOCALHOST,port,&[7;32],SwitchIntent{mac:"aabbccddee01",entity:"0-43",expected:mode!=3,value:mode==3});
+                match mode{2=>assert!(v.unwrap()),5=>assert!(!v.unwrap()),_=>assert!(v.is_err())}
+            }
             server.join().unwrap().unwrap();
-            if wrong{assert!(v.is_err())}else{let v=v.unwrap();assert_eq!(v.mac,"aabbccddee01");assert_eq!(v.entities.len(),2);assert_eq!(v.entities[0].value,21.5);assert_eq!(v.entities[1].value,true);}
         }
     }
     #[test]fn fragmented_frame_and_truncation(){

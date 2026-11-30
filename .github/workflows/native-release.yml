@@ -95,6 +95,7 @@ jobs:
           bash deploy/package.sh "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" "${{ matrix.arch }}" dist
           for script in install.sh deploy/tuyaserverctl deploy/package.sh deploy/native-maintenance.sh deploy/ci-install-smoke.sh deploy/web-update-user.sh deploy/web-update-system.sh; do bash -n "$script"; done
           node rust-core/tests/update_ui_smoke.js app/index.html
+          node rust-core/tests/map_fit_smoke.js app/index.html
           python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)
       - name: Clean systemd VM install and rollback test

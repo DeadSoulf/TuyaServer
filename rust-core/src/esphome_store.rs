@@ -7,6 +7,20 @@ use std::{collections::BTreeMap,net::Ipv4Addr,path::Path,sync::atomic::{AtomicBo
 use crate::{control::Network,esphome_native::{self as native,Snapshot},vault::Vault,cache::Cache,storage::Storage};
 
 pub(crate) const MAX_NODES:usize=16;
+pub(crate) static IO:std::sync::Mutex<()>=std::sync::Mutex::new(());
+pub(crate) fn switch_allowed(id:&str,key:&str)->bool{
+    std::env::var("TUYA_ESPHOME_SWITCHES").is_ok_and(|s|allowlisted(&s,id,key))
+}
+fn allowlisted(s:&str,id:&str,key:&str)->bool{
+    id_valid(id)&&entity_valid(key)&&s.len()<=4096&&s.split(',').any(|x|x.trim()==format!("{id}/{key}"))
+}
+pub(crate) fn switch_target(c:&Connection,id:&str,key:&str,expected:bool,now:i64,since:i64)->Result<(String,u16,Vec<u8>)>{
+    if !switch_allowed(id,key)||!exists(c)?{bail!("ESPHome switch not allowlisted")}
+    let (address,port,token,raw,ts,checked,online):(String,u16,Vec<u8>,Option<String>,i64,i64,bool)=c.query_row(
+        "SELECT n.address,n.port,n.key_token,e.value_json,e.ts,n.checked,n.online FROM esphome_nodes n JOIN esphome_entities e ON e.node=n.id WHERE n.id=?1 AND e.key=?2 AND e.kind='switch'",params![id,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+    if !online||ts<since||checked<since||!(now-FRESH..=now).contains(&ts)||!(now-FRESH..=now).contains(&checked)||raw.as_deref()!=Some(if expected{"true"}else{"false"}){bail!("ESPHome state is not fresh")}
+    Ok((address,port,token))
+}
 const FRESH:i64=180;
 const RETENTION:i64=30*86400;
 pub(crate) fn exists(c:&Connection)->Result<bool>{
@@ -87,12 +101,13 @@ pub(crate) fn alerts(c:&Connection,stamp:i64,live:bool,since:i64)->Result<Vec<Va
     let mut out=vec![];
     for n in listing(c,stamp)?{
         for e in n["entities"].as_array().into_iter().flatten(){
-            if e["kind"]!="sensor"&&e["kind"]!="number"{continue}
-            let v=e["value"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1e9&&live&&e["ts"].as_i64().is_some_and(|t|t>=since));
+            if !matches!(e["kind"].as_str(),Some("sensor"|"number"|"binary_sensor")){continue}
+            let v=if e["kind"]=="binary_sensor"{e["value"].as_bool().map(|b|if b{1.}else{0.})}else{e["value"].as_f64()};
+            let v=v.filter(|v|v.is_finite()&&v.abs()<=1e9&&live&&e["ts"].as_i64().is_some_and(|t|t>=since));
             use sha2::{Sha256,Digest};
             let signature=hex::encode(Sha256::digest(format!("{}|{}|{}",e["kind"],e["unit"],e["class"]).as_bytes()));
             let metric=format!("{}:{}",e["key"].as_str().unwrap_or_default(),&signature[..16]);
-            out.push(json!({"source":n["source_key"],"name":n["name"],"metric":metric,"label":e["name"],"unit":e["unit"],"value":v}));
+            out.push(json!({"source":n["source_key"],"name":n["name"],"metric":metric,"label":if e["kind"]=="binary_sensor"{json!(format!("{} (0/1)",e["name"].as_str().unwrap_or_default()))}else{e["name"].clone()},"unit":e["unit"],"value":v}));
         }
     }Ok(out)
 }
@@ -123,6 +138,7 @@ pub(crate) fn run(path:&Path,key:&Path,nets:&[Network],stop:&AtomicBool)->Result
         due.retain(|id,_|list.iter().any(|x|&x.0==id));
         let instant=Instant::now();
         if let Some((id,address,port,encrypted))=list.iter().filter(|(id,_,_,_)|due.get(id).is_none_or(|(t,_)|*t<=instant)).min_by_key(|(id,_,_,_)|due.get(id).map(|(t,_)|*t)){
+            let Ok(_io)=IO.try_lock()else{std::thread::sleep(Duration::from_millis(250));continue};
             let result=(||->Result<Snapshot>{let ip:Ipv4Addr=address.parse()?;if !allowed(ip,nets){bail!("ESPHome outside allowed networks")}let k=vault.esphome_key(encrypted)?;native::snapshot(ip,*port,&k)})();
             let stamp=now();
             let good=result.as_ref().is_ok_and(|s|s.mac==*id);
@@ -144,6 +160,12 @@ pub(crate) fn run(path:&Path,key:&Path,nets:&[Network],stop:&AtomicBool)->Result
 }
 #[cfg(test)]mod tests{
     use super::*;use crate::esphome_native::Entity;
+    #[test]fn switch_allowlist_requires_exact_node_and_entity(){
+        let id="aabbccddee01";
+        assert!(allowlisted("aabbccddee01/0-42, aabbccddee02/0-1",id,"0-42"));
+        for list in ["","*","aabbccddee01/*","aabbccddee01/0-420","aabbccddee02/0-42"]{assert!(!allowlisted(list,id,"0-42"));}
+        assert!(!allowlisted("bad/0-42","bad","0-42"));
+    }
     #[test]fn additive_registry_history_freshness_and_redaction(){
         let mut c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE alert_rules(source TEXT);").unwrap();
         assert!(listing(&c,1000).unwrap().is_empty());
@@ -155,6 +177,10 @@ pub(crate) fn run(path:&Path,key:&Path,nets:&[Network],stop:&AtomicBool)->Result
         assert_eq!(history(&c,&v.mac,"0-1",1,1000).unwrap()["points"][0]["value"],42.0);
         assert_eq!(alerts(&c,1001,true,999).unwrap()[0]["value"],42.0);
         assert!(alerts(&c,1001,true,1001).unwrap()[0]["value"].is_null());
+        c.execute("INSERT INTO esphome_entities VALUES('aabbccddee01','0-2','Contact','binary_sensor','','door','true',1000)",[]).unwrap();
+        let a=alerts(&c,1001,true,999).unwrap();
+        assert!(a.iter().any(|v|v["label"]=="Contact (0/1)"&&v["value"]==1.0));
+        assert!(alerts(&c,1301,true,999).unwrap().iter().all(|v|v["value"].is_null()));
         c.execute("INSERT INTO alert_rules VALUES('esphome:aabbccddee01')",[]).unwrap();assert!(remove(&c,&v.mac).is_err());
         c.execute("DELETE FROM alert_rules",[]).unwrap();assert!(remove(&c,&v.mac).unwrap());assert!(listing(&c,1000).unwrap().is_empty());
     }

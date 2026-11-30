@@ -273,6 +273,9 @@ fn prefs_row(c:&Connection,user:&str)->Result<(PersonalPrefs,i64)>{
     let row:Option<(String,i64)>=c.query_row("SELECT prefs_json,revision FROM obsidian_personal_preferences WHERE username=?1",[user],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     match row{Some((raw,rev))=>{let p:PersonalPrefs=serde_json::from_str(&raw)?;if rev<=0||!prefs_shape(&p){anyhow::bail!("Invalid stored personal preferences")}Ok((p,rev))},None=>Ok((PersonalPrefs::default(),0))}
 }
+pub(in crate::http) fn saved_tariff(c:&Connection,user:&str)->Result<(Option<f64>,String)>{
+    let (prefs,_)=prefs_row(c,user)?;Ok((prefs.tariff.value,prefs.tariff.currency))
+}
 fn prefs_visible(app:&App,c:&Connection,u:&PublicAccount)->std::result::Result<(BTreeSet<String>,BTreeSet<String>),ApiError>{
     let p=Policy::load(c,&u.username).map_err(internal)?;
     let wifi=inventory::wifi(c,&p)?;let zig=inventory::zigbee(c,&p)?;

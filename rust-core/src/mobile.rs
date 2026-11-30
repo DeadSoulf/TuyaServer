@@ -45,6 +45,27 @@ pub(super) fn consumption_in(c:&Connection,p:&Policy,end:i64)->std::result::Resu
     }
     Ok(json!({"timezone":zone,"devices":out}))
 }
+// A single current tariff applied to confirmed consumption, not a bill or
+// historical tariff reconstruction. Never sum parent and child meters.
+pub(super) fn cost_in(c:&Connection,p:&Policy,user:&str,end:i64)->std::result::Result<Value,ApiError>{
+    let (tariff,currency)=web::settings::saved_tariff(c,user).map_err(internal)?;
+    let mut data=consumption_in(c,p,end)?;
+    let root:Option<String>=c.query_row("SELECT root_id FROM energy_topology WHERE id=1",[],|r|r.get(0)).optional().map_err(internal)?.flatten();
+    let root=root.filter(|id|p.can_view(&format!("wifi:{id}"))&&data["devices"].as_array().is_some_and(|a|a.iter().any(|d|d["id"]==*id)));
+    for d in data["devices"].as_array_mut().expect("catalog"){
+        for k in ["today","month","year"]{
+            let period=&mut d["periods"][k];
+            let kwh=period["kwh"].as_f64().filter(|x|x.is_finite()&&*x>=0.&&period["count"].as_i64().unwrap_or(0)>0);
+            let cost=kwh.zip(tariff).map(|(a,b)|a*b).filter(|x|x.is_finite());
+            let elapsed=period["elapsed_seconds"].as_i64().unwrap_or(0);
+            let covered=period["covered_seconds"].as_i64().unwrap_or(0);
+            period["estimated_cost"]=json!(cost);
+            period["coverage_percent"]=if elapsed>0&&(0..=elapsed).contains(&covered){json!(100.*covered as f64/elapsed as f64)}else{Value::Null};
+        }
+    }
+    data["tariff"]=json!(tariff);data["currency"]=json!(currency);data["root_id"]=json!(root);data["estimate_only"]=json!(true);
+    Ok(data)
+}
 fn now()->Result<i64>{Ok(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())?)}
 pub(super) fn climate_in(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
     let mut local=web::inventory::climate(c,p)?;
@@ -71,7 +92,7 @@ pub(super) fn history_in(app:&App,c:&Connection,user:&str,domain:Domain,id:&str,
     }
     crate::history::history_in(c,user,domain,id,metric,period)
 }
-#[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate}
+#[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate,Modules,EspHome,Cost}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     let token=token(&h)?;
     work(app,move|app,db|{
@@ -79,6 +100,12 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let u=principal(app,&tx,&token)?;
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         let v=match which{
+            Read::Modules=>crate::modules::catalog(u.role=="admin"),
+            Read::EspHome=>{
+                if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+                json!({"nodes":crate::modules::esphome_nodes(&tx,true,app.live_since,now().map_err(internal)?).map_err(internal)?})
+            },
+            Read::Cost=>cost_in(&tx,&policy,&u.username,now().map_err(internal)?)?,
             Read::Devices=>{
                 let wifi=web::live_wifi(app,&tx,&policy,&u.username)?;
                 let zig=web::live_zigbee(app,&tx,&policy,&u.username)?;
@@ -95,8 +122,9 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                 }
                 let cloud=cloud(app,&tx,&u.username);let available=cloud.is_some();
                 if let Some(v)=cloud{if let Some(items)=v["devices"].as_array(){devices.extend(items.iter().cloned())}}
+                devices.extend(crate::modules::esphome_devices(&tx,u.role=="admin",app.live_since,now().map_err(internal)?).map_err(internal)?);
                 devices.sort_by(|a,b| (a["name"].as_str().unwrap_or("").to_lowercase(),a["id"].as_str()).cmp(&(b["name"].as_str().unwrap_or("").to_lowercase(),b["id"].as_str())));
-                json!({"devices":devices,"cloud_available":available,"timezone":tz_name(&tx).map_err(internal)?,"migration_preview":true})
+                json!({"devices":devices,"cloud_available":available,"timezone":tz_name(&tx).map_err(internal)?,"migration_preview":!app.production})
             }
             Read::Energy=>web::inventory::energy(&tx,&policy)?,
             Read::Consumption=>consumption_in(&tx,&policy,now().map_err(internal)?)?,
@@ -106,7 +134,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     }).await
 }
 macro_rules! handler{($n:ident,$v:ident)=>{async fn $n(State(a):State<Shared>,h:HeaderMap)->ApiResult{read(a,h,Read::$v).await}}}
-handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
+handler!(modules,Modules);handler!(esphome_nodes,EspHome);handler!(cost,Cost);handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::http) struct Favorite{source:String,enabled:bool}
@@ -166,8 +194,21 @@ pub(super) fn preference_lock(db:&Path,pilot:bool)->Result<Option<std::fs::File>
     let _=crate::cache::Cache::open(db)?;
     Ok(Some(lock))
 }
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct EspHistory{id:String,key:String,hours:i64}
+async fn esphome_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<EspHistory>)->ApiResult{
+    let token=token(&h)?;
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=principal(app,&tx,&token)?;
+        if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+        let id=q.id.strip_prefix("esphome:").filter(|_|crate::esphome_store::source_valid(&q.id)).ok_or(ApiError(StatusCode::BAD_REQUEST,"Некорректный узел"))?;
+        let data=crate::esphome_store::history(&tx,id,&q.key,q.hours,now().map_err(internal)?).map_err(|_|ApiError(StatusCode::BAD_REQUEST,"История ESPHome недоступна"))?;
+        tx.commit().map_err(internal)?;Ok(Json(data))
+    }).await
+}
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+    Router::new().route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
         .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
         .route("/api/v1/favorites",post(favorite_save))
 }

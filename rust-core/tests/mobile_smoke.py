@@ -20,6 +20,21 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         owner_favorites=c.execute("SELECT source FROM device_favorites ORDER BY source").fetchall()
         zig=c.execute("SELECT COUNT(*) FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id WHERE d.category='wg2'").fetchone()[0]
         cloud_count=c.execute("SELECT count(*) FROM yandex_visible").fetchone()[0]
+        # Isolated synthetic ESPHome registry; no real device address or key.
+        c.execute("DROP TABLE IF EXISTS esphome_samples");c.execute("DROP TABLE IF EXISTS esphome_entities");c.execute("DROP TABLE IF EXISTS esphome_nodes")
+        c.executescript("""
+        CREATE TABLE esphome_nodes(id TEXT PRIMARY KEY,address TEXT,port INTEGER,key_token BLOB,name TEXT,firmware TEXT,online INTEGER,checked INTEGER);
+        CREATE TABLE esphome_entities(node TEXT,key TEXT,name TEXT,kind TEXT,unit TEXT,class TEXT,value_json TEXT,ts INTEGER,PRIMARY KEY(node,key));
+        CREATE TABLE esphome_samples(node TEXT,key TEXT,unit TEXT,class TEXT,ts INTEGER,value REAL);
+        CREATE TABLE IF NOT EXISTS obsidian_personal_preferences(username TEXT PRIMARY KEY,prefs_json TEXT NOT NULL,revision INTEGER NOT NULL);
+        """)
+        stamp=int(time.time());esp="esphome:aabbccddee01"
+        c.execute("INSERT INTO esphome_nodes VALUES(?,?,?,?,?,?,?,?)",(esp[8:],"192.0.2.10",6053,b"synthetic-secret","Fixture ESPHome","fixture",1,stamp))
+        c.execute("INSERT INTO esphome_entities VALUES(?,?,?,?,?,?,?,?)",(esp[8:],"0-42","Power","sensor","W","power","42.0",stamp))
+        c.execute("INSERT INTO esphome_samples VALUES(?,?,?,?,?,?)",(esp[8:],"0-42","W","power",stamp-10,42.0))
+        for name,tariff in [("admin",2.0),(user,3.0)]:
+            prefs=json.dumps(dict(groups=[],tariff=dict(value=tariff,currency="UAH"),limits={},widgets=[]))
+            c.execute("INSERT INTO obsidian_personal_preferences VALUES(?,?,1) ON CONFLICT(username) DO UPDATE SET prefs_json=excluded.prefs_json,revision=1",(name,prefs))
     db.chmod(0o600)
     cert=root/"cert.pem";key=root/"key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -61,6 +76,18 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         assert counts["wifi"]==len(ids) and counts["zigbee"]==zig
         if len(sys.argv)==5:assert full["cloud_available"] and counts["yandex"]==cloud_count
         else:assert not full["cloud_available"] and counts["yandex"]==0
+        assert len([d for d in full["devices"] if d["transport"]=="esphome"])==1
+        modules=req("modules",token=a);assert modules["contract_version"]==1
+        assert any(m["id"]=="esphome" for m in modules["modules"])
+        assert not any(m["id"]=="esphome" for m in req("modules",token=u)["modules"])
+        nodes=req("esphome/nodes",token=a)["nodes"];assert len(nodes)==1 and nodes[0]["id"]==esp
+        assert nodes[0]["entities"][0]["value"] is None and not nodes[0]["fresh"]
+        assert all(v not in json.dumps(nodes) for v in ["192.0.2.10","synthetic-secret","key_token","firmware"])
+        req("esphome/nodes",token=u,status=403)
+        hist="esphome/history?id="+esp+"&key=0-42&hours=1"
+        assert req(hist,token=a)["points"][0]["value"]==42.0
+        req(hist,token=u,status=403)
+        req("modules",status=401);req("energy/cost",status=401)
         for d in full["devices"]:
             assert set(d)=={"id","name","location","kind","transport","online","fresh","updated_at","metrics","relay","actions"}
             assert d["fresh"] is False and not d["actions"]["switch"]
@@ -105,6 +132,16 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
                     expected=c.execute("SELECT SUM(value),COALESCE(SUM(span_s),0),COUNT(*) FROM energy_samples WHERE device_id=? AND metric='usage' AND ts>=? AND ts<=? AND ts-span_s>=? AND span_s>=0",(dev["id"],start,end,start)).fetchone()
                 assert (period["kwh"] is None and expected[0] is None) or math.isclose(period["kwh"],expected[0],abs_tol=1e-9)
                 assert (period["covered_seconds"],period["count"])==expected[1:]
+        for token,tariff in [(a,2.0),(u,3.0)]:
+            cost=req("energy/cost",token=token)
+            assert cost["estimate_only"] and cost["tariff"]==tariff
+            if token==u:assert all("wifi:"+d["id"]==allowed for d in cost["devices"])
+            for d in cost["devices"]:
+                for period in d["periods"].values():
+                    v=period["kwh"];expected=period["estimated_cost"]
+                    if v is None or v<0 or not period["count"]:assert expected is None
+                    else:assert math.isclose(expected,v*tariff)
+                    if period["coverage_percent"] is not None:assert 0<=period["coverage_percent"]<=100
         restricted=req("energy/consumption",token=u)
         assert all("wifi:"+d["id"]==allowed for d in restricted["devices"])
         req("devices/switch",{"source":allowed,"expected":False,"value":True},u,403)

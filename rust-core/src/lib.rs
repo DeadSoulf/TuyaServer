@@ -32,6 +32,7 @@ mod sampling;
 mod discovery;
 mod esphome_native;
 mod esphome_store;
+mod modules;
 
 pub mod yandex;
 

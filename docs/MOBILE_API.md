@@ -20,3 +20,15 @@ Admin web POST /api/mobile-sessions/revoke (normal cookie+CSRF rules, empty JSON
 
 ## Access policy since v0.8.2.26
 Non-admins see only explicitly granted sources, including favorites and direct history endpoints. Control additionally requires operator role, a control grant, enabled mobile control and existing hardware allowlists. Newly discovered devices are hidden by default. Permission updates revoke the account's sessions. No administrative ACL editing through v1; use LAN web settings.
+
+## Расширения v1.1.2
+
+- GET /modules — версионированный перечень встроенных возможностей с фильтрацией по роли.
+- GET /esphome/nodes — только admin: узлы и компоненты без сетевых адресов, прошивок и ключей; устаревшие значения null.
+- GET /esphome/history?id=esphome:MAC&key=device_id-key&hours=24 — только admin; периоды 1/24/168/720 часов.
+- GET /devices — включает ESPHome у администраторов, transport=esphome, действия управления отключены.
+- GET /energy/cost — потребление и оценка стоимости по сохранённому персональному тарифу,
+  estimate_only, covered_seconds, elapsed_seconds, coverage_percent; root_id только если доступен пользователю.
+  Тариф применяется ко всему выбранному периоду, это не расчёт исторического тарифа или счёт поставщика.
+  Основной ввод и дочерние счётчики не складываются.
+- Мобильный интерфейс браузера использует существующий PWA и HTTPS-сессию; отдельный Android APK не создаётся.
