@@ -264,8 +264,32 @@ mod tests {
         let five = login("admin");
         sessions.state().unwrap().sessions.get_mut(&fingerprint(&five)).unwrap().expires = Instant::now();
         assert!(sessions.principal(&db, &five).unwrap().is_none());
-        for _ in 0..3 { assert!(matches!(sessions.login(&db, "admin", "wrong").unwrap(), LoginResult::Invalid)); }
+        // Password hashing may take longer than a login-rate window in debug builds.
+        // Verify the limiter independently of the time spent in scrypt.
+        sessions.state().unwrap().attempts.clear();
+        assert!(matches!(sessions.login(&db, "admin", "wrong").unwrap(), LoginResult::Invalid));
+    }
+    #[test]
+    fn login_limit_and_expiry_do_not_depend_on_password_hash_speed() {
+        let sessions = Sessions::default();
+        let db = Connection::open_in_memory().unwrap();
+        // A limited request must return before looking up any account.
+        {
+            let mut state = sessions.state().unwrap();
+            let now = Instant::now();
+            state.attempts = std::iter::repeat(now).take(MAX_ATTEMPTS).collect();
+        }
         assert!(matches!(sessions.login(&db, "admin", "wrong").unwrap(), LoginResult::Limited));
+        assert!(matches!(sessions.login_for(&db, "admin", "wrong", Audience::Web).unwrap(), LoginResult::Limited));
+        {
+            let mut state = sessions.state().unwrap();
+            let expired = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+            state.attempts = std::iter::repeat(expired).take(MAX_ATTEMPTS).collect();
+        }
+        assert!(sessions.permit_login().unwrap());
+        assert_eq!(sessions.state().unwrap().attempts.len(), 1);
+        for _ in 1..MAX_ATTEMPTS { assert!(sessions.permit_login().unwrap()); }
+        assert!(!sessions.permit_login().unwrap());
     }
     #[test]
     fn rejects_bad_formats() {
