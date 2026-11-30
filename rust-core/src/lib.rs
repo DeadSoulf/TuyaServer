@@ -36,6 +36,7 @@ pub mod yandex;
 pub mod cloud_import;
 
 mod automation;
+mod scheduled;
 
 pub mod maintenance;
 
@@ -44,5 +45,3 @@ mod smartlife;
 mod scene_values;
 
 mod controller_lock;
-
-pub mod bootstrap;
