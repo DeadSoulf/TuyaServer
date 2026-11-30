@@ -75,26 +75,38 @@ async fn import(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Import>)->
         Ok(Json(json!({"imported":imported,"skipped":skipped})))
     }).await
 }
+fn scan_allowed(production:bool,admin_write:bool,role:&str,isolated:bool,preview_enabled:bool)->bool{
+    role=="admin"&&admin_write&&(production||isolated&&preview_enabled)
+}
+fn scan_access(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<crate::auth::PublicAccount,ApiError>{
+    let u=principal(app,c,h)?.ok_or_else(unauth)?;
+    if !scan_allowed(app.production,app.admin_write,&u.role,app.preference_lock.is_some()&&app.live_since.is_none(),
+        std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()==Ok("1")){return Err(denied())}
+    Ok(u)
+}
+fn scan_networks()->std::result::Result<Vec<Network>,ApiError>{
+    networks().map_err(|_|ApiError(StatusCode::BAD_REQUEST,"Настройте разрешённую локальную сеть (TUYA_NETWORKS)"))
+}
 async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
     work(app,move|app,db|{
-        let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
-        if u.role!="admin"||!app.admin_write||app.preference_lock.is_none()||app.live_since.is_some()||
-            std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()!=Ok("1"){return Err(denied())}
-        let data=crate::discovery::scan(&networks().map_err(|_|bad())?).map_err(|_|ApiError(StatusCode::CONFLICT,"Пассивный поиск недоступен"))?;
+        let u=scan_access(&app,db.connection(),&h)?;
+        let data=crate::discovery::scan(&scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
+        if principal(&app,db.connection(),&h)?.as_ref()!=Some(&u){return Err(denied())}
         Ok(Json(json!(data)))
     }).await
 }
 /// Accept only fresh passive advertisements observed by this server.
 async fn merge(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
     work(app,move|app,db|{
-        let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
-        if u.role!="admin"||!app.admin_write||app.preference_lock.is_none()||app.live_since.is_some()||
-            std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()!=Ok("1"){return Err(denied())}
-        let nets=networks().map_err(|_|bad())?;
-        let rows=crate::discovery::scan(&nets).map_err(|_|ApiError(StatusCode::CONFLICT,"Пассивный поиск недоступен"))?;
+        let u=scan_access(&app,db.connection(),&h)?;
+        if !app.writes_allowed(){return Err(denied())}
+        let nets=scan_networks()?;
+        let rows=crate::discovery::scan(&nets).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
+        // No controller lock during passive listening; serialize only the registry transaction.
+        let _guard=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
-        if principal(app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
+        if principal(&app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
         let added=merge_new(&tx,&rows,&nets).map_err(internal)?;
         tx.commit().map_err(internal)?;
         Ok(Json(json!({"found":rows.len(),"added":added,"recovered":0,"verified":false,"recovery":"authenticated background worker only"})))
@@ -112,6 +124,14 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn production_discovery_admin_only(){
+        assert!(scan_allowed(true,true,"admin",false,false));
+        assert!(!scan_allowed(true,true,"viewer",false,true));
+        assert!(!scan_allowed(true,false,"admin",false,true));
+        assert!(!scan_allowed(false,true,"admin",true,false));
+        assert!(!scan_allowed(false,true,"admin",false,true));
+        assert!(scan_allowed(false,true,"admin",true,true));
+    }
     #[test]fn merge_never_overwrites_or_assigns_keys(){
         let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT); INSERT INTO devices VALUES('known','known','wifi','192.0.2.2','3.4',X'01','existing');").unwrap();
         let net=[Network::parse("192.0.2.0/24").unwrap()];

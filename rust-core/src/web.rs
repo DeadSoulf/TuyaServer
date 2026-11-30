@@ -5,6 +5,7 @@ use super::*;
 #[path="web_settings.rs"]mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]mod registry;
+#[path="web_esphome.rs"]mod esphome;
 #[path="web_station.rs"]mod station;
 #[path="web_diagnostics.rs"]pub(super) mod diagnostics;
 #[path="web_cloud.rs"]mod cloud_admin;
@@ -402,7 +403,7 @@ pub(super) fn routes()->Router<Shared>{
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
         .route("/api/bulk-relays",get(bulk_get).post(bulk_switch)).route("/api/devices/{id}/switch",post(wifi_switch)).route("/api/zigbee/{id}/relay-switch",post(zig_switch))
         .merge(administration::routes())
-        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes()).merge(station::routes()).merge(diagnostics::routes()).merge(cloud_admin::routes())
+        .merge(settings::routes()).merge(energy_admin::routes()).merge(registry::routes()).merge(esphome::routes()).merge(station::routes()).merge(diagnostics::routes()).merge(cloud_admin::routes())
         .fallback(unsupported)
 }
 #[path="web_inventory.rs"]pub(super) mod inventory;

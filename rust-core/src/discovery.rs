@@ -80,7 +80,7 @@ impl Discovery{
 /// Passive scan only. Advertisements are untrusted; do not register devices.
 pub(crate) fn scan(networks:&[Network])->Result<Vec<Value>>{
     let sockets=Discovery::open()?.sockets;
-    let end=Instant::now()+Duration::from_secs(3);let mut result=BTreeMap::new();let mut conflicts=std::collections::BTreeSet::new();
+    let end=Instant::now()+Duration::from_secs(8);let mut result=BTreeMap::new();let mut conflicts=std::collections::BTreeSet::new();
     let mut buf=[0u8;1501];
     while Instant::now()<end{
         for s in &sockets{
