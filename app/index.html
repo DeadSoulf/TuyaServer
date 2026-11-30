@@ -1313,7 +1313,7 @@ $('obsCompoundSave').onclick=()=>{
 setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('alerts').hidden&&!document.hidden)obsCompoundLoad(false)},30000);
 
 
-let obsScheduleData={rules:[],targets:[],runs:[]},obsScheduleEdit=null,obsScheduleBusy=false,obsScheduleSeq=0;
+let obsScheduleData={rules:[],targets:[],runs:[]},obsScheduleEdit=null,obsScheduleRevision=null,obsScheduleBusy=false,obsScheduleSeq=0;
 function obsScheduleAllowed(){return isAdmin()&&activeUser?.owner===true}
 function obsScheduleMode(){
  const t=obsScheduleData.targets.find(t=>t.source===$('obsScheduleTarget').value);
@@ -1323,13 +1323,13 @@ function obsScheduleMode(){
  $('obsScheduleMode').textContent=t?.physical_allowed?'Физическое действие доступно для выбранного реле. Включайте только для некритической нагрузки.':'Физические действия не разрешены для выбранного реле. Проверочный режим записывает событие в журнал, не отправляет команды.';
 }
 function obsScheduleReset(){
- obsScheduleEdit=null;$('obsScheduleName').value='';$('obsScheduleTime').value='08:00';$('obsScheduleValue').value='on';$('obsSchedulePhysical').value='no';$('obsScheduleEnabled').checked=true;
+ obsScheduleEdit=null;obsScheduleRevision=null;$('obsScheduleName').value='';$('obsScheduleTime').value='08:00';$('obsScheduleValue').value='on';$('obsSchedulePhysical').value='no';$('obsScheduleEnabled').checked=true;
  $('obsScheduleSave').textContent='Создать расписание';obsScheduleMode();
 }
 function obsScheduleRender(d){
- const sel=$('obsScheduleTarget'),prev=sel.value;sel.replaceChildren();
+ const sel=$('obsScheduleTarget'),prev=sel.value;sel.replaceChildren();energyOption(sel,'','Выберите реле');
  for(const t of d.targets)energyOption(sel,t.source,t.name);
- if(d.targets.some(t=>t.source===prev))sel.value=prev;obsScheduleMode();
+ sel.value=d.targets.some(t=>t.source===prev)?prev:'';obsScheduleMode();
  $('obsScheduleZone').textContent=d.timezone||'';
  $('obsScheduleSave').disabled=obsScheduleBusy||!d.targets.length;
  const box=$('obsScheduleList'),log=$('obsScheduleRuns');box.replaceChildren();log.replaceChildren();
@@ -1337,11 +1337,11 @@ function obsScheduleRender(d){
   const card=el('article',undefined,'preview-card'),target=d.targets.find(t=>t.source===r.target);
   card.append(el('strong',r.name),el('p',r.time+' · '+(target?.name||'Устройство недоступно')+' · '+(r.value?'Включить':'Выключить')),el('small',(r.enabled?'Активно':'Отключено')+' · '+(r.physical?'Физическое действие':'Проверочный запуск'),'subtle'));
   const actions=el('div',undefined,'view-buttons');
-  button(actions,'Изменить',async()=>{if(obsScheduleBusy)return;obsScheduleEdit=r.id;$('obsScheduleName').value=r.name;$('obsScheduleTime').value=r.time;sel.value=r.target;$('obsScheduleValue').value=r.value?'on':'off';$('obsSchedulePhysical').value=r.physical?'yes':'no';$('obsScheduleEnabled').checked=r.enabled;obsScheduleMode();$('obsScheduleSave').textContent='Сохранить изменения'});
+  button(actions,'Изменить',async()=>{if(obsScheduleBusy)return;obsScheduleEdit=r.id;obsScheduleRevision=r.revision;$('obsScheduleName').value=r.name;$('obsScheduleTime').value=r.time;sel.value=r.target;$('obsScheduleValue').value=r.value?'on':'off';$('obsSchedulePhysical').value=r.physical?'yes':'no';$('obsScheduleEnabled').checked=r.enabled;obsScheduleMode();$('obsScheduleSave').textContent='Сохранить изменения'});
   button(actions,'Удалить',async()=>{if(confirm('Удалить расписание?'))await obsScheduleAction('remove',{rule_id:r.id})});card.append(actions);box.append(card)
  }
  if(!box.children.length)box.append(el('p','Расписаний действий пока нет','subtle'));
- const statuses={simulated:'Проверочный запуск, команд нет',reserved:'Результат неизвестен; не повторяется',confirmed:'Подтверждено',stale_or_already_set:'Нет свежего состояния или уже установлено',busy:'Контроллер занят',changed:'Состояние изменилось',denied:'Запрещено',blocked:'Заблокировано',unconfirmed:'Не подтверждено'};
+ const statuses={simulated:'Проверочный запуск, команд нет',reserved:'Результат неизвестен; не повторяется',interrupted:'Прервано; расписание отключено',confirmed:'Подтверждено',stale_or_already_set:'Нет свежего состояния или уже установлено',busy:'Контроллер занят',changed:'Состояние изменилось',denied:'Запрещено',blocked:'Заблокировано',unconfirmed:'Не подтверждено'};
  for(const x of d.runs){const row=log.insertRow();cell(row,formatStamp(x.ts));cell(row,x.name);cell(row,x.physical?'Физический':'Проверочный');cell(row,statuses[x.status]||x.status)}
 }
 async function obsScheduleLoad(){
@@ -1361,7 +1361,7 @@ $('obsScheduleSave').onclick=()=>{
  const name=$('obsScheduleName').value.trim(),time=$('obsScheduleTime').value,target=$('obsScheduleTarget').value,physical=$('obsSchedulePhysical').value==='yes',value=$('obsScheduleValue').value==='on',enabled=$('obsScheduleEnabled').checked;
  if(!name||!time||!target){$('obsScheduleStatus').textContent='Укажите название, время и устройство';return}
  if(physical&&enabled&&!confirm('Разрешить ежедневное физическое '+(value?'включение':'выключение')+' выбранного реле в '+time+'?'))return;
- obsScheduleAction('save',{id:obsScheduleEdit,name,time,target,value,enabled,physical})
+ obsScheduleAction('save',{id:obsScheduleEdit,revision:obsScheduleRevision,name,time,target,value,enabled,physical})
 };
 setInterval(()=>{if(obsScheduleAllowed()&&!$('panel').hidden&&!$('alerts').hidden&&!document.hidden)obsScheduleLoad()},30000);
 
