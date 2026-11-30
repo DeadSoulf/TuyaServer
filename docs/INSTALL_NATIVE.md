@@ -1,4 +1,4 @@
-# Установка TuyaServer на Linux (кандидат версии 0.99.2)
+# Установка TuyaServer на Linux (базовая версия 1.0.0)
 
 ## 1. Требования
 
@@ -7,14 +7,14 @@
 - Стандартные системные утилиты: bash, curl, openssl, iproute2, GNU tar и coreutils, useradd и runuser.
 - Права администратора (root или sudo). Загрузчик для чистой ОС самостоятельно устанавливает зависимости.
 
-Для работы готовой сборки не нужны Python, Cargo или Docker. При необходимости установите перечисленные системные утилиты средствами пакетного менеджера вашей ОС. Автоматическая сборка пакетов musl настроена для обеих архитектур; совместимость с конкретными дистрибутивами должна быть подтверждена испытаниями.
+Для работы ядра не нужны Python, Cargo или Docker. Вспомогательные скрипты штатного веб-обновления используют системный Python 3; удалять его из ОС не следует. При необходимости установите перечисленные системные утилиты средствами пакетного менеджера вашей ОС. Автоматическая сборка пакетов musl настроена для обеих архитектур; совместимость с конкретными дистрибутивами должна быть подтверждена испытаниями.
 
 ## 2. Установка на чистый Debian одной командой (локальная сборка)
 
 **Репозиторий публичный: токен GitHub и авторизация больше не нужны.** На чистом Debian требуется интернет, учётная запись root либо права sudo и не менее 6 ГиБ свободного места в /var/tmp. Предварительно устанавливать gh, curl, Rust, Python или Docker не нужно. Готового подписанного бинарного релиза пока нет, поэтому выполняется автоматическая сборка из исходников.
 
 ```bash
-su -s /bin/bash -c 'set -euo pipefail; umask 077; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; apt-get update; apt-get install -y --no-install-recommends ca-certificates curl tar gzip; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL --retry 2 --max-time 180 https://api.github.com/repos/DeadSoulf/TuyaServer/tarball/df4d57e705e3df73b768a88cb3fabcfd74b6dedc -o "$d/source.tar.gz"; tar --wildcards -xOzf "$d/source.tar.gz" "*/deploy/bootstrap-debian.sh" > "$d/bootstrap.sh"; bash "$d/bootstrap.sh" "$d/source.tar.gz"'
+su -s /bin/bash -c 'set -euo pipefail; umask 077; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; apt-get update; apt-get install -y --no-install-recommends ca-certificates curl tar gzip; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL --retry 2 --max-time 180 https://api.github.com/repos/DeadSoulf/TuyaServer/tarball/e8dfd23d0f18c78a6f5719335d225497951fdf5d -o "$d/source.tar.gz"; tar --wildcards -xOzf "$d/source.tar.gz" "*/deploy/bootstrap-debian.sh" > "$d/bootstrap.sh"; bash "$d/bootstrap.sh" "$d/source.tar.gz"'
 ```
 
 Команда привязана к конкретному коммиту, а не к изменяемой ветке main. Используйте её только если доверяете исходникам проекта; загрузка выполняется по HTTPS. Если root-пароль не установлен, а sudo настроен, замените начальное `su -s /bin/bash -c` на `sudo bash -c`. На запрос системного пароля введите пароль локальной учётной записи root (или пароль пользователя при sudo), не токен GitHub.
@@ -116,5 +116,6 @@ GitHub Actions в ветке `main` собирает и тестирует об�
 ## 10. Текущие ограничения
 
 - Подписанный релиз и полный цикл нового загрузчика на чистом Debian должны быть подтверждены испытаниями.
-- Обновление через веб-интерфейс и автоматический перенос существующей установки остаются следующими этапами разработки.
+- Локальное подписанное веб-обновление проверено на двух установках; автоматический перенос произвольной старой установки не поддерживается.
+- Откат выполняется к предыдущей нативной версии Rust. Python-бэкенд удалён из текущей ветки.
 - Закрытые ключи подписи и личные данные в репозиторий не добавляются.
