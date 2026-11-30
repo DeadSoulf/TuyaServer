@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+unit=tuyaserver.service
+db=/var/lib/tuyaserver/data/tuyaserver.sqlite3
+bin=/opt/tuyaserver/current/tuyaserver-core
+case "${1:-status}" in
+ status) systemctl status "$unit" --no-pager ;;
+ logs) journalctl -u "$unit" -n "${2:-100}" --no-pager ;;
+ version) "$bin" --version ;;
+ start|stop|restart) sudo systemctl "$1" "$unit" ;;
+ backup)
+   if [[ $EUID != 0 ]]; then exec sudo "$0" "$@"; fi
+   umask 077
+   dir=$(mktemp -d /var/backups/tuyaserver/backup.XXXXXXXX)
+   # Native SQLite online backup; key is essential for decrypting Local Keys.
+   "$bin" backup "$db" "$dir/tuyaserver.sqlite3"
+   install -m600 /var/lib/tuyaserver/data/master.key "$dir/master.key"
+   install -m600 /etc/tuyaserver/server.env "$dir/server.env"
+   echo "Backup: $dir (database, master key and configuration; no OAuth tokens)"
+   ;;
+ uninstall)
+   if [[ $EUID != 0 ]]; then exec sudo "$0" "$@"; fi
+   [[ ${2:-} == --keep-data ]] || { echo 'Use uninstall --keep-data (preserves DB, keys and configuration)' >&2; exit 2; }
+   systemctl disable --now "$unit"
+   rm -f /etc/systemd/system/tuyaserver.service /usr/local/bin/tuyaserver
+   systemctl daemon-reload
+   echo 'Service removed. Program releases, configuration and all data retained.'
+   ;;
+ *) echo 'Usage: tuyaserver {start|stop|restart|status|logs|version|backup|uninstall --keep-data}' >&2; exit 2 ;;
+esac

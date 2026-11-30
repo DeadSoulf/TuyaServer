@@ -1,0 +1,26 @@
+[Unit]
+Description=TuyaServer native Rust controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=tuyaserver
+Group=tuyaserver
+EnvironmentFile=/etc/tuyaserver/server.env
+WorkingDirectory=/var/lib/tuyaserver
+ExecStart=/opt/tuyaserver/current/tuyaserver-core serve-production /var/lib/tuyaserver/data/tuyaserver.sqlite3 ${TUYA_PORT} /etc/tuyaserver/tls/cert.pem /etc/tuyaserver/tls/key.pem /var/lib/tuyaserver/data/master.key --exclusive
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tuyaserver
+
+[Install]
+WantedBy=multi-user.target

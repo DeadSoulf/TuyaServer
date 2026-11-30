@@ -234,7 +234,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     Storage::open(&db)?.check()?;
     let _=crate::vault::Vault::open(&vault)?;
     let networks=std::env::var("TUYA_NETWORKS")?.split(',').filter(|s|!s.trim().is_empty()).map(|s|crate::control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network"))).collect::<Result<Vec<_>>>()?;
-    if networks.is_empty(){anyhow::bail!("empty network allowlist")}
+    if networks.is_empty()&&!production{anyhow::bail!("empty network allowlist")}
     // Fail before contacting hardware if the TLS material or web asset is invalid.
     let _=axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert,&key).await?;
     if let Some(path)=std::env::var_os("TUYA_PREVIEW_WEB_UI"){let _=web::Web::open(std::path::Path::new(&path),port)?;}

@@ -57,7 +57,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut cache=Cache::open(path)?;
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
     let start=Instant::now();let epoch_start=jiff::Timestamp::now().as_second().saturating_add(1);let mut poll=Poller::default();let mut targets=inventory(&db,networks)?;
-    if targets.is_empty(){bail!("no configured targets")}
+    // A new production installation can start before devices are registered.
     poll.reconcile(targets.values().map(|e|e.job.clone()),start);
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
     let mut recovered=0u64;

@@ -133,3 +133,8 @@ TuyaServer — основной сервер совместимого обору
 ## Переход на Rust (ядро 0.1.0, этап 1)
 
 Начат перенос сервера TuyaServer на Rust. Новый код находится в `rust-core/`, старый Python-сервер v0.8.2.26 остаётся рабочим. Реализовано чтение SQLite схемы 22, проверка целостности, локальный реестр Wi-Fi/Zigbee и семейная политика доступа, чтение часового пояса и проверка обоих существующих форматов scrypt. Rust CLI работает с копией БД, не запускает сетевые слушатели и не управляет оборудованием. Сборка `cd rust-core && cargo build --release --locked`, тесты `cargo test --release --locked`, проверка `./target/release/tuyaserver-core check /path/to/snapshot.sqlite3`. [План миграции](docs/RUST_MIGRATION.md).
+
+
+## Native Rust installation
+
+See [native installation candidate and release requirements](docs/INSTALL_NATIVE.md). Existing installations are not replaced automatically.
