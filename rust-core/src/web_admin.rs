@@ -144,12 +144,44 @@ async fn smart_cancel(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)-
         Ok(Json(json!({"ok":true})))
     }).await
 }
+async fn schedule_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=principal(app,&tx,&h)?.ok_or_else(unauth)?;
+        if !u.owner||u.role!="admin"{return Err(denied())}
+        let mut v=crate::scheduled::listing(&tx).map_err(internal)?;
+        let allowed=if app.production&&app.admin_write&&app.write_serial.is_some()&&app.pilot.is_some(){crate::scheduled::allowed()}else{Default::default()};
+        let mut targets=crate::scheduled::catalog(&tx).map_err(internal)?;
+        for t in &mut targets{
+            let source=t["source"].as_str().unwrap_or("");
+            let allowed=allowed.contains(source)&&app.pilot.as_ref().is_some_and(|p|p.can_switch(&tx,&u.username,source,false).unwrap_or(false));
+            t["physical_allowed"]=json!(allowed);
+        }
+        v["targets"]=json!(targets);v["timezone"]=json!(a::timezone(&tx).map_err(internal)?);
+        v["physical_enabled"]=json!(!allowed.is_empty());tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
+async fn schedule_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<crate::scheduled::Rule>)->ApiResult{
+    super::settings::mutate(app,h,true,move|app,c,u|{
+        if !u.owner{return Err(denied())}
+        let allowed=app.production&&app.write_serial.is_some()&&crate::scheduled::allowed().contains(&b.target)&&app.pilot.as_ref().is_some_and(|p|p.can_switch(c,&u.username,&b.target,!b.value).unwrap_or(false));
+        if b.physical&&!allowed{return Err(denied())}
+        Ok(Json(crate::scheduled::save(c,b,allowed).map_err(invalid)?))
+    }).await
+}
+async fn schedule_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<AlertId>)->ApiResult{
+    super::settings::mutate(app,h,true,move|_,c,u|{
+        if !u.owner{return Err(denied())}
+        Ok(Json(crate::scheduled::remove(c,b.rule_id).map_err(invalid)?))
+    }).await
+}
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/smartlife/start",post(smart_start)).route("/api/smartlife/finish",post(smart_finish)).route("/api/smartlife/cancel",post(smart_cancel)).route("/api/scenario-preview",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("scenario-preview".into()))))
         .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
         .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
         .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))
         .route("/api/compound-alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("compound-alerts".into()))))
+        .route("/api/action-schedules",get(schedule_list)).route("/api/action-schedules/save",post(schedule_save)).route("/api/action-schedules/remove",post(schedule_remove))
         .route("/api/compound-alerts/save",post(compound_save)).route("/api/compound-alerts/toggle",post(compound_toggle)).route("/api/compound-alerts/remove",post(compound_remove)).route("/api/compound-alerts/test",post(compound_test))
         .route("/api/alerts/catalog",get(alert_catalog)).route("/api/alerts/save",post(alert_save)).route("/api/alerts/toggle",post(alert_toggle)).route("/api/alerts/remove",post(alert_remove)).route("/api/alerts/ack",post(alert_ack))
         .route("/api/timezone",post(timezone_save)).route("/api/device-labels",post(label_save))
