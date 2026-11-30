@@ -228,8 +228,144 @@ pub(crate) fn cloud_alerts(c:&Connection,vault:&crate::vault::Vault,path:&std::p
     }
     Ok(out)
 }
+
+/* Compound notification rules. No transport, control permissions or commands. */
+#[derive(Clone,Debug,Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Clause{source:String,metric:String,op:String,threshold:f64,hysteresis:f64}
+#[derive(Clone,Debug,Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Compound{rule_id:Option<i64>,name:String,logic:String,conditions:Vec<Clause>,hold_seconds:i64,enabled:bool}
+fn compound_exists(c:&Connection)->Result<bool>{
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='compound_alert_rules')",[],|r|r.get(0))?)
+}
+fn compound_schema(c:&Connection)->Result<()>{
+    c.execute_batch("CREATE TABLE IF NOT EXISTS compound_alert_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,definition TEXT NOT NULL,enabled INTEGER NOT NULL,pending_at INTEGER,active INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'waiting',evaluated_at INTEGER); CREATE TABLE IF NOT EXISTS compound_alert_events(id INTEGER PRIMARY KEY AUTOINCREMENT,rule_id INTEGER NOT NULL,ts INTEGER NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,message TEXT NOT NULL)")?;Ok(())
+}
+fn compound_valid(r:&Compound,catalog:&[Value])->bool{
+    let mut seen=BTreeSet::new();
+    !r.name.trim().is_empty()&&r.name.chars().count()<=100&&!r.name.chars().any(char::is_control)&&
+    matches!(r.logic.as_str(),"and"|"or")&&(1..=8).contains(&r.conditions.len())&&(0..=86400).contains(&r.hold_seconds)&&
+    r.conditions.iter().all(|q|matches!(q.op.as_str(),"gt"|"lt")&&q.threshold.is_finite()&&q.threshold.abs()<=1e9&&
+        q.hysteresis.is_finite()&&(0. ..=1e9).contains(&q.hysteresis)&&seen.insert((&q.source,&q.metric))&&
+        catalog.iter().any(|v|v["source"]==q.source&&v["metric"]==q.metric))
+}
+pub(crate) fn compound_listing(c:&Connection)->Result<Value>{
+    if !compound_exists(c)?{return Ok(json!({"rules":[],"events":[],"mode":"notification_only"}))}
+    let mut rules=vec![];
+    for mut r in rows(c,"SELECT * FROM compound_alert_rules ORDER BY id")?{
+        let definition:Compound=serde_json::from_str(r["definition"].as_str().unwrap_or(""))?;
+        r.as_object_mut().unwrap().remove("definition");r["logic"]=json!(definition.logic);r["conditions"]=json!(definition.conditions);r["hold_seconds"]=json!(definition.hold_seconds);
+        rules.push(r);
+    }
+    Ok(json!({"rules":rules,"events":rows(c,"SELECT * FROM compound_alert_events ORDER BY id DESC LIMIT 100")?,"mode":"notification_only"}))
+}
+pub(crate) fn compound_save(c:&Connection,r:Compound,catalog:&[Value])->Result<Value>{
+    if !compound_valid(&r,catalog){bail!("invalid compound rule")}
+    compound_schema(c)?;
+    let definition=serde_json::to_string(&r)?;
+    let id=if let Some(id)=r.rule_id{
+        if c.execute("UPDATE compound_alert_rules SET name=?2,definition=?3,enabled=?4,pending_at=NULL,active=0,state='waiting',evaluated_at=NULL WHERE id=?1",params![id,r.name.trim(),definition,r.enabled])?!=1{bail!("unknown rule")}id
+    }else{
+        if c.query_row("SELECT count(*) FROM compound_alert_rules",[],|row|row.get::<_,i64>(0))?>=100{bail!("rule limit")}
+        c.execute("INSERT INTO compound_alert_rules(name,definition,enabled) VALUES(?1,?2,?3)",params![r.name.trim(),definition,r.enabled])?;c.last_insert_rowid()
+    };
+    Ok(json!({"id":id,"ok":true}))
+}
+pub(crate) fn compound_change(c:&Connection,id:i64,enabled:Option<bool>)->Result<Value>{
+    if !compound_exists(c)?{bail!("unknown rule")}
+    let n=if let Some(v)=enabled{c.execute("UPDATE compound_alert_rules SET enabled=?2,pending_at=NULL,active=0,state='waiting',evaluated_at=NULL WHERE id=?1",params![id,v])?}
+    else{c.execute("DELETE FROM compound_alert_rules WHERE id=?1",[id])?};
+    if n!=1{bail!("unknown rule")}Ok(json!({"ok":true}))
+}
+// Conservative three-valued logic: unknown never by itself activates a rule.
+// Hysteresis applies only while the complete rule is active.
+fn compound_hit(r:&Compound,active:bool,values:&[Value])->Option<bool>{
+    if r.conditions.is_empty()||!matches!(r.logic.as_str(),"and"|"or"){return None}
+    let mut unknown=false;
+    for q in &r.conditions{
+        let v=values.iter().find(|x|x["source"]==q.source&&x["metric"]==q.metric).and_then(|x|x["value"].as_f64()).filter(|v|v.is_finite());
+        let Some(v)=v else{unknown=true;continue};
+        let h=if active{q.hysteresis}else{0.};
+        let hit=match q.op.as_str(){"gt"=>v>q.threshold-h,"lt"=>v<q.threshold+h,_=>return None};
+        if r.logic=="and"&&!hit{return Some(false)}
+        if r.logic=="or"&&hit{return Some(true)}
+    }
+    if unknown{None}else{Some(r.logic=="and")}
+}
+pub(crate) fn compound_test(c:&Connection,id:i64,values:&[Value],now:i64)->Result<Value>{
+    if !compound_exists(c)?{bail!("unknown rule")}
+    let (name,raw):(String,String)=c.query_row("SELECT name,definition FROM compound_alert_rules WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let r:Compound=serde_json::from_str(&raw)?;
+    let hit=compound_hit(&r,false,values);
+    let state=match hit{Some(true)=>"matched",Some(false)=>"not_matched",None=>"unknown"};
+    c.execute("INSERT INTO compound_alert_events(rule_id,ts,name,kind,message) VALUES(?1,?2,?3,'test',?4)",params![id,now,name,state])?;
+    compound_prune(c)?;
+    Ok(json!({"state":state,"matched":hit,"commands_sent":0}))
+}
+fn compound_prune(c:&Connection)->Result<()>{
+    c.execute("DELETE FROM compound_alert_events WHERE id<(SELECT max(id)-1999 FROM compound_alert_events)",[])?;Ok(())
+}
+pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<usize>{
+    if !compound_exists(c)?{return Ok(0)}
+    let mut count=0;
+    for r in rows(c,"SELECT * FROM compound_alert_rules WHERE enabled=1 ORDER BY id")?{
+        let id=r["id"].as_i64().ok_or_else(||anyhow::anyhow!("invalid id"))?;
+        let rule:Compound=serde_json::from_str(r["definition"].as_str().unwrap_or(""))?;
+        let name=r["name"].as_str().unwrap_or("");
+        let mut active=r["active"]==1;
+        let mut pending=r["pending_at"].as_i64();
+        if r["evaluated_at"].as_i64().is_none_or(|t|t>now||now-t>90){pending=None;}
+        let state=match compound_hit(&rule,active,values){
+            Some(true)=>{
+                if !active{
+                    if pending.is_none_or(|t|t>now){pending=Some(now)}
+                    if now-pending.unwrap_or(now)>=rule.hold_seconds{
+                        count+=c.execute("INSERT INTO compound_alert_events(rule_id,ts,name,kind,message) VALUES(?1,?2,?3,'alert','Условия выполнены')",params![id,now,name])?;
+                        active=true;pending=None;
+                    }
+                }
+                if active{"active"}else{"pending"}
+            },
+            Some(false)=>{
+                if active{count+=c.execute("INSERT INTO compound_alert_events(rule_id,ts,name,kind,message) VALUES(?1,?2,?3,'recovery','Условия больше не выполнены')",params![id,now,name])?;}
+                active=false;pending=None;"normal"
+            },
+            None=>{pending=None;"unknown"}
+        };
+        c.execute("UPDATE compound_alert_rules SET pending_at=?2,active=?3,state=?4,evaluated_at=?5 WHERE id=?1",params![id,pending,active,state,now])?;
+    }
+    compound_prune(c)?;Ok(count)
+}
+
 #[cfg(test)]mod tests{
     use super::*;
+
+    #[test]fn compound_logic_hold_hysteresis_and_unknown(){
+        let c=Connection::open_in_memory().unwrap();
+        let clause=|metric:&str|Clause{source:"wifi:m".into(),metric:metric.into(),op:"gt".into(),threshold:10.,hysteresis:2.};
+        let values=|a:Option<f64>,b:Option<f64>|vec![json!({"source":"wifi:m","metric":"a","value":a}),json!({"source":"wifi:m","metric":"b","value":b})];
+        let mut rule=Compound{rule_id:None,name:"Test".into(),logic:"and".into(),conditions:vec![clause("a"),clause("b")],hold_seconds:60,enabled:true};
+        assert!(compound_valid(&rule,&values(None,None)));
+        assert_eq!(compound_hit(&rule,false,&values(Some(12.),None)),None);
+        assert_eq!(compound_hit(&rule,false,&values(Some(8.),None)),Some(false));
+        rule.logic="or".into();assert_eq!(compound_hit(&rule,false,&values(Some(12.),None)),Some(true));assert_eq!(compound_hit(&rule,false,&values(Some(8.),None)),None);
+        rule.logic="and".into();
+        assert_eq!(compound_listing(&c).unwrap()["rules"],json!([]));
+        let id=compound_save(&c,rule,&values(None,None)).unwrap()["id"].as_i64().unwrap();
+        assert_eq!(compound_evaluate(&c,100,&values(Some(12.),Some(12.))).unwrap(),0);
+        assert_eq!(compound_evaluate(&c,130,&values(Some(12.),None)).unwrap(),0);
+        assert_eq!(compound_evaluate(&c,160,&values(Some(12.),Some(12.))).unwrap(),0);
+        assert_eq!(compound_evaluate(&c,190,&values(Some(12.),Some(12.))).unwrap(),0);
+        assert_eq!(compound_evaluate(&c,220,&values(Some(12.),Some(12.))).unwrap(),1);
+        assert_eq!(compound_evaluate(&c,250,&values(Some(9.),Some(9.))).unwrap(),0);
+        assert_eq!(compound_evaluate(&c,280,&values(Some(8.),Some(9.))).unwrap(),1);
+        assert_eq!(compound_test(&c,id,&values(None,None),290).unwrap()["commands_sent"],0);
+        assert_eq!(compound_listing(&c).unwrap()["events"].as_array().unwrap().len(),3);
+        compound_change(&c,id,Some(false)).unwrap();assert_eq!(compound_evaluate(&c,320,&values(Some(12.),Some(12.))).unwrap(),0);
+        compound_change(&c,id,None).unwrap();assert_eq!(compound_listing(&c).unwrap()["rules"],json!([]));
+    }
+
     #[test]fn rules_hold_unknown_recovery_and_daily_dedupe(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE system_timezone(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE alert_rules(id INTEGER PRIMARY KEY,name TEXT,kind TEXT,source TEXT,metric TEXT,op TEXT,threshold REAL,hold_seconds INTEGER,daily_time TEXT,enabled INTEGER,pending_at INTEGER,active INTEGER DEFAULT 0,last_day TEXT,state TEXT,last_value REAL,evaluated_at INTEGER); CREATE TABLE alert_events(id INTEGER PRIMARY KEY,rule_id INTEGER,ts INTEGER,kind TEXT,message TEXT,acknowledged INTEGER DEFAULT 0); INSERT INTO alert_rules VALUES(1,'test','threshold','x','temp','gt',20,30,NULL,1,NULL,0,NULL,'waiting',NULL,NULL); INSERT INTO alert_rules VALUES(2,'daily','daily','','','',NULL,0,'00:00',1,NULL,0,NULL,'waiting',NULL,NULL);").unwrap();
