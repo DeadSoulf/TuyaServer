@@ -72,7 +72,8 @@ impl Cache{
                     }
                     data.as_object_mut().expect("object").remove("6");
                 }
-                tx.execute("UPDATE devices SET connection='online',checked_at=CURRENT_TIMESTAMP,last_seen=CURRENT_TIMESTAMP,dps=?2 WHERE id=?1",params![id.did,serde_json::to_string(&data)?])?;
+                // Use the observation timestamp for both cache and phase rows, even across a second boundary.
+                tx.execute("UPDATE devices SET connection='online',checked_at=datetime(?3,'unixepoch'),last_seen=datetime(?3,'unixepoch'),dps=?2 WHERE id=?1",params![id.did,serde_json::to_string(&data)?,ts])?;
                 crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
             }
             Observation::LocalFailed=>{
@@ -136,6 +137,8 @@ impl Cache{
         assert!(cache.apply(&id,Observation::SysFresh(&json!({"16":true,"6":raw}))).unwrap());
         let now:i64=db.query_row("SELECT unixepoch()",[],|r|r.get(0)).unwrap();
         let (phase_ts,phase)=phase_live(&db,"test",now-2,now).unwrap().unwrap();
+        assert_eq!(db.query_row("SELECT unixepoch(checked_at) FROM devices WHERE id='test'",[],|r|r.get::<_,i64>(0)).unwrap(),phase_ts);
+        assert_eq!(db.query_row("SELECT unixepoch(last_seen) FROM devices WHERE id='test'",[],|r|r.get::<_,i64>(0)).unwrap(),phase_ts);
         assert_eq!(phase,[230.,1.25,284.]);
         assert!(phase_live(&db,"test",phase_ts+1,now).unwrap().is_none());
         assert!(phase_live(&db,"test",phase_ts-1,phase_ts+16).unwrap().is_none());
