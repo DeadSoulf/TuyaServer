@@ -234,7 +234,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     Storage::open(&db)?.check()?;
     let _=crate::vault::Vault::open(&vault)?;
     let networks=std::env::var("TUYA_NETWORKS")?.split(',').filter(|s|!s.trim().is_empty()).map(|s|crate::control::Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network"))).collect::<Result<Vec<_>>>()?;
-    if networks.is_empty()&&!production{anyhow::bail!("empty network allowlist")}
+    if networks.is_empty(){anyhow::bail!("empty network allowlist")}
     // Fail before contacting hardware if the TLS material or web asset is invalid.
     let _=axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert,&key).await?;
     if let Some(path)=std::env::var_os("TUYA_PREVIEW_WEB_UI"){let _=web::Web::open(std::path::Path::new(&path),port)?;}
@@ -267,6 +267,13 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     let metrics=Arc::new(std::sync::Mutex::new(json!({"status":"starting"})));let report=metrics.clone();
     let flag=stop.clone();let copy=db.clone();
     let write_serial=if writes{Some(serial.clone())}else{None};
+    let scheduler=if production&&writes&&std::env::var("TUYA_PREVIEW_ADMIN_WRITE").as_deref()==Ok("1")&&pilot.is_some()&&!crate::scheduled::allowed().is_empty(){
+        let p=crate::control_pilot::Pilot::open_owned(&db,vault.clone(),serial.clone(),production)?;
+        let copy=db.clone();let lock=serial.clone();let stop=stop.clone();let start=jiff::Timestamp::now().as_second().saturating_add(1);
+        Some(tokio::task::spawn_blocking(move||{
+            if crate::scheduled::run(&copy,&p,&lock,&stop,start).is_err(){eprintln!("Schedule worker stopped: local execution unavailable")}
+        }))
+    }else{None};
     let mut worker=tokio::task::spawn_blocking(move||crate::permanent::run_owned(&copy,&vault,&networks,seconds,&flag,&serial,Some(&report)));
     let handle=axum_server::Handle::new();
     let live_since=jiff::Timestamp::now().as_second().saturating_add(1);
@@ -285,6 +292,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
             r.and_then(|_|poll.map_err(anyhow::Error::from).and_then(|x|x).map(|v|println!("{v}")))
         }
     };
+    if let Some(s)=scheduler{s.await?;}
     if let Some(c)=cloud{c.await??;}
     result
 }
