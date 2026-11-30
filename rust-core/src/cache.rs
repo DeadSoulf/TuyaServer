@@ -5,6 +5,23 @@ use serde_json::Value;
 use std::{collections::BTreeMap,path::Path,time::Duration,os::unix::fs::MetadataExt};
 use crate::storage::SCHEMA_VERSION;
 pub(crate) struct Cache(Connection);
+fn phase_table(c:&Connection)->Result<bool>{
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sys_phase_live')",[],|r|r.get(0))?)
+}
+fn clear_phase(c:&Connection,did:&str)->Result<()>{
+    if phase_table(c)?{c.execute("DELETE FROM sys_phase_live WHERE device_id=?1",[did])?;}
+    Ok(())
+}
+/// Only a separate, authenticated SYS observation, from this controller epoch.
+/// A later generic read or failed read invalidates it, even in the same second.
+pub(crate) fn phase_live(c:&Connection,did:&str,start:i64,now:i64)->Result<Option<(i64,[f64;3])>>{
+    use rusqlite::OptionalExtension;
+    if !phase_table(c)?{return Ok(None)}
+    let v:Option<(i64,f64,f64,f64)>=c.query_row(
+        "SELECT p.ts,p.voltage,p.current,p.power FROM sys_phase_live p JOIN devices d ON d.id=p.device_id WHERE d.id=?1 AND d.category='dlq' AND d.model='TO-Q-SYS-JWT' AND d.product='npz3qtdolailwnw3' AND d.connection='online' AND unixepoch(d.checked_at)=p.ts AND p.ts BETWEEN max(?2,?3-15) AND ?3",
+        params![did,start,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    Ok(v.and_then(|(ts,v,a,w)|[v,a,w].iter().all(|x|x.is_finite()&&*x>=0.).then_some((ts,[v,a,w]))))
+}
 pub(crate) struct Identity<'a>{pub did:&'a str,pub address:&'a str,pub version:&'a str,pub encrypted:&'a [u8],pub category:&'a str,pub model:&'a str,pub product:&'a str}
 pub(crate) enum Observation<'a>{Local(&'a Value),SysFresh(&'a Value),Gateway(&'a BTreeMap<String,bool>),Relay(&'a str,&'a Value),LocalFailed,GatewayFailed,RelayFailed(&'a str),Climate(&'a str,&'a Value),ClimateFailed(&'a str)}
 impl Cache{
@@ -29,6 +46,7 @@ impl Cache{
         let cutoff=now.saturating_sub(crate::sampling::RETENTION);
         tx.execute("DELETE FROM energy_samples WHERE ts<?1",[cutoff])?;
         tx.execute("DELETE FROM climate_samples WHERE ts<?1",[cutoff])?;
+        if phase_table(&tx)?{tx.execute("DELETE FROM sys_phase_live WHERE ts<?1 OR device_id NOT IN (SELECT id FROM devices)",[now.saturating_sub(90)])?;}
         tx.commit()?;Ok(())
     }
     pub fn apply(&mut self,id:&Identity<'_>,obs:Observation<'_>)->Result<bool>{
@@ -36,15 +54,21 @@ impl Cache{
         let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND COALESCE(category,'')=?5 AND COALESCE(model,'')=?6 AND COALESCE(product,'')=?7)",params![id.did,id.address,id.version,id.encrypted,id.category,id.model,id.product],|r|r.get(0))?;
         if !matched{return Ok(false)}
         let ts:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0))?;
+        // Invalidate a prior phase sample on any subsequent local observation.
+        if matches!(obs,Observation::Local(_)|Observation::SysFresh(_)|Observation::LocalFailed){clear_phase(&tx,id.did)?;}
         match obs{
             Observation::Local(dp)|Observation::SysFresh(dp)=>{
                 if id.category=="wg2"||!dp.is_object()||dp.as_object().is_some_and(|x|x.is_empty()){bail!("invalid local observation")}
                 // DP6 on SYS meters has a separate freshness contract; never mark cached phase data fresh.
                 let mut data=dp.clone();
                 if id.model=="TO-Q-SYS-JWT"&&id.product=="npz3qtdolailwnw3"{
-                    if matches!(obs,Observation::SysFresh(_))&&data.get("6").and_then(crate::sampling::phase).is_some(){
-                        // Store history from this fresh report only. Do not persist DP6 as ordinary cache data.
-                        crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
+                    if matches!(obs,Observation::SysFresh(_))&&id.category=="dlq"{
+                        if let Some([v,a,w])=data.get("6").and_then(crate::sampling::phase){
+                            // Separate live timestamp; no raw DP6, keys or addresses in this table.
+                            tx.execute_batch("CREATE TABLE IF NOT EXISTS sys_phase_live(device_id TEXT PRIMARY KEY,ts INTEGER NOT NULL,voltage REAL NOT NULL,current REAL NOT NULL,power REAL NOT NULL)")?;
+                            tx.execute("INSERT INTO sys_phase_live(device_id,ts,voltage,current,power) VALUES(?1,?2,?3,?4,?5)",params![id.did,ts,v,a,w])?;
+                            crate::sampling::energy(&tx,id.did,id.model,id.product,ts,&data)?;
+                        }
                     }
                     data.as_object_mut().expect("object").remove("6");
                 }
@@ -105,9 +129,23 @@ impl Cache{
         let mut cache=Cache::open(&path).unwrap();
         let id=Identity{did:"test",address:"192.0.2.4",version:"3.4",encrypted:&[1],category:"dlq",model:"TO-Q-SYS-JWT",product:"npz3qtdolailwnw3"};
         assert!(cache.apply(&id,Observation::Local(&json!({"16":true,"6":"old-phase"}))).unwrap());
-        let (dp,stamp):(String,String)=db.query_row("SELECT dps,last_seen FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let (dp,_stamp):(String,String)=db.query_row("SELECT dps,last_seen FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&dp).unwrap(),json!({"16":true}));
+        use base64ct::{Base64,Encoding};
+        let raw=Base64::encode_string(&[0x08,0xfc,0,0x04,0xe2,0,0x01,0x1c]);
+        assert!(cache.apply(&id,Observation::SysFresh(&json!({"16":true,"6":raw}))).unwrap());
+        let now:i64=db.query_row("SELECT unixepoch()",[],|r|r.get(0)).unwrap();
+        let (phase_ts,phase)=phase_live(&db,"test",now-2,now).unwrap().unwrap();
+        assert_eq!(phase,[230.,1.25,284.]);
+        assert!(phase_live(&db,"test",phase_ts+1,now).unwrap().is_none());
+        assert!(phase_live(&db,"test",phase_ts-1,phase_ts+16).unwrap().is_none());
+        assert!(phase_live(&db,"test",phase_ts-1,phase_ts-1).unwrap().is_none());
+        assert!(cache.apply(&id,Observation::Local(&json!({"16":true,"6":raw}))).unwrap());
+        assert!(phase_live(&db,"test",0,now+2).unwrap().is_none());
+        assert!(cache.apply(&id,Observation::SysFresh(&json!({"16":true,"6":raw}))).unwrap());
+        let (dp,stamp):(String,String)=db.query_row("SELECT dps,last_seen FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert!(cache.apply(&id,Observation::LocalFailed).unwrap());
+        assert!(phase_live(&db,"test",0,now+2).unwrap().is_none());
         let after:(String,String,String)=db.query_row("SELECT dps,last_seen,connection FROM devices WHERE id='test'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(after,(dp,stamp,"offline".into()));
         db.execute("UPDATE devices SET address='192.0.2.8' WHERE id='test'",[]).unwrap();
