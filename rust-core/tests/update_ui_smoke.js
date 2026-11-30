@@ -1,0 +1,33 @@
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const html=fs.readFileSync(process.argv[2],'utf8');
+const a=html.indexOf('let uiUpdateBusy=false,uiStaged=null;'), b=html.indexOf('async function uiUpdates()',a);
+assert(a>=0 && b>a);
+const nodes=new Map(); const $=id=>{if(!nodes.has(id)){nodes.set(id,{hidden:true,disabled:false,textContent:'',value:undefined,removeAttribute(k){delete this[k]}})}return nodes.get(id)};
+let response, calls=[], fail=false, nextTimer=0, activeTimer=new Set(), logins=0;
+const ctx=vm.createContext({$,activeUser:{owner:true},fetch:async(path,opts)=>{calls.push([path,opts]); if(fail)throw Error('network down'); return {status:response.code||200,ok:!response.code||response.code===200,json:async()=>response.body}},AbortSignal,setInterval:(fn,ms)=>{assert.equal(ms,2000);activeTimer.add(++nextTimer);return nextTimer},clearInterval:id=>activeTimer.delete(id),showLogin:()=>logins++,api:async(path,body)=>{calls.push([path,body]);return {accepted:true}},confirm:()=>true,console,Date});
+vm.runInContext(html.slice(a,b),ctx);
+const call=code=>vm.runInContext(code,ctx);
+const hash='0123456789abcdef0123456789abcdef01234567';
+const candidate={version:'0.99.8',commit:hash,sha256:'a'.repeat(64)};
+async function state(stage,pending=false,version='0.99.7',extra={}){
+ response={body:{enabled:true,candidate,pending,installed_version:version,progress:{stage,...extra}}};
+ await call('uiCheckStaged(true)');
+}
+(async()=>{
+ await state('ready'); assert.equal($('uiInstallStaged').disabled,false);assert.equal($('uiUpdateProgress').hidden,true);
+ for(const [s,n] of [['checking',1],['verified',2],['backup',3],['switching',4],['restarting',5],['healthcheck',5]]){
+  await state(s,true);assert.equal($('uiUpdateBar').value,n,s);assert.equal($('uiInstallStaged').disabled,true,s);assert.equal(activeTimer.size,1);
+ }
+ await state('installed',false,'0.99.7',{version:'0.99.7',commit:hash});assert.equal($('uiUpdateBar').value,6);assert.match($('uiUpdateStep').textContent,/0\.99\.7 · 0123456789ab/);assert.equal(activeTimer.size,0);
+ await state('installed',true,'0.99.7',{version:'0.99.7',commit:hash});assert.equal($('uiUpdateBar').value,0);
+ await state('rollback',true);assert.equal($('uiUpdateBar').value,undefined);
+ await state('failed_previous_restored',false);assert.match($('uiUpdateStep').textContent,/Предыдущая версия восстановлена/);assert.equal(activeTimer.size,0);
+ await state('ready'); calls=[];response={body:{enabled:true,candidate,pending:true,installed_version:'0.99.7',progress:{stage:'checking'}}};
+ await $('uiInstallStaged').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
+ await $('uiInstallStaged').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
+ fail=true;await call('uiCheckStaged(true)');assert.match($('uiUpdateHint').textContent,/установка не повторяется/);assert.equal($('uiInstallStaged').disabled,true);
+ fail=false;response={code:401};await call('uiCheckStaged(true)');assert.equal(activeTimer.size,0);assert.match($('uiUpdateHint').textContent,/Сеанс завершён/);
+ await state('installed',false,'0.99.8',{version:'0.99.8',commit:hash});assert.equal($('uiUpdateBar').value,6);assert.equal(call('uiUpdateTarget'),null);
+ assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
+ console.log('UI PASS: all progress stages, commit, pending, rollback, network loss, session expiry, no duplicate POST');
+})().catch(e=>{console.error(e);process.exitCode=1});
