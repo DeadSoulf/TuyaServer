@@ -84,3 +84,41 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
         assert_eq!(describe(&stable,"0.99.11","aarch64").unwrap()["package_available"],false);
     }
 }
+
+fn staged(app:&App,verify:bool)->Option<crate::maintenance::WebRelease>{
+    if !app.production||!app.admin_write||app.write_serial.is_none(){return None}
+    let dir=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_STAGE")?);
+    let key=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_KEY")?);
+    crate::maintenance::web_release(&dir,&key,verify).ok()
+}
+pub(super) async fn staged_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{
+        let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        if !user.owner{return Err(denied())}
+        let result=staged(app,false);
+        let pending=app.db.parent().is_some_and(|p|p.join("web-update.request").exists());
+        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":"local_test"})))
+    }).await
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+pub(super) struct InstallRequest{version:String,commit:String,sha256:String}
+pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):Json<InstallRequest>)->ApiResult{
+    work(app,move|app,db|{
+        let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
+        if !user.owner{return Err(denied())}
+        let m=staged(app,true).ok_or(ApiError(StatusCode::CONFLICT,"Подписанный тестовый пакет отсутствует или не прошёл проверку"))?;
+        if b.version!=m.version||b.commit!=m.commit||b.sha256!=m.sha256{return Err(ApiError(StatusCode::CONFLICT,"Пакет изменился; повторите проверку"))}
+        let serial=app.write_serial.as_ref().ok_or_else(denied)?;
+        let guard=serial.command(Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите позже"))?;
+        if !principal(app,db.connection(),&h)?.is_some_and(|u|u.owner){return Err(denied())}
+        let path=app.db.parent().ok_or_else(denied)?.join("web-update.request");
+        use std::{io::Write,os::unix::fs::OpenOptionsExt};
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)
+            .map_err(|_|ApiError(StatusCode::CONFLICT,"Запрос уже создан или недоступен"))?;
+        serial.freeze(&guard);
+        if file.write_all(m.token().as_bytes()).and_then(|_|file.sync_all()).is_err(){
+            let _=std::fs::remove_file(&path);serial.unfreeze(&guard);return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR,"Не удалось сохранить запрос"))
+        }
+        Ok(Json(json!({"accepted":true,"version":m.version})))
+    }).await
+}

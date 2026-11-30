@@ -2,7 +2,7 @@
 //! is not a device retry; no packet is emitted here.
 use std::{sync::{Mutex,MutexGuard,TryLockError,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 #[derive(Default)]
-pub(crate) struct Controller{inner:Mutex<()>,reserved:AtomicBool,refresh_meters:AtomicBool}
+pub(crate) struct Controller{inner:Mutex<()>,reserved:AtomicBool,refresh_meters:AtomicBool,frozen:AtomicBool}
 struct Reservation<'a>(&'a AtomicBool);
 impl Drop for Reservation<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release)}}
 pub(crate) struct CommandGuard<'a>{_guard:MutexGuard<'a,()>,_reservation:Reservation<'a>}
@@ -11,18 +11,21 @@ impl Controller{
     pub(crate) fn take_meter_refresh(&self)->bool{self.refresh_meters.swap(false,Ordering::AcqRel)}
 
     pub(crate) fn try_lock(&self)->Result<MutexGuard<'_,()>,TryLockError<MutexGuard<'_,()>>>{
-        if self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
+        if self.frozen.load(Ordering::Acquire)||self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
         let guard=self.inner.try_lock()?;
-        if self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
+        if self.frozen.load(Ordering::Acquire)||self.reserved.load(Ordering::Acquire){return Err(TryLockError::WouldBlock)}
         Ok(guard)
     }
+    pub(crate) fn freeze(&self, _guard:&CommandGuard<'_>){self.frozen.store(true,Ordering::Release)}
+    pub(crate) fn unfreeze(&self, _guard:&CommandGuard<'_>){self.frozen.store(false,Ordering::Release)}
     pub(crate) fn command(&self,limit:Duration)->Option<CommandGuard<'_>>{
+        if self.frozen.load(Ordering::Acquire){return None}
         if self.reserved.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return None}
         let reservation=Reservation(&self.reserved);
         let deadline=Instant::now()+limit;
         loop{
             match self.inner.try_lock(){
-                Ok(guard)=>return Some(CommandGuard{_guard:guard,_reservation:reservation}),
+                Ok(guard)=>{if self.frozen.load(Ordering::Acquire){return None}return Some(CommandGuard{_guard:guard,_reservation:reservation})},
                 Err(TryLockError::Poisoned(_))=>return None,
                 Err(TryLockError::WouldBlock)=>{}
             }
@@ -46,6 +49,11 @@ impl Controller{
             command.join().unwrap();
         });
         assert!(c.try_lock().is_ok());
+    }
+    #[test]fn frozen_controller_denies_reads_and_commands(){
+        let c=Controller::default();
+        let g=c.command(Duration::ZERO).unwrap();c.freeze(&g);drop(g);
+        assert!(c.try_lock().is_err());assert!(c.command(Duration::ZERO).is_none());
     }
     #[test]fn refresh_requests_coalesce(){
         let c=Controller::default();assert!(!c.take_meter_refresh());

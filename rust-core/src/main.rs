@@ -39,6 +39,8 @@ fn run() -> Result<()> {
         let db=Storage::open(Path::new(&args[1]))?;
         let vault=tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
         println!("{}",tuyaserver_core::cloud_cache::check(&db,&vault,Path::new(&args[3]))?);
+    } else if args.len()==3 && args[0]=="verify-web-release" {
+        print!("{}",tuyaserver_core::maintenance::web_release(Path::new(&args[1]),Path::new(&args[2]),true)?.token());
     } else if args.len()==3 && args[0]=="backup" {
         println!("{}",tuyaserver_core::maintenance::backup(Path::new(&args[1]),Path::new(&args[2]))?);
     } else if args.len()==3 && args[0]=="verify-update" {

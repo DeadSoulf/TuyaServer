@@ -95,3 +95,36 @@ pub fn verify_update(dir:&Path,pubkey:&Path)->Result<Value>{
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// A locally staged test release. The trust key is provisioned by the host
+/// operator, never by a browser request or by the release archive.
+#[derive(Deserialize,serde::Serialize,Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WebRelease{
+    pub version:String,pub commit:String,pub architecture:String,
+    pub schema:i64,pub bytes:u64,pub sha256:String
+}
+impl WebRelease{
+    pub fn token(&self)->String{format!("{} {} {}\n",self.version,self.commit,self.sha256)}
+}
+pub fn web_release(dir:&Path,key:&Path,verify_bytes:bool)->Result<WebRelease>{
+    let raw=safe_read(&dir.join("ready.json"),4096)?;
+    let signature=safe_read(&dir.join("ready.sig"),64)?;
+    let public=safe_read(key,32)?;
+    if public.len()!=32||signature.len()!=64{bail!("invalid signature")}
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,&public).verify(&raw,&signature).map_err(|_|anyhow::anyhow!("signature rejected"))?;
+    let m:WebRelease=serde_json::from_slice(&raw)?;
+    if !m.version.bytes().all(|b|b.is_ascii_digit()||b==b'.')||
+        version(&m.version).is_none_or(|v|v<=version(env!("CARGO_PKG_VERSION")).unwrap())||
+        m.commit.len()!=40||!m.commit.bytes().all(|b|b.is_ascii_hexdigit())||
+        m.architecture!=std::env::consts::ARCH||m.schema!=crate::storage::SCHEMA_VERSION||
+        m.bytes==0||m.bytes>128*1024*1024||m.sha256.len()!=64||
+        !m.sha256.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){bail!("incompatible staged update")}
+    let meta=std::fs::symlink_metadata(dir.join("package.tar.gz"))?;
+    if !meta.is_file()||meta.len()!=m.bytes{bail!("invalid staged archive")}
+    if verify_bytes{
+        let data=safe_read(&dir.join("package.tar.gz"),m.bytes)?;
+        if data.len() as u64!=m.bytes||hex::encode(Sha256::digest(&data))!=m.sha256{bail!("archive digest mismatch")}
+    }
+    Ok(m)
+}
