@@ -20,7 +20,7 @@ const MODULES:&[Module]=&[
     Module{id:"automation",name:"Автоматизации",mode:"limited",capabilities:&["alerts","compound_rules","guarded_schedules","scenario_simulation"],admin_only:true},
     Module{id:"energy",name:"Энергомониторинг",mode:"builtin",capabilities:&["read","history","topology","cost_estimate"],admin_only:false},
     Module{id:"map",name:"Карта",mode:"builtin",capabilities:&["plans","device_links","camera_fov"],admin_only:true},
-    Module{id:"frigate",name:"Frigate — видеонаблюдение",mode:"external_read_only",capabilities:&["frigate_status","camera_inventory","camera_fps"],admin_only:true},
+    Module{id:"frigate",name:"Камеры",mode:"external_read_only",capabilities:&["frigate_status","camera_inventory","camera_fps"],admin_only:true},
     Module{id:"mobile",name:"Мобильный интерфейс",mode:"builtin",capabilities:&["pwa","api_v1"],admin_only:false},
 ];
 pub(crate) fn catalog(admin:bool)->Value{
