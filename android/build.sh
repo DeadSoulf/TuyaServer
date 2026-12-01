@@ -7,12 +7,13 @@ jar="$sdk/platforms/android-35/android.jar"
 test -f "$jar"
 rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
-javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java src/org/tuyaserver/mobile/PinnedTls.java tests/ServerAddressTest.java tests/PinnedTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java
+javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java src/org/tuyaserver/mobile/PinnedTls.java tests/ServerAddressTest.java tests/PinnedTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
 java -cp build/test org.tuyaserver.mobile.UpdatePolicyTest
 java -cp build/test org.tuyaserver.mobile.PinCryptoTest
 java -cp build/test org.tuyaserver.mobile.WeekUsageTest
 java -cp build/test org.tuyaserver.mobile.PatternCodeTest
+java -cp build/test org.tuyaserver.mobile.UiLayoutTest
 fixture=$(mktemp -d)
 pid=""
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$fixture"' EXIT

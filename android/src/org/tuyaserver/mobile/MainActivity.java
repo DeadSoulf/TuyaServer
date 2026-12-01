@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
- Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(GOLD);b.setBackgroundTintList(ColorStateList.valueOf(0xff3a3022));b.setMinHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
+ Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(GOLD);b.setBackgroundTintList(ColorStateList.valueOf(0xff3a3022));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
  void base(){
   root=vertical();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(12),dp(16),dp(12));
   root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(16)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
@@ -118,16 +118,16 @@ public final class MainActivity extends Activity {
   g.setCornerRadius(dp(16));g.setStroke(dp(1),inset?0xff49454a:0xff514e52);return g;
  }
  void dashboard(){
-  base();root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff293b49,0xff11171c,0xff08090a,0xff08090a}));nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
+  base();root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{CARD,BG,BG}));nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
   Button menu=button("☰  Меню",()->showMenu());nav.addView(menu,new LinearLayout.LayoutParams(0,dp(48),1));
   refresh=button("↻ Обновить",()->load());nav.addView(refresh,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(nav);
   sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(null,Typeface.BOLD);sectionTitle.setPadding(0,dp(10),0,dp(8));root.addView(sectionTitle);
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
-  int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"⌂  Дом",admin()?"Автоматизация":"Устройства","Обзор","Профиль"};
+  int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"Дом",admin()?"Сценарии":"Устройства","Обзор","Профиль"};
   String[] glyphs={"home","automation","overview","profile"};
-  bottom.setBackgroundColor(0xff090a0b);
-  for(int i=0;i<pages.length;i++){final int page=pages[i];LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(6),0,dp(4));ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[i],"drawable",getPackageName()));icon.setColorFilter(tab==page?0xfff5f5f5:0xff888b90);item.addView(icon,new LinearLayout.LayoutParams(dp(25),dp(25)));TextView label=text(labels[i].replace("⌂  ",""),11,tab==page?0xfff5f5f5:0xff888b90);label.setGravity(Gravity.CENTER);item.addView(label);item.setContentDescription(labels[i]);item.setOnClickListener(v->selectPage(page));bottom.addView(item,new LinearLayout.LayoutParams(0,dp(60),1));}
+  bottom.setBackgroundColor(CARD);
+  for(int i=0;i<pages.length;i++){final int page=pages[i];LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(dp(2),dp(8),dp(2),dp(8));item.setMinimumHeight(dp(60));ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[i],"drawable",getPackageName()));icon.setColorFilter(tab==page?GOLD:MUTED);item.addView(icon,new LinearLayout.LayoutParams(dp(25),dp(25)));TextView label=text(labels[i].replace("⌂  ",""),11,tab==page?GOLD:MUTED);label.setGravity(Gravity.CENTER);item.addView(label);item.setContentDescription(labels[i]+(tab==page?", выбран":""));item.setSelected(tab==page);item.setOnClickListener(v->selectPage(page));bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
   root.addView(bottom);render();
  }
  void showMenu(){
