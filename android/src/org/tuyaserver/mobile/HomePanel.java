@@ -105,6 +105,7 @@ final class HomePanel{
   }
   if(relay(d)){boolean current=d.optBoolean("relay");a.caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(allowed(d))c.addView(a.button(current?"Выключить устройство":"Включить устройство",()->a.confirmSwitch(id,name,current)));else a.caption(c,!a.mobileControl?"Мобильное управление выключено или нет прав":!online(d)?"Нет свежего состояния":"Управление не разрешено для этого устройства");}
   if(historyDomain(d)!=null){inlineHistory(c,d);c.addView(a.button("Все графики и история",()->a.openDeviceHistory(d)));}
+  if(a.owner&&id.startsWith("yandex:"))c.addView(a.button("Управление через Яндекс",()->a.yandexDeviceControl(id.substring(7),name)));
   LinearLayout actions=new LinearLayout(a);
   if(!id.startsWith("esphome:"))actions.addView(a.button(a.favorite(id)?"★ Убрать":"☆ В избранное",()->a.changeFavorite(id)),new LinearLayout.LayoutParams(0,dp(48),1));
   if(a.admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:"))&&a.preferences!=null&&a.preferences.optBoolean("writable"))actions.addView(a.button("Настройки",()->a.editors.label(d)),new LinearLayout.LayoutParams(0,dp(48),1));

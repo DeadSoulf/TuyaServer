@@ -41,6 +41,9 @@ struct Visible{cloud_id:String,visible:bool}
 struct Link{cloud_id:String,kind:String,target_id:String,#[serde(default)]gateway_id:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Unlink{cloud_id:String}
+fn revoke(c:&Connection,id:&str)->Result<()>{
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='yandex_control_allowed')",[],|r|r.get::<_,bool>(0))?{c.execute("DELETE FROM yandex_control_allowed WHERE cloud_id=?1",[id])?;}Ok(())
+}
 fn cloud_exists(app:&App,id_:&str)->std::result::Result<bool,ApiError>{
     if !id(id_){return Ok(false)}
     Ok(read_cache(app)?["devices"].as_array().is_some_and(|rows|rows.iter().any(|d|d["id"]==id_)))
@@ -50,6 +53,7 @@ async fn visibility(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Visible>)-
         if !cloud_exists(app,&b.cloud_id)?{return Err(bad())}
         if b.visible{c.execute("INSERT OR IGNORE INTO yandex_visible(cloud_id) VALUES(?1)",[&b.cloud_id])}
         else{c.execute("DELETE FROM yandex_visible WHERE cloud_id=?1",[&b.cloud_id])}.map_err(internal)?;
+        if !b.visible{revoke(c,&b.cloud_id).map_err(internal)?;}
         Ok(Json(json!({"ok":true,"cloud_id":b.cloud_id,"visible":b.visible})))
     }).await
 }
@@ -68,6 +72,7 @@ async fn link(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Link>)->ApiResul
         let conflict_exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM device_links WHERE cloud_id=?1 OR (target_kind='yandex' AND target_id=?1) OR (?2='yandex' AND cloud_id=?3))",params![b.cloud_id,b.kind,b.target_id],|r|r.get(0)).map_err(internal)?;
         if conflict_exists{return Err(conflict())}
         c.execute("INSERT INTO device_links(cloud_id,target_kind,target_id,gateway_id) VALUES(?1,?2,?3,?4)",params![b.cloud_id,b.kind,b.target_id,b.gateway_id]).map_err(internal)?;
+        revoke(c,&b.cloud_id).map_err(internal)?;if b.kind=="yandex"{revoke(c,&b.target_id).map_err(internal)?;}
         Ok(Json(json!({"ok":true})))
     }).await
 }

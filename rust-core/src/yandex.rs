@@ -332,11 +332,12 @@ pub(crate) fn action(key:&Path,dir:&Path,id:&str,instance:&str,expected:&Value,v
     let specs=command_specs(&d);let spec=specs.iter().find(|s|s["instance"]==instance).ok_or_else(||anyhow::anyhow!("unsupported capability"))?;
     if spec["value"]!=*expected||expected==value||!validate_command(spec,value){bail!("state changed or invalid value")}
     check()?;
+    println!("{}",json!({"cloud":"yandex","event":"manual_action_intent","instance":instance}));
     let body=json!({"devices":[{"id":id,"actions":[{"type":spec["type"],"state":{"instance":instance,"value":value}}]}]});
     let reply=Client::response(client.0.post("https://api.iot.yandex.net/v1.0/devices/actions").bearer_auth(&r.access_token).header("Content-Type","application/json").body(body.to_string()).timeout(Duration::from_secs(6)))?;
     let done=reply["status"]=="ok"&&reply["devices"].as_array().is_some_and(|rows|rows.iter().any(|d|d["id"]==id&&d["capabilities"].as_array().is_some_and(|cs|cs.iter().any(|c|c["type"]==spec["type"]&&c["state"]["instance"]==instance&&c["state"]["action_result"]["status"]=="DONE"))));
     // A DONE result alone is not treated as physical confirmation. Never retry a command automatically.
-    let confirmed=done&&device(&client,&r,id,6).ok().is_some_and(|d|command_specs(&d).iter().any(|s|s["instance"]==instance&&s["value"]==*value));
+    let confirmed=done&&device(&client,&r,id,6).ok().is_some_and(|d|d["state"]=="online"&&command_specs(&d).iter().any(|s|s["instance"]==instance&&s["value"]==*value));
     Ok(json!({"accepted":done,"confirmed":confirmed}))
 }
 

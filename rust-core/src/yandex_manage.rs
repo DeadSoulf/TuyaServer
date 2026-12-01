@@ -34,9 +34,11 @@ async fn call(app:Shared,h:HeaderMap,mobile:bool,f:impl FnOnce(&App,&Connection,
     work(app,move|app,db|{let u=account(app,db.connection(),&h,mobile)?;f(app,db.connection(),&u)}).await
 }
 fn start(app:&App,_:&Connection,_:&PublicAccount)->ApiResult{
+    if !app.admin_write||!app.writes_allowed(){return Err(denied())}
     let (key,dir)=config(app)?;Ok(Json(yandex::authorize_start(key,dir).map_err(|_|failed())?))
 }
 fn finish(app:&App,c:&Connection,_:&PublicAccount)->ApiResult{
+    if !app.admin_write||!app.writes_allowed(){return Err(denied())}
     let (key,dir)=config(app)?;Ok(Json(yandex::authorize_finish(key,dir,c).map_err(|_|failed())?))
 }
 fn inspect(app:&App,c:&Connection,u:&PublicAccount,b:Device)->ApiResult{

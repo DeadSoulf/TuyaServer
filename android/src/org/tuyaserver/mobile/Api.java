@@ -20,7 +20,7 @@ final class Api {
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
    if(pinned!=null)c.setSSLSocketFactory(pinned);
-   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.equals("/yandex/sync"))?35000:12000);c.setUseCaches(false);
+   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/"))?45000:12000);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);
    if(body!=null){

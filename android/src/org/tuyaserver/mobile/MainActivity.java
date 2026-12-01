@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
  static final int BG=0xff111113,CARD=0xff252427,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
- Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);
+ Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"));String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,null,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
  void pinScreen(String message){
-  generation++;token=null;user="";role="";busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";base();
+  generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";base();
   status.setText(message.isEmpty()?"Введите PIN-код для входа":message);
   EditText pin=field("PIN-код (6 цифр)","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
   pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
@@ -103,12 +103,12 @@ public final class MainActivity extends Activity {
    try{
     JSONObject health=candidate.get("/health",null);if(health.optInt("api_version")!=1)throw new Exception();
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
-    JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean control=session.optBoolean("control_enabled");
+    JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean accountOwner=account.optBoolean("owner");boolean control=session.optBoolean("control_enabled");
     if(!t.matches("[A-Za-z0-9_-]{43}"))throw new Exception();
     boolean stored=true;
     if(pin!=null)try{vault.save(pin,candidate.base,login,data.getString("password"));}catch(Exception e){stored=false;vault.clear();}
     final boolean remembered=stored;
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();load();if(!remembered)new AlertDialog.Builder(this).setMessage("Вход выполнен, но защищённое сохранение не удалось. При следующем запуске потребуется пароль.").setPositiveButton("OK",null).show();});
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();load();if(!remembered)new AlertDialog.Builder(this).setMessage("Вход выполнен, но защищённое сохранение не удалось. При следующем запуске потребуется пароль.").setPositiveButton("OK",null).show();});
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
@@ -392,7 +392,8 @@ public final class MainActivity extends Activity {
   metric(c,"Синхронизация",state.equals("ok")?"Работает":state.equals("syncing")?"Обновление":state.equals("error")?"Ошибка":state.equals("waiting")?"Ожидание":"Отключена");
   if(!sync.isNull("error"))caption(c,sync.optString("error"));
   if(account!=null){caption(c,"Последнее получение: "+val(account,"checked_at"));caption(c,account.optBoolean("cache_fresh")?"Облачный кэш актуален; возраст измерений может отличаться.":"Облачный кэш устарел");}
-  caption(c,"Разрешение: чтение. Управление не подтверждено авторизацией.");
+  caption(c,extra.optBoolean("control")?"Разрешения OAuth: чтение и управление. Для устройства требуется отдельный допуск.":"Разрешение: чтение. Для управления подтвердите новый доступ.");
+  if(owner&&!"disabled".equals(state)){c.addView(button("Получить код авторизации Яндекса",()->yandexAuth(false)));c.addView(button("Завершить авторизацию",()->yandexAuth(true)));}
   if(admin()&&!"disabled".equals(state))c.addView(button("Синхронизировать",()->yandexRequest("/yandex/sync",false)));
   if(admin()){
    JSONObject station=obj(extra,"station");LinearLayout sc=card("Яндекс Станция");
@@ -412,6 +413,50 @@ public final class MainActivity extends Activity {
    status.setText("Проверка завершена");load();
   },false);
  }
+
+ void yandexAuth(boolean finish){
+  if(!owner||busy||token==null)return;Api server=api;String t=token;JSONObject[] r=new JSONObject[1];
+  request(()->r[0]=server.post("/yandex/authorize/"+(finish?"finish":"start"),t,new JSONObject()),()->{
+   if(finish){new AlertDialog.Builder(this).setMessage(r[0].optBoolean("pending")?"Подтвердите код на сайте Яндекса.":r[0].optBoolean("control_scope")?"Управление разрешено OAuth.":"Яндекс выдал только чтение.").setPositiveButton("OK",null).show();load();}
+   else{String code=r[0].optString("user_code");new AlertDialog.Builder(this).setTitle("Код авторизации Яндекса").setMessage(code+"\nПодтвердите код на сайте Яндекса и затем нажмите «Завершить авторизацию» в приложении.").setNeutralButton("Копировать",(d,w)->{android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cb.setPrimaryClip(android.content.ClipData.newPlainText("Код Яндекса",code));}).setNegativeButton("Закрыть",null).setPositiveButton("Открыть Яндекс",(d,w)->startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse("https://oauth.yandex.ru/device")))).show();}
+   status.setText("Запрос авторизации обработан");
+  },false);
+ }
+ JSONObject yjson(Object... data){return editors.json(data);}
+ void yandexDeviceControl(String id,String name){
+  if(!owner||busy||token==null)return;Api server=api;String t=token;JSONObject[] r=new JSONObject[1];
+  request(()->r[0]=server.post("/yandex/device",t,yjson("id",id)),()->{
+   JSONObject data=r[0];JSONArray controls=arr(data,"controls");LinearLayout panel=vertical();panel.setPadding(dp(16),dp(10),dp(16),dp(12));ScrollView view=new ScrollView(this);view.addView(panel);
+   caption(panel,data.optBoolean("online")?"● На связи":"Нет ответа устройства");
+   AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name+" · Яндекс").setView(view).setPositiveButton("Закрыть",null).create();
+   if(controls.length()==0)caption(panel,"Официальный API не объявляет поддерживаемых команд.");
+   else if(!data.optBoolean("control_scope"))caption(panel,"Подтвердите разрешение iot:control в разделе Яндекс.");
+   else{
+    boolean allowed=data.optBoolean("allowed");panel.addView(button(allowed?"Запретить управление":"Разрешить управление",()->{dialog.dismiss();new AlertDialog.Builder(this).setMessage((allowed?"Запретить":"Разрешить")+" облачное управление «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(d,w)->yandexWrite("/yandex/permit",yjson("id",id,"enabled",!allowed),id,name,false)).show();}));
+    if(allowed&&data.optBoolean("online"))for(int i=0;i<controls.length();i++){
+     JSONObject c=controls.optJSONObject(i);if(c==null)continue;String instance=c.optString("instance");Object current=c.opt("value");String label=instance.equals("on")?"Питание":instance.equals("brightness")?"Яркость":instance.equals("volume")?"Громкость":instance.equals("pause")?"Пауза":"Без звука";
+     if(current instanceof Boolean){panel.addView(button(label+": "+((Boolean)current?"вкл":"выкл"),()->{dialog.dismiss();confirmYandex(id,name,label,c,!((Boolean)current));}));}
+     else if(current instanceof Number){
+      caption(panel,label+" · "+c.optString("min")+"–"+c.optString("max"));
+      EditText value=new EditText(this);value.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);value.setText(current.toString());panel.addView(value);
+      panel.addView(button("Применить "+label.toLowerCase(Locale.ROOT),()->{try{double v=Double.parseDouble(value.getText().toString().replace(',','.'));if(!Double.isFinite(v)||v<c.optDouble("min")||v>c.optDouble("max"))throw new Exception();dialog.dismiss();confirmYandex(id,name,label,c,v);}catch(Exception e){value.setError("Проверьте значение");}}));
+     }
+    }
+   }dialog.show();status.setText("Получено состояние Яндекса");
+  },false);
+ }
+ void confirmYandex(String id,String name,String label,JSONObject c,Object value){
+  if(!owner||busy||token==null)return;final int g=generation;
+  new AlertDialog.Builder(this).setMessage("Изменить «"+label+"» устройства «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(d,w)->{if(g==generation)yandexWrite("/yandex/action",yjson("id",id,"instance",c.optString("instance"),"expected",c.opt("value"),"value",value),id,name,true);}).show();
+ }
+ void yandexWrite(String path,JSONObject body,String id,String name,boolean action){
+  if(!owner||busy||token==null)return;Api server=api;String t=token;JSONObject[] r=new JSONObject[1];
+  request(()->r[0]=server.post(path,t,body),()->{
+   if(action)new AlertDialog.Builder(this).setMessage(r[0].optBoolean("confirmed")?"Новое состояние подтверждено Яндексом.":"Результат не подтверждён. Не повторяйте команду автоматически.").setPositiveButton("Проверить состояние",(d,w)->yandexDeviceControl(id,name)).setNegativeButton("Закрыть",null).show();else yandexDeviceControl(id,name);
+   status.setText("Запрос обработан");
+  },action);
+ }
+
  void renderEvents(){JSONArray a=arr(extra,"events");LinearLayout c=card("Последние события");if(a.length()==0)caption(c,extra==null?"Загрузка…":"Нет событий");for(int i=0;i<a.length();i++){JSONObject e=a.optJSONObject(i);if(e!=null){caption(c,val(e,"ts"));c.addView(text(val(e,"message"),15,TEXT));}}}
  void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");}
  void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
