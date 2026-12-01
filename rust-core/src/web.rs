@@ -1,7 +1,7 @@
 //! HTTPS-only browser preview. Cookie audience is distinct from mobile bearer tokens.
 //! The existing UI is rendered from a trusted local asset; unsupported routes fail closed.
 use super::*;
-#[path="web_admin.rs"]mod administration;
+#[path="web_admin.rs"]pub(super) mod administration;
 #[path="web_settings.rs"]pub(super) mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]mod registry;

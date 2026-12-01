@@ -247,7 +247,7 @@ impl Default for PersonalPrefs{
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PersonalSave{revision:i64,prefs:PersonalPrefs}
+pub(in crate::http) struct PersonalSave{revision:i64,prefs:PersonalPrefs}
 fn prefs_shape(p:&PersonalPrefs)->bool{
     let mut ids=BTreeSet::new();let mut names=BTreeSet::new();let mut total=0usize;
     if p.groups.len()>40||p.limits.len()>200||p.widgets.len()>4||
@@ -309,25 +309,28 @@ fn prefs_store(c:&Connection,user:&str,revision:i64,p:&PersonalPrefs)->std::resu
     c.execute("INSERT INTO obsidian_personal_preferences(username,prefs_json,revision) VALUES(?1,?2,?3) ON CONFLICT(username) DO UPDATE SET prefs_json=excluded.prefs_json,revision=excluded.revision",params![user,serde_json::to_string(p).map_err(internal)?,next]).map_err(internal)?;
     Ok(next)
 }
+pub(in crate::http) fn personal_read(app:&App,c:&Connection,u:&PublicAccount)->ApiResult{
+    let(mut prefs,revision)=prefs_row(c,&u.username).map_err(internal)?;
+    let(sources,meters)=prefs_visible(app,c,u)?;
+    prefs_filter(&mut prefs,&sources,&meters);
+    Ok(Json(json!({"prefs":prefs,"revision":revision,"writable":app.admin_write&&app.writes_allowed()})))
+}
+pub(in crate::http) fn personal_write(app:&App,c:&Connection,u:&PublicAccount,b:PersonalSave)->ApiResult{
+    if b.revision<0||!prefs_shape(&b.prefs){return Err(bad())}
+    let(sources,meters)=prefs_visible(app,c,u)?;
+    if !prefs_authorized(&b.prefs,&sources,&meters){return Err(denied())}
+    let revision=prefs_store(c,&u.username,b.revision,&b.prefs)?;
+    Ok(Json(json!({"prefs":b.prefs,"revision":revision,"writable":true})))
+}
 async fn personal_get(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
         let u=account(app,&tx,&h)?;
-        let(mut prefs,revision)=prefs_row(&tx,&u.username).map_err(internal)?;
-        let(sources,meters)=prefs_visible(app,&tx,&u)?;
-        prefs_filter(&mut prefs,&sources,&meters);
-        let v=json!({"prefs":prefs,"revision":revision,"writable":app.admin_write&&app.writes_allowed()});
-        tx.commit().map_err(internal)?;Ok(Json(v))
+        let v=personal_read(app,&tx,&u)?;tx.commit().map_err(internal)?;Ok(v)
     }).await
 }
 async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<PersonalSave>)->ApiResult{
-    mutate(app,h,false,move|app,c,u|{
-        if b.revision<0||!prefs_shape(&b.prefs){return Err(bad())}
-        let(sources,meters)=prefs_visible(app,c,u)?;
-        if !prefs_authorized(&b.prefs,&sources,&meters){return Err(denied())}
-        let revision=prefs_store(c,&u.username,b.revision,&b.prefs)?;
-        Ok(Json(json!({"prefs":b.prefs,"revision":revision,"writable":true})))
-    }).await
+    mutate(app,h,false,move|app,c,u|personal_write(app,c,u,b)).await
 }
 
 
@@ -337,10 +340,10 @@ async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Persona
 struct SiteObject{id:String,kind:String,name:String,x:f64,y:f64,w:f64,h:f64,angle:f64,fov:f64,range:f64,device:String,#[serde(default)]room:String}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SiteSave{id:Option<i64>,revision:i64,name:String,objects:Vec<SiteObject>}
+pub(in crate::http) struct SiteSave{id:Option<i64>,revision:i64,name:String,objects:Vec<SiteObject>}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SiteDelete{id:i64,revision:i64}
+pub(in crate::http) struct SiteDelete{id:i64,revision:i64}
 fn site_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn site_name(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.chars().count()<=100&&!s.chars().any(char::is_control)}
 fn site_shape(b:&SiteSave)->bool{
@@ -415,20 +418,23 @@ async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):a
         tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
-async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{
-    mutate(app,h,true,move|app,c,u|{
+pub(in crate::http) fn site_write(app:&App,c:&Connection,u:&PublicAccount,b:SiteSave)->ApiResult{
+        is_admin(u)?;
         if !site_shape(&b){return Err(bad())}
         let(mut sources,_)=prefs_visible(app,c,u)?;
         sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
         if b.objects.iter().any(|o|!o.device.is_empty()&&!sources.contains(&o.device)){return Err(denied())}
         Ok(Json(site_store(c,&b)?))
-    }).await
 }
-async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteDelete>)->ApiResult{
-    mutate(app,h,true,move|_,c,_|{
+pub(in crate::http) fn site_delete(c:&Connection,b:SiteDelete)->ApiResult{
         if !site_exists(c).map_err(internal)?||c.execute("DELETE FROM obsidian_site_plans WHERE id=?1 AND revision=?2",params![b.id,b.revision]).map_err(internal)?!=1{return Err(conflict())}
         Ok(Json(json!({"ok":true})))
-    }).await
+}
+async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|site_write(app,c,u,b)).await
+}
+async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteDelete>)->ApiResult{
+    mutate(app,h,true,move|_,c,_|site_delete(c,b)).await
 }
 
 pub(super) fn routes()->Router<Shared>{

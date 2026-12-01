@@ -27,7 +27,7 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
 async fn scenario_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::scenario_catalog(&tx).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(v))}).await
 }
-fn metrics(app:&App,c:&Connection)->Result<Vec<Value>>{
+pub(in crate::http) fn metrics(app:&App,c:&Connection)->Result<Vec<Value>>{
     let mut v=a::alert_catalog(c,now(),false)?;
     if let Some((key,path))=&app.cloud{
         if let Ok(vault)=crate::vault::Vault::open(key){
@@ -53,7 +53,7 @@ struct Ack{event_id:Option<i64>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Zone{timezone:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]location:String}
+pub(in crate::http) struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]location:String}
 async fn mutate(app:Shared,h:HeaderMap,f:impl FnOnce(&Connection)->Result<Value>+Send+'static)->ApiResult{
     work(app,move|app,db|{
         admin(app,db.connection(),&h)?;
@@ -104,12 +104,13 @@ change!(alert_toggle,Toggle,b,|c,b:Toggle|a::alert_change(c,"toggle",Some(b.rule
 change!(alert_remove,AlertId,b,|c,b:AlertId|a::alert_change(c,"remove",Some(b.rule_id),None));
 change!(alert_ack,Ack,b,|c,b:Ack|a::alert_change(c,"ack",b.event_id,None));
 change!(timezone_save,Zone,b,|c,b:Zone|a::timezone_save(c,&b.timezone,now()));
-change!(label_save,Label,b,|c:&Connection,b:Label|{
+pub(in crate::http) fn label_write(c:&Connection,b:Label)->Result<Value>{
     if b.alias.chars().count()>100||b.location.chars().count()>100||b.source.len()>300||b.alias.chars().chain(b.location.chars()).any(char::is_control){anyhow::bail!("invalid label")}
     if !mobile::known_local(c,&b.source)?{anyhow::bail!("unknown source")}
     if b.alias.trim().is_empty()&&b.location.trim().is_empty(){c.execute("DELETE FROM device_labels WHERE source=?1",[&b.source])?;}else{c.execute("INSERT INTO device_labels(source,alias,location) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET alias=excluded.alias,location=excluded.location",rusqlite::params![b.source,b.alias.trim(),b.location.trim()])?;}
     Ok(json!({"ok":true,"source":b.source,"alias":b.alias.trim(),"location":b.location.trim()}))
-});
+}
+change!(label_save,Label,b,label_write);
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct SmartCode{user_code:String}
 fn smart_owner(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<String,ApiError>{

@@ -1,5 +1,6 @@
 //! Mobile v1 fixed projections and calendar consumption on the isolated preview.
 use super::*;
+#[path="mobile_manage.rs"]mod manage;
 use crate::{access::Policy,auth::PublicAccount};
 use rusqlite::{Connection,OptionalExtension,params,TransactionBehavior};
 use std::path::Path;
@@ -100,10 +101,10 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let u=principal(app,&tx,&token)?;
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         let v=match which{
-            Read::Plans=>web::settings::mobile_plans(&tx,&u)?.0,
+            Read::Plans=>{let mut v=web::settings::mobile_plans(&tx,&u)?.0;v["writable"]=json!(app.admin_write&&app.writes_allowed());v},
             Read::Automation=>{
                 if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
-                json!({"alerts":crate::automation::alert_listing(&tx).map_err(internal)?,"compound":crate::automation::compound_listing(&tx).map_err(internal)?,"scenarios":crate::automation::scenario_listing(&tx).map_err(internal)?,"schedules":crate::scheduled::listing(&tx).map_err(internal)?,"writable":false})
+                json!({"alerts":crate::automation::alert_listing(&tx).map_err(internal)?,"compound":crate::automation::compound_listing(&tx).map_err(internal)?,"scenarios":crate::automation::scenario_listing(&tx).map_err(internal)?,"schedules":if u.owner{crate::scheduled::listing(&tx).map_err(internal)?}else{json!({"rules":[],"runs":[]})},"writable":app.admin_write&&app.writes_allowed(),"schedule_writable":u.owner&&app.admin_write&&app.writes_allowed()})
             },
             Read::Events=>{
                 if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
@@ -233,7 +234,7 @@ async fn plan(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum:
     }).await
 }
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+    Router::new().merge(manage::routes()).route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
         .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
         .route("/api/v1/favorites",post(favorite_save))
 }

@@ -187,6 +187,33 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         assert made["revision"]==1
         loaded=req(f"/api/site-plans/{pid}",headers=ah)[0]
         assert loaded["objects"]==objects
+        mt=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
+        mh={"Authorization":"Bearer "+mt}
+        vh={"Authorization":"Bearer "+mobile}
+        assert req(f"/api/v1/site-plans/{pid}",headers=mh)[0]==loaded
+        assert req("/api/v1/site-plans",headers=mh)[0]["writable"]
+        req("/api/v1/site-plans/save",plan,vh,status=403)
+        req("/api/v1/site-plans/save",plan,ah,status=401)
+        req("/api/v1/site-plans/save",plan,{**mh,"X-Tuya-Request":"0"},status=403)
+        req("/api/v1/site-plans/save",{**plan,"id":pid,"revision":0},mh,status=409)
+        made2=req("/api/v1/site-plans/save",{"id":None,"revision":0,"name":"Mobile plan","objects":objects},mh)[0]
+        assert req(f"/api/site-plans/{made2['id']}",headers=ah)[0]["objects"]==objects
+        req("/api/v1/site-plans/remove",made2,mh)
+        pref=req("/api/v1/personal-preferences",headers=vh)[0]
+        pref["prefs"]["tariff"]["value"]=6.25
+        changed=req("/api/v1/personal-preferences",{"prefs":pref["prefs"],"revision":pref["revision"]},vh)[0]
+        assert req("/api/personal-preferences",headers=wh)[0]==changed
+        req("/api/v1/personal-preferences",{"prefs":pref["prefs"],"revision":pref["revision"]},vh,status=409)
+        daily={"rule_id":None,"name":"Mobile reminder","kind":"daily","daily_time":"12:00","enabled":False}
+        req("/api/v1/alerts/save",daily,vh,status=403)
+        req("/api/v1/alerts/save",daily,mh)
+        rule=next(r for r in req("/api/alerts",headers=ah)[0]["rules"] if r["name"]=="Mobile reminder")
+        req("/api/v1/alerts/toggle",{"rule_id":rule["id"],"enabled":True},mh)
+        req("/api/v1/alerts/remove",{"rule_id":rule["id"]},mh)
+        assert "metrics" in req("/api/v1/automation/catalog",headers=mh)[0]
+        req("/api/v1/automation/catalog",headers=vh,status=403)
+        print("MOBILE WRITE PASS: shared map and preferences, alert mutation, bearer audience, role checks, revision conflict, marker")
+
         req(f"/api/site-plans/{pid}",headers=wh,status=403)
         req("/api/site-plans/save",{**plan,"id":pid,"revision":0},ah,status=409)
         updated=req("/api/site-plans/save",{**plan,"id":pid,"revision":1,"name":"Synthetic floor 2"},ah)[0]

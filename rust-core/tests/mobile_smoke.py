@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
             req(route,status=401)
             req(route,token=u,status=403)
         assert "plans" in req("site-plans",token=a)
-        assert set(req("automation",token=a))=={"alerts","compound","scenarios","schedules","writable"}
+        assert set(req("automation",token=a))=={"alerts","compound","scenarios","schedules","writable","schedule_writable"}
         assert not req("automation",token=a)["writable"]
         assert isinstance(req("events",token=a)["events"],list)
         assert req("diagnostics",token=a)["database"]=="ok"
