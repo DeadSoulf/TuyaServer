@@ -88,6 +88,15 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         assert req(hist,token=a)["points"][0]["value"]==42.0
         req(hist,token=u,status=403)
         req("modules",status=401);req("energy/cost",status=401)
+        for route in ("site-plans","site-plans/1","automation","events","diagnostics"):
+            req(route,status=401)
+            req(route,token=u,status=403)
+        assert "plans" in req("site-plans",token=a)
+        assert set(req("automation",token=a))=={"alerts","compound","scenarios","schedules","writable"}
+        assert not req("automation",token=a)["writable"]
+        assert isinstance(req("events",token=a)["events"],list)
+        assert req("diagnostics",token=a)["database"]=="ok"
+        req("site-plans/9223372036854775807",token=a,status=404)
         for d in full["devices"]:
             assert set(d)=={"id","name","location","kind","transport","online","fresh","updated_at","metrics","relay","actions"}
             assert d["fresh"] is False and not d["actions"]["switch"]

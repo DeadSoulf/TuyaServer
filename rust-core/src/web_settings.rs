@@ -380,30 +380,39 @@ fn site_store(c:&Connection,b:&SiteSave)->std::result::Result<Value,ApiError>{
         Ok(json!({"id":c.last_insert_rowid(),"revision":1}))
     }
 }
+pub(in crate::http) fn mobile_plans(c:&Connection,u:&PublicAccount)->ApiResult{
+    is_admin(u)?;
+    let mut plans=vec![];
+    if site_exists(c).map_err(internal)?{
+        let mut q=c.prepare("SELECT id,name,revision FROM obsidian_site_plans ORDER BY id").map_err(internal)?;
+        plans=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    }
+    Ok(Json(json!({"plans":plans,"writable":false})))
+}
+pub(in crate::http) fn mobile_plan(app:&App,c:&Connection,u:&PublicAccount,id:i64)->ApiResult{
+    is_admin(u)?;
+    let Some((name,raw,revision))=site_row(c,id).map_err(internal)? else{return Err(ApiError(StatusCode::NOT_FOUND,"План не найден"))};
+    let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
+    let(mut sources,_)=prefs_visible(app,c,u)?;
+    sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+    for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
+    Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
+}
 async fn site_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
-        let u=account(app,&tx,&h)?;is_admin(&u)?;
-        let mut plans=vec![];
-        if site_exists(&tx).map_err(internal)?{
-            let mut q=tx.prepare("SELECT id,name,revision FROM obsidian_site_plans ORDER BY id").map_err(internal)?;
-            plans=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
-        }
-        let writable=app.admin_write&&app.writes_allowed();tx.commit().map_err(internal)?;
-        Ok(Json(json!({"plans":plans,"writable":writable})))
+        let u=account(app,&tx,&h)?;
+        let Json(mut data)=mobile_plans(&tx,&u)?;
+        data["writable"]=json!(app.admin_write&&app.writes_allowed());
+        tx.commit().map_err(internal)?;Ok(Json(data))
     }).await
 }
 async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<i64>)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
-        let u=account(app,&tx,&h)?;is_admin(&u)?;
-        let Some((name,raw,revision))=site_row(&tx,id).map_err(internal)? else{return Err(ApiError(StatusCode::NOT_FOUND,"План не найден"))};
-        let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
-        let(mut sources,_)=prefs_visible(app,&tx,&u)?;
-        sources.extend(crate::esphome_store::sources(&tx).map_err(internal)?);
-        // Do not expose obsolete source identifiers. Geometry remains intact.
-        for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
-        tx.commit().map_err(internal)?;Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
+        let u=account(app,&tx,&h)?;
+        let result=mobile_plan(app,&tx,&u,id)?;
+        tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
 async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{

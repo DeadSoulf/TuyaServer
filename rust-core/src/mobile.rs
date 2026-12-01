@@ -92,7 +92,7 @@ pub(super) fn history_in(app:&App,c:&Connection,user:&str,domain:Domain,id:&str,
     }
     crate::history::history_in(c,user,domain,id,metric,period)
 }
-#[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate,Modules,EspHome,Cost}
+#[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate,Modules,EspHome,Cost,Plans,Automation,Events,Diagnostics}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     let token=token(&h)?;
     work(app,move|app,db|{
@@ -100,6 +100,22 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         let u=principal(app,&tx,&token)?;
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         let v=match which{
+            Read::Plans=>web::settings::mobile_plans(&tx,&u)?.0,
+            Read::Automation=>{
+                if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+                json!({"alerts":crate::automation::alert_listing(&tx).map_err(internal)?,"compound":crate::automation::compound_listing(&tx).map_err(internal)?,"scenarios":crate::automation::scenario_listing(&tx).map_err(internal)?,"schedules":crate::scheduled::listing(&tx).map_err(internal)?,"writable":false})
+            },
+            Read::Events=>{
+                if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+                let mut q=tx.prepare("SELECT ts,message FROM events ORDER BY id DESC LIMIT 100").map_err(internal)?;
+                let rows=q.query_map([],|r|Ok(json!({"ts":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+                json!({"events":rows})
+            },
+            Read::Diagnostics=>{
+                if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+                let check:String=tx.query_row("PRAGMA quick_check(1)",[],|r|r.get(0)).map_err(internal)?;
+                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"production":app.production,"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone()))})
+            },
             Read::Modules=>crate::modules::catalog(u.role=="admin"),
             Read::EspHome=>{
                 if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
@@ -134,7 +150,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     }).await
 }
 macro_rules! handler{($n:ident,$v:ident)=>{async fn $n(State(a):State<Shared>,h:HeaderMap)->ApiResult{read(a,h,Read::$v).await}}}
-handler!(modules,Modules);handler!(esphome_nodes,EspHome);handler!(cost,Cost);handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
+handler!(plans,Plans);handler!(automation,Automation);handler!(events,Events);handler!(diagnostics,Diagnostics);handler!(modules,Modules);handler!(esphome_nodes,EspHome);handler!(cost,Cost);handler!(devices,Devices);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::http) struct Favorite{source:String,enabled:bool}
@@ -207,8 +223,17 @@ async fn esphome_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Esp
         tx.commit().map_err(internal)?;Ok(Json(data))
     }).await
 }
+async fn plan(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<i64>)->ApiResult{
+    let token=token(&h)?;
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=principal(app,&tx,&token)?;
+        let result=web::settings::mobile_plan(app,&tx,&u,id)?;
+        tx.commit().map_err(internal)?;Ok(result)
+    }).await
+}
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+    Router::new().route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
         .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
         .route("/api/v1/favorites",post(favorite_save))
 }
