@@ -17,13 +17,13 @@ public final class MainActivity extends Activity {
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;String token;String user="";boolean busy=false,visible=false;
- int generation=0,tab=0;LinearLayout root,content,nav;TextView status;Button refresh;
+ int generation=0,tab=0;boolean updateBusy=false;final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy)load();if(visible)handler.postDelayed(this,20000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);loginScreen("");}
+ @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);loginScreen("");checkUpdate(false);}
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);super.onPause();}
- @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateExecutor.shutdownNow();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -38,20 +38,19 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void loginScreen(String message){
   generation++;token=null;user="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;base();status.setText(message.isEmpty()?"Подключение к домашнему серверу":message);
-  EditText address=field("https://имя-сервера:порт",getPreferences(0).getString("address",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-  EditText fingerprint=field("SHA-256 сертификата (необязательно)",getPreferences(0).getString("tls_pin",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-  fingerprint.setSingleLine(false);fingerprint.setMaxLines(3);
+  EditText address=field("Имя сервера или IP",shortAddress(getPreferences(0).getString("address","")),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
   EditText name=field("Логин","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_NORMAL);
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   Button sign=button("Войти",()->{
    if(busy)return;
-   try{Api candidate=new Api(address.getText().toString(),fingerprint.getText().toString());String login=name.getText().toString().trim();String pass=password.getText().toString();password.setText("");
+   try{Api candidate=new Api(address.getText().toString());String login=name.getText().toString().trim();String pass=password.getText().toString();password.setText("");
     if(login.isEmpty()||pass.isEmpty()){status.setText("Введите логин и пароль");return;}
     JSONObject data=new JSONObject().put("username",login).put("password",pass);
     busy=true;signIn(candidate,data,login);
    }catch(IllegalArgumentException e){status.setText(e.getMessage());}catch(Exception e){status.setText("Не удалось настроить TLS.");}
   });root.addView(sign);
-  root.addView(text("Для самоподписанного сертификата вставьте проверенный SHA-256-отпечаток, полученный от администратора. Для доверенного CA оставьте поле пустым. Пароль и токен не сохраняются.",13,MUTED));
+  root.addView(text("HTTPS, порт 8080 и проверка сертификата настроены автоматически.",13,MUTED));
+  root.addView(button("Проверить обновление приложения",()->checkUpdate(true)));
  }
  void signIn(Api candidate,JSONObject data,String login){
   final int g=generation;status.setText("Подключение…");
@@ -60,11 +59,11 @@ public final class MainActivity extends Activity {
     JSONObject health=candidate.get("/health",null);if(health.optInt("api_version")!=1)throw new Exception();
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
     if(!t.matches("[A-Za-z0-9_-]{43}"))throw new Exception();
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;busy=false;getPreferences(0).edit().putString("address",candidate.base).putString("tls_pin",candidate.pin).apply();tab=0;dashboard();load();});
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=0;dashboard();load();});
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
- String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте адрес, срок действия и SHA-256 сертификата. При смене сертификата уточните новый отпечаток у администратора.";return "Нет связи или несовместимый ответ сервера.";}
+ String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте имя сервера и его сертификат. При смене сертификата требуется подписанное обновление приложения.";return "Нет связи или несовместимый ответ сервера.";}
  void dashboard(){
   base();nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
   String[] names={"Дом","Избранное","Энергия","Профиль"};
@@ -93,7 +92,7 @@ public final class MainActivity extends Activity {
  String number(Object v){return v instanceof Number?NumberFormat.getNumberInstance(new Locale("ru")).format(v):"—";}
  void render(){
   if(content==null||token==null)return;content.removeAllViews();
-  if(tab==3){LinearLayout c=card(user);c.addView(text(api.base,14,MUTED));c.addView(text("Сессия хранится только в памяти. Управление зависит от прав сервера.",14,MUTED));c.addView(button("Выйти",()->logout()));return;}
+  if(tab==3){LinearLayout c=card(user);c.addView(text(api.base,14,MUTED));c.addView(text("Сессия хранится только в памяти. Управление зависит от прав сервера.",14,MUTED));c.addView(text("Приложение "+AppUpdate.VERSION,14,MUTED));c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));return;}
   if(tab==2){renderEnergy();return;}
   int count=0;
   for(int i=0;i<devices.length();i++){
@@ -124,6 +123,32 @@ public final class MainActivity extends Activity {
     request(()->reply[0]=a.post("/devices/switch",t,b),()->{devices=new JSONArray();render();String s=reply[0].optString("status");new AlertDialog.Builder(this).setMessage("confirmed".equals(s)?"Команда подтверждена сервером.":"Проверьте состояние устройства. Команда автоматически не повторяется.").setPositiveButton("OK",null).show();load();},true);
    }catch(JSONException e){status.setText("Некорректный запрос");}
   }).show();
+ }
+ static String shortAddress(String value){try{java.net.URI u=new java.net.URI(ServerAddress.normalize(value));return u.getHost()+(u.getPort()==8080?"":":"+u.getPort());}catch(Exception e){return value;}}
+ void checkUpdate(boolean manual){
+  if(updateBusy)return;updateBusy=true;if(manual)status.setText("Проверка версии приложения…");
+  updateExecutor.execute(()->{
+   try{AppUpdate.Release release=AppUpdate.check();handler.post(()->{
+    updateBusy=false;if(isFinishing()||isDestroyed())return;
+    if(release==null){if(manual)status.setText("Установлена последняя доступная версия");return;}
+    if(!visible&&!manual)return;
+    new AlertDialog.Builder(this).setTitle("Доступно обновление "+release.version).setMessage("Загрузить подписанный APK из GitHub и установить поверх текущей версии?").setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->downloadUpdate(release)).show();
+   });}catch(Exception e){handler.post(()->{updateBusy=false;if(manual&&!isDestroyed())status.setText("Не удалось проверить обновления: "+error(e));});}
+  });
+ }
+ void downloadUpdate(AppUpdate.Release release){
+  if(updateBusy)return;
+  if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+   new AlertDialog.Builder(this).setTitle("Разрешение Android").setMessage("Разрешите установку приложений из этого источника для TuyaServer, затем повторите проверку обновления.").setNegativeButton("Отмена",null).setPositiveButton("Настройки",(d,w)->startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+getPackageName())))).show();return;
+  }
+  updateBusy=true;final ProgressDialog progress=new ProgressDialog(this);progress.setMessage("Загрузка и проверка APK…");progress.setCancelable(false);progress.show();
+  updateExecutor.execute(()->{try{
+    AppUpdate.download(this,release);
+    handler.post(()->{updateBusy=false;if(isFinishing()||isDestroyed())return;progress.dismiss();try{
+     android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_VIEW);i.setDataAndType(android.net.Uri.parse("content://"+getPackageName()+".update/TuyaServer.apk"),"application/vnd.android.package-archive");i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(i);
+    }catch(Exception e){status.setText("Не удалось открыть установщик Android.");}});
+   }catch(Exception e){handler.post(()->{updateBusy=false;if(isDestroyed())return;progress.dismiss();new AlertDialog.Builder(this).setMessage("Обновление отклонено: "+(e instanceof SecurityException?e.getMessage():"ошибка загрузки или проверки APK")).setPositiveButton("OK",null).show();});}
+  });
  }
  void logout(){if(busy)return;Api a=api;String t=token;loginScreen("Выход выполнен на телефоне");executor.execute(()->{try{a.post("/auth/logout",t,new JSONObject());}catch(Exception ignored){}});}
 }

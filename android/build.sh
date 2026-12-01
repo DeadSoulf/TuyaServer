@@ -31,8 +31,14 @@ zip -j build/base.apk build/dex/classes.dex
 if [[ -n "${TUYA_ANDROID_KEYSTORE:-}" ]]; then
  "$bt/apksigner" sign --ks "$TUYA_ANDROID_KEYSTORE" --ks-key-alias tuya --ks-pass env:TUYA_ANDROID_STOREPASS --key-pass env:TUYA_ANDROID_KEYPASS --out build/TuyaServer.apk build/TuyaServer-unsigned.apk
 else
+ rm -f build/test.jks
  keytool -genkeypair -keystore build/test.jks -storepass android -keypass android -alias tuya -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=TuyaServer CI TEST' -noprompt
  "$bt/apksigner" sign --ks build/test.jks --ks-pass pass:android --key-pass pass:android --out build/TuyaServer-test.apk build/TuyaServer-unsigned.apk
 fi
 if [[ -n "${TUYA_ANDROID_KEYSTORE:-}" ]]; then apk=build/TuyaServer.apk; else apk=build/TuyaServer-test.apk; fi
 "$bt/apksigner" verify --verbose --print-certs "$apk"
+if [[ -n "${TUYA_ANDROID_KEYSTORE:-}" ]]; then
+ expected=7e0738330bc337fdd516c482353712af8ea7017240b18c0706b499bd7c85ba51
+ actual=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+ test "$actual" = "$expected"
+fi

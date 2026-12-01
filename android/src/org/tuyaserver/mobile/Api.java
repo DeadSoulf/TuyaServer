@@ -6,9 +6,9 @@ import java.nio.charset.StandardCharsets;
 import org.json.*;
 
 final class Api {
- final String base,pin;
+ final String base;
  final javax.net.ssl.SSLSocketFactory pinned;
- Api(String address,String fingerprint)throws Exception{base=ServerAddress.normalize(address);pin=PinnedTls.normalize(fingerprint);pinned=PinnedTls.factory(pin);}
+ Api(String address)throws Exception{base=ServerAddress.normalize(address);pinned=PinnedTls.factoryPins(TrustedServers.PINS);}
  static final class Failure extends Exception {
   final int status;
   Failure(int s){super(s==401?"Сессия истекла":s==403?"Недостаточно прав":s==409?"Состояние изменилось или сервер занят":s==429?"Слишком много запросов":"Ошибка сервера: "+s);status=s;}
