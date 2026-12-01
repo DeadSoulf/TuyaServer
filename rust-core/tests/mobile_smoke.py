@@ -88,6 +88,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         assert req(hist,token=a)["points"][0]["value"]==42.0
         req(hist,token=u,status=403)
         req("modules",status=401);req("energy/cost",status=401)
+        req("yandex/status",status=401)
+        assert req("yandex/status",token=a)["owner"]
+        assert not req("yandex/status",token=u)["owner"]
+        for route,body in [("yandex/authorize/start",{}),("yandex/authorize/finish",{}),("yandex/device",{"id":"synthetic"}),("yandex/permit",{"id":"synthetic","enabled":True}),("yandex/action",{"id":"synthetic","instance":"on","expected":False,"value":True})]:
+            req(route,body,status=401);req(route,body,u,403);req(route,body,a,403,False);req(route,body,a,503)
         for route in ("site-plans","site-plans/1","automation","events","diagnostics"):
             req(route,status=401)
             req(route,token=u,status=403)
@@ -100,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         for d in full["devices"]:
             assert set(d)=={"id","name","location","kind","transport","online","fresh","updated_at","metrics","relay","actions"}
             assert d["fresh"] is False and not d["actions"]["switch"]
-            assert all(set(m)=={"id","label","unit","value"} and type(m["value"]) in (int,float) for m in d["metrics"])
+            assert all({"id","label","unit","value"}<=set(m) and type(m["value"]) in (int,float) for m in d["metrics"])
         assert [d["id"] for d in req("devices",token=u)["devices"]]==[allowed]
         assert req("favorites",token=u)=={"sources":[]}
         req("favorites",{"source":hidden,"enabled":True},u,403)

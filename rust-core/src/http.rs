@@ -245,7 +245,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
         Some(crate::control_pilot::Pilot::open_owned(&db,vault.clone(),serial.clone(),production)?)
     }else{None};
     let dir=parent.to_path_buf();
-    let cloud_enabled=std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1");
+    let cloud_enabled=std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1")||production&&crate::yandex::live_enabled(&dir);
     if cloud_enabled{
         // Only an explicitly copied private token and cache may be used here.
         if std::env::var_os("TUYA_PREVIEW_VAULT").map(PathBuf::from).as_ref()!=Some(&vault)||

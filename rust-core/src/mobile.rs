@@ -239,7 +239,7 @@ async fn yandex_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
         let c=db.connection();let u=principal(app,c,&t)?;let p=Policy::load(c,&u.username).map_err(internal)?;
         let account=web::cloud_admin::account(app,c,&u,&p).ok();
         let sync=app.cloud_sync.as_ref().and_then(|(_,s)|s.lock().ok().map(|v|v.clone())).unwrap_or(json!({"result":"disabled","interval":120}));
-        Ok(Json(json!({"account":account,"sync":sync,"station":if u.role=="admin"{web::station::description(web::station::config(app))}else{Value::Null},"admin":u.role=="admin","control":false})))
+        Ok(Json(json!({"account":account,"sync":sync,"station":if u.role=="admin"{web::station::description(web::station::config(app))}else{Value::Null},"admin":u.role=="admin","owner":u.owner,"control":account.as_ref().is_some_and(|v|v["scope"]=="iot:view iot:control")})))
     }).await
 }
 async fn yandex_sync(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>)->ApiResult{
@@ -251,7 +251,7 @@ async fn station_check(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>)
     work(app,move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}web::station::probe(app)}).await
 }
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/v1/yandex/status",get(yandex_status)).route("/api/v1/yandex/sync",post(yandex_sync)).route("/api/v1/yandex/station-check",post(station_check)).merge(manage::routes()).route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+    Router::new().merge(web::yandex_manage::mobile_routes()).route("/api/v1/yandex/status",get(yandex_status)).route("/api/v1/yandex/sync",post(yandex_sync)).route("/api/v1/yandex/station-check",post(station_check)).merge(manage::routes()).route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
         .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
         .route("/api/v1/favorites",post(favorite_save))
 }

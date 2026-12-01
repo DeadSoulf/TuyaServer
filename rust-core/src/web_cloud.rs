@@ -33,7 +33,7 @@ pub(in crate::http) fn account(app:&App,c:&Connection,u:&crate::auth::PublicAcco
         }
         out.push(json!({"id":key,"name":name,"display_name":if alias.is_empty(){&name}else{&alias},"room":room,"display_location":if location.is_empty(){&room}else{&location},"local_alias":alias,"local_location":location,"type":text(&d["type"],128),"state":match crate::cloud_cache::state(d,fresh).as_bool(){Some(true)=>"online",Some(false)=>"offline",None=>"unknown"},"visible":visible,"values":values,"functions":[],"device_info":{},"source_key":source}));
     }
-    Ok(json!({"authorized":true,"checked_at":data["checked_at"],"devices":out,"scope":"iot:view","sync":app.cloud_sync.as_ref().and_then(|(_,s)|s.lock().ok().map(|s|s.clone())).unwrap_or(json!({"result":"disabled","interval":120,"error":null})),"migration_preview":true,"cache_only":app.cloud_sync.is_none(),"cache_fresh":fresh}))
+    Ok(json!({"authorized":true,"checked_at":data["checked_at"],"devices":out,"scope":if app.cloud.as_ref().is_some_and(|(k,p)|p.parent().is_some_and(|dir|crate::yandex::control_scope(k,dir))){"iot:view iot:control"}else{"iot:view"},"sync":app.cloud_sync.as_ref().and_then(|(_,s)|s.lock().ok().map(|s|s.clone())).unwrap_or(json!({"result":"disabled","interval":120,"error":null})),"migration_preview":true,"cache_only":app.cloud_sync.is_none(),"cache_fresh":fresh}))
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Visible{cloud_id:String,visible:bool}

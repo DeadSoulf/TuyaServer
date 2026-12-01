@@ -50,7 +50,7 @@ async fn info(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{admin(app,db.connection(),&h)?;Ok(Json(description(config(app))))}).await
 }
 pub(in crate::http) fn probe(app:&App)->ApiResult{
-        if std::env::var("TUYA_RUST_STATION_DIAGNOSTICS").as_deref()!=Ok("1")||app.diagnostics.is_none(){return Err(super::denied())}
+        if !(std::env::var("TUYA_RUST_STATION_DIAGNOSTICS").as_deref()==Ok("1")||app.production&&app.db.parent().is_some_and(crate::yandex::live_enabled))||app.diagnostics.is_none(){return Err(super::denied())}
         let Some(ip)=config(app)else{return Err(ApiError(StatusCode::BAD_REQUEST,"Станция не настроена"))};
         let _guard=app.station_lock.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Проверка уже выполняется"))?;
         let tcp=TcpStream::connect_timeout(&SocketAddr::V4(SocketAddrV4::new(ip,1961)),Duration::from_secs(2)).is_ok();

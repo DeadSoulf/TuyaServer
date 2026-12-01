@@ -123,7 +123,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             let mut tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut values=crate::automation::alert_catalog_since(&tx,epoch,true,epoch_start)?;
-            if std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1"){
+            if std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1")||path.parent().is_some_and(crate::yandex::live_enabled){
                 if let Some(parent)=path.parent(){
                     if let Ok(cloud)=crate::automation::cloud_alerts(&tx,&vault,&parent.join("yandex_inventory.enc"),epoch,Some(epoch_start)){values.extend(cloud);}
                 }
