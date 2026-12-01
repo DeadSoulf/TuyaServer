@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import java.text.NumberFormat;
 
 public final class MainActivity extends Activity {
- static final int BG=0xff111113,CARD=0xff252427,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
+ static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);
@@ -42,12 +42,12 @@ public final class MainActivity extends Activity {
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
- Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(GOLD);b.setBackgroundTintList(ColorStateList.valueOf(0xff3a3022));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
+ Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(ColorStateList.valueOf(0xff262629));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
  void base(){
   root=vertical();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(12),dp(16),dp(12));
   root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(16)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
   setContentView(root);root.requestApplyInsets();
-  TextView title=text("TuyaServer",28,GOLD);title.setTypeface(null,Typeface.BOLD);root.addView(title);
+  TextView title=text("TuyaServer",24,TEXT);title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));root.addView(title);
   status=text("",14,MUTED);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
  }
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
@@ -114,14 +114,14 @@ public final class MainActivity extends Activity {
  }
  String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте имя сервера и его сертификат. При смене сертификата требуется подписанное обновление приложения.";return "Нет связи или несовместимый ответ сервера.";}
  GradientDrawable surface(boolean inset){
-  GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,inset?new int[]{0xff151517,0xff1d1c1e}:new int[]{0xff333236,0xff29282b,0xff1b1a1d});
-  g.setCornerRadius(dp(16));g.setStroke(dp(1),inset?0xff49454a:0xff514e52);return g;
+  GradientDrawable g=new GradientDrawable();g.setColor(inset?BG:CARD);
+  g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
  }
  void dashboard(){
-  base();root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{CARD,BG,BG}));nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
+  base();root.setBackgroundColor(BG);nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
   Button menu=button("☰  Меню",()->showMenu());nav.addView(menu,new LinearLayout.LayoutParams(0,dp(48),1));
   refresh=button("↻ Обновить",()->load());nav.addView(refresh,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(nav);
-  sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(null,Typeface.BOLD);sectionTitle.setPadding(0,dp(10),0,dp(8));root.addView(sectionTitle);
+  sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(12),0,dp(8));root.addView(sectionTitle);
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
   int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"Дом",admin()?"Сценарии":"Устройства","Обзор","Профиль"};
@@ -133,7 +133,7 @@ public final class MainActivity extends Activity {
  void showMenu(){
   ArrayList<String> names=new ArrayList<>();ArrayList<Integer> pages=new ArrayList<>();
   for(int i=0;i<PAGES.length;i++){if(adminPage(i)&&!admin())continue;names.add(PAGES[i]);pages.add(i);}
-  new AlertDialog.Builder(this).setTitle("УПРАВЛЕНИЕ ДОМОМ").setItems(names.toArray(new String[0]),(d,w)->selectPage(pages.get(w))).show();
+  new AlertDialog.Builder(this).setTitle("Управление домом").setItems(names.toArray(new String[0]),(d,w)->selectPage(pages.get(w))).show();
  }
  void selectPage(int page){
   if(adminPage(page)&&!admin())return;
@@ -195,7 +195,7 @@ public final class MainActivity extends Activity {
  boolean favorite(String id){for(int i=0;i<sources.length();i++)if(id.equals(sources.optString(i)))return true;return false;}
  LinearLayout card(String title){return cardIn(content,title);}
  LinearLayout cardIn(LinearLayout parent,String title){
-  LinearLayout c=vertical();c.setBackground(surface(false));c.setElevation(dp(3));c.setPadding(dp(14),dp(12),dp(14),dp(12));
+  LinearLayout c=vertical();c.setBackground(surface(false));c.setElevation(0);c.setPadding(dp(16),dp(12),dp(16),dp(12));
   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(c,p);
   if(!title.isEmpty()){TextView h=text(title,18,TEXT);h.setTypeface(null,Typeface.BOLD);h.setPadding(0,0,0,dp(6));c.addView(h);}return c;
  }
