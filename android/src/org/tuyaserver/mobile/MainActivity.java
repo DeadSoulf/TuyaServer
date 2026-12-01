@@ -198,6 +198,7 @@ public final class MainActivity extends Activity {
   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(c,p);
   if(!title.isEmpty()){TextView h=text(title,18,TEXT);h.setTypeface(null,Typeface.BOLD);h.setPadding(0,0,0,dp(6));c.addView(h);}return c;
  }
+ String rubles(Object v){return energy!=null&&"RUB".equals(energy.optString("currency"))&&v instanceof Number&&Double.isFinite(((Number)v).doubleValue())?number(v)+" ₽":"—";}
  String number(Object v){return v instanceof Number&&Double.isFinite(((Number)v).doubleValue())?NumberFormat.getNumberInstance(new Locale("ru")).format(v):"—";}
  String val(JSONObject o,String k){return o==null||o.isNull(k)?"—":o.optString(k);}
  void caption(LinearLayout c,String s){TextView t=text(s,13,MUTED);t.setPadding(0,dp(4),0,dp(4));c.addView(t);}
@@ -231,7 +232,7 @@ public final class MainActivity extends Activity {
   int on=0;for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&d.optBoolean("online")&&d.optBoolean("fresh"))on++;}
   metric(c,"Устройств",String.valueOf(devices.length()));metric(c,"В сети",String.valueOf(on));metric(c,"Нет свежих данных",String.valueOf(devices.length()-on));
   if(energy!=null){String root=energy.optString("root_id");JSONArray meters=arr(energy,"devices");
-   for(int i=0;i<meters.length();i++){JSONObject m=meters.optJSONObject(i);if(m!=null&&root.equals(m.optString("id"))){JSONObject today=obj(obj(m,"periods"),"today");LinearLayout e=card("Энергия · основной ввод");metric(e,"Сегодня",number(today.opt("kwh"))+" кВт·ч");metric(e,"Стоимость",number(today.opt("estimated_cost"))+" "+energy.optString("currency"));e.addView(button("Энергомониторинг →",()->selectPage(ENERGY)));break;}}
+   for(int i=0;i<meters.length();i++){JSONObject m=meters.optJSONObject(i);if(m!=null&&root.equals(m.optString("id"))){JSONObject today=obj(obj(m,"periods"),"today");LinearLayout e=card("Энергия · основной ввод");metric(e,"Сегодня",number(today.opt("kwh"))+" кВт·ч");metric(e,"Стоимость",rubles(today.opt("estimated_cost")));e.addView(button("Энергомониторинг →",()->selectPage(ENERGY)));break;}}
   }
   }
   if(widget("obsOverviewExtra")){LinearLayout quick=card("Быстрый доступ");quick.addView(button("Устройства →",()->selectPage(DEVICES)));quick.addView(button("Климат →",()->selectPage(CLIMATE)));quick.addView(button("Интеграции →",()->selectPage(INTEGRATIONS)));if(admin())quick.addView(button("Карта дома →",()->selectPage(MAP)));
@@ -305,10 +306,11 @@ public final class MainActivity extends Activity {
  }
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
-  LinearLayout c=card("Потребление и стоимость");caption(c,"Текущий тариф: "+number(energy.opt("tariff"))+" "+energy.optString("currency")+" / кВт·ч. Оценка только учтённых интервалов.");
+  LinearLayout c=card("Потребление и стоимость");caption(c,"Текущий тариф: "+rubles(energy.opt("tariff"))+" / кВт·ч. Оценка только учтённых интервалов.");
+  if(!"RUB".equals(energy.optString("currency")))caption(c,"Для тарифа в рублях обновите сервер до 1.1.5.");
   JSONArray a=arr(energy,"devices");for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;
    LinearLayout e=card(d.optString("name")+(d.optString("id").equals(energy.optString("root_id"))?" · основной ввод":""));JSONObject periods=obj(d,"periods");
-   String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+number(p.opt("estimated_cost"))+" "+energy.optString("currency")+" · покрытие "+number(p.opt("coverage_percent"))+"%");}}
+   String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+rubles(p.opt("estimated_cost"))+" · покрытие "+number(p.opt("coverage_percent"))+"%");}}
   }if(a.length()==0)caption(c,"Нет доступных счётчиков.");
   renderCatalog("energy");
  }

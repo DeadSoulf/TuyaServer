@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         a=req("/api/personal-preferences",headers=ah)[0]
         b=req("/api/personal-preferences",headers=wh)[0]
         assert b["revision"]==0 and b["writable"]
-        prefs={"groups":[{"id":"test-group","name":"Synthetic group","keys":[allowed]}],"tariff":{"value":4.32,"currency":"UAH"},"limits":{},"widgets":["favoriteHome"]}
+        prefs={"groups":[{"id":"test-group","name":"Synthetic group","keys":[allowed]}],"tariff":{"value":4.32,"currency":"RUB"},"limits":{},"widgets":["favoriteHome"]}
         payload={"revision":0,"prefs":prefs}
         req("/api/personal-preferences",payload,{**wh,"Origin":"https://evil.invalid"},status=403)
         saved=req("/api/personal-preferences",payload,wh)[0]
@@ -106,6 +106,22 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         invalid=json.loads(json.dumps(prefs));invalid["groups"][0]["keys"]=[allowed,allowed]
         req("/api/personal-preferences",{"revision":1,"prefs":invalid},wh,status=400)
         assert req("/api/personal-preferences",headers=wh)[0]["revision"]==1
+        # Historical foreign tariffs remain readable, without treating foreign amounts as rubles.
+        for currency in ("UAH","EUR","USD"):
+            legacy=json.loads(json.dumps(prefs));legacy["tariff"]["currency"]=currency
+            with sqlite3.connect(db) as c:
+                c.execute("UPDATE obsidian_personal_preferences SET prefs_json=? WHERE username=?",(json.dumps(legacy),username))
+            current=req("/api/personal-preferences",headers=wh)[0]
+            assert current["revision"]==1
+            assert current["prefs"]=={**prefs,"tariff":{"value":None,"currency":"RUB"}}
+            cost=req("/api/energy/cost",headers=wh)[0]
+            assert cost["currency"]=="RUB" and cost["tariff"] is None
+            assert all(p["estimated_cost"] is None for d in cost["devices"] for p in d["periods"].values())
+            req("/api/personal-preferences",{"revision":1,"prefs":legacy},wh,status=400)
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE obsidian_personal_preferences SET prefs_json=? WHERE username=?",(json.dumps(prefs),username))
+        print("RUB ONLY PASS: legacy foreign tariff suppressed, other preferences retained, foreign writes rejected")
+
         with sqlite3.connect(db) as c:
             c.execute("DELETE FROM family_access WHERE username=? AND source=?",(username,allowed))
         filtered=req("/api/personal-preferences",headers=wh)[0]

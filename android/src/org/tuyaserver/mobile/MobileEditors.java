@@ -57,10 +57,10 @@ final class MobileEditors {
  void preferences(){
   if(!ready()||a.preferences==null||!a.preferences.optBoolean("writable"))return;
   JSONObject p=prefDraft();long revision=a.preferences.optLong("revision");Form f=new Form();
-  JSONObject tariff=obj(p,"tariff");EditText rate=f.num("Тариф за кВт·ч (пусто — не задан)",value(tariff,"value",""));Spinner currency=f.choose("Валюта",new String[]{"UAH","EUR","USD"},new String[]{"UAH","EUR","USD"},tariff.optString("currency","UAH"));
+  JSONObject tariff=obj(p,"tariff");EditText rate=f.num("Тариф, ₽/кВт·ч (пусто — не задан)","RUB".equals(tariff.optString("currency"))?value(tariff,"value",""):"");f.note("Валюта: российский рубль (₽). Если тариф был в другой валюте, укажите его заново.");
   String[] names={"Энергия и состояние","Избранные устройства","Комнаты","Климат и интеграции"},ids={"obsOverviewMain","favoriteHome","overviewRoomsSection","obsOverviewExtra"};CheckBox[] boxes=new CheckBox[4];
   f.note("Виджеты обзора");for(int i=0;i<4;i++)boxes[i]=f.check(names[i],a.widget(ids[i]));
-  f.show("Личные настройки",()->{Object v=str(rate).isEmpty()?JSONObject.NULL:number(rate);if(v instanceof Double&&((Double)v<0||(Double)v>100000))throw new IllegalArgumentException();p.put("tariff",json("value",v,"currency",choice(currency)));JSONArray hidden=new JSONArray();for(int i=0;i<4;i++)if(!boxes[i].isChecked())hidden.put(ids[i]);p.put("widgets",hidden);savePrefs(p,revision);});
+  f.show("Личные настройки",()->{Object v=str(rate).isEmpty()?JSONObject.NULL:number(rate);if(v instanceof Double&&((Double)v<0||(Double)v>100000))throw new IllegalArgumentException();p.put("tariff",json("value",v,"currency","RUB"));JSONArray hidden=new JSONArray();for(int i=0;i<4;i++)if(!boxes[i].isChecked())hidden.put(ids[i]);p.put("widgets",hidden);savePrefs(p,revision);});
  }
  void groups(){
   if(!ready()||a.preferences==null)return;JSONArray gs=arr(obj(a.preferences,"prefs"),"groups");String[] labels=new String[gs.length()+1];labels[0]="+ Новая группа";for(int i=0;i<gs.length();i++)labels[i+1]=at(gs,i).optString("name");

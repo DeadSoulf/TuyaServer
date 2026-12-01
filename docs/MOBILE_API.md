@@ -38,3 +38,6 @@ GET /site-plans, GET /site-plans/{id}, GET /automation, GET /events, GET /diagno
 
 ## 1.1.4
 Мобильные bearer-маршруты GET/POST /personal-preferences, POST /site-plans/save, /site-plans/remove, /device-label; GET /automation/catalog; POST /alerts/{save,toggle,remove,ack}, /compound-alerts/{save,toggle,remove}, /scenario-preview/{save,test,remove}, /action-schedules/{save,remove}. Все мутации требуют X-Tuya-Request: 1, повторную проверку сессии/роли, admin_write, общий lock и SQLite-транзакцию. Персональные настройки — только текущего аккаунта с ACL; планы и остальные метаданные — admin, расписания — owner и только симуляция, физические защищены. Cookie web не заменяет bearer. Существующие web-форматы DTO и ревизии сохраняются.
+
+## 1.1.5 — валюта RUB
+Personal preferences тариф принимает только currency="RUB"; /energy/cost возвращает RUB. При чтении существующего UAH/EUR/USD тарифа значение считается null, группы, лимиты, виджеты и ревизия сохраняются; старая запись не изменяется при чтении. Новый тариф должен быть задан в рублях, конвертации нет. Новые записи других валют отклоняются с 400.

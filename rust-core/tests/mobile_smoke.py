@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         c.execute("INSERT INTO esphome_entities VALUES(?,?,?,?,?,?,?,?)",(esp[8:],"0-42","Power","sensor","W","power","42.0",stamp))
         c.execute("INSERT INTO esphome_samples VALUES(?,?,?,?,?,?)",(esp[8:],"0-42","W","power",stamp-10,42.0))
         for name,tariff in [("admin",2.0),(user,3.0)]:
-            prefs=json.dumps(dict(groups=[],tariff=dict(value=tariff,currency="UAH"),limits={},widgets=[]))
+            prefs=json.dumps(dict(groups=[],tariff=dict(value=tariff,currency="RUB"),limits={},widgets=[]))
             c.execute("INSERT INTO obsidian_personal_preferences VALUES(?,?,1) ON CONFLICT(username) DO UPDATE SET prefs_json=excluded.prefs_json,revision=1",(name,prefs))
     db.chmod(0o600)
     cert=root/"cert.pem";key=root/"key.pem"
@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
                 assert (period["covered_seconds"],period["count"])==expected[1:]
         for token,tariff in [(a,2.0),(u,3.0)]:
             cost=req("energy/cost",token=token)
-            assert cost["estimate_only"] and cost["tariff"]==tariff
+            assert cost["estimate_only"] and cost["tariff"]==tariff and cost["currency"]=="RUB"
             if token==u:assert all("wifi:"+d["id"]==allowed for d in cost["devices"])
             for d in cost["devices"]:
                 for period in d["periods"].values():

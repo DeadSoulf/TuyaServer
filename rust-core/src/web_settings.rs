@@ -243,7 +243,7 @@ struct PersonalTariff{value:Option<f64>,currency:String}
 #[serde(deny_unknown_fields)]
 struct PersonalPrefs{groups:Vec<PersonalGroup>,tariff:PersonalTariff,limits:BTreeMap<String,f64>,widgets:Vec<String>}
 impl Default for PersonalPrefs{
-    fn default()->Self{Self{groups:vec![],tariff:PersonalTariff{value:None,currency:"UAH".into()},limits:BTreeMap::new(),widgets:vec![]}}
+    fn default()->Self{Self{groups:vec![],tariff:PersonalTariff{value:None,currency:"RUB".into()},limits:BTreeMap::new(),widgets:vec![]}}
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,7 +251,7 @@ pub(in crate::http) struct PersonalSave{revision:i64,prefs:PersonalPrefs}
 fn prefs_shape(p:&PersonalPrefs)->bool{
     let mut ids=BTreeSet::new();let mut names=BTreeSet::new();let mut total=0usize;
     if p.groups.len()>40||p.limits.len()>200||p.widgets.len()>4||
-       !matches!(p.tariff.currency.as_str(),"UAH"|"EUR"|"USD")||
+       p.tariff.currency!="RUB"||
        p.tariff.value.is_some_and(|v|!v.is_finite()||!(0. ..=100000.).contains(&v)){return false}
     for g in &p.groups{
         total=total.saturating_add(g.keys.len());
@@ -271,7 +271,7 @@ fn prefs_table(c:&Connection)->Result<bool>{
 fn prefs_row(c:&Connection,user:&str)->Result<(PersonalPrefs,i64)>{
     if !prefs_table(c)?{return Ok((PersonalPrefs::default(),0))}
     let row:Option<(String,i64)>=c.query_row("SELECT prefs_json,revision FROM obsidian_personal_preferences WHERE username=?1",[user],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    match row{Some((raw,rev))=>{let p:PersonalPrefs=serde_json::from_str(&raw)?;if rev<=0||!prefs_shape(&p){anyhow::bail!("Invalid stored personal preferences")}Ok((p,rev))},None=>Ok((PersonalPrefs::default(),0))}
+    match row{Some((raw,rev))=>{let mut p:PersonalPrefs=serde_json::from_str(&raw)?;if matches!(p.tariff.currency.as_str(),"UAH"|"EUR"|"USD"){p.tariff=PersonalTariff{value:None,currency:"RUB".into()};}if rev<=0||!prefs_shape(&p){anyhow::bail!("Invalid stored personal preferences")}Ok((p,rev))},None=>Ok((PersonalPrefs::default(),0))}
 }
 pub(in crate::http) fn saved_tariff(c:&Connection,user:&str)->Result<(Option<f64>,String)>{
     let (prefs,_)=prefs_row(c,user)?;Ok((prefs.tariff.value,prefs.tariff.currency))
