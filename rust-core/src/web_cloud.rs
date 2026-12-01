@@ -10,7 +10,7 @@ fn read_cache(app:&App)->std::result::Result<Value,ApiError>{
     let vault=crate::vault::Vault::open(key).map_err(internal)?;
     vault.read_json(path).map_err(internal)
 }
-pub(super) fn account(app:&App,c:&Connection,u:&crate::auth::PublicAccount,p:&Policy)->std::result::Result<Value,ApiError>{
+pub(in crate::http) fn account(app:&App,c:&Connection,u:&crate::auth::PublicAccount,p:&Policy)->std::result::Result<Value,ApiError>{
     let data=read_cache(app)?;
     let rows=data["devices"].as_array().filter(|v|v.len()<=10000).ok_or_else(bad)?;
     let mut out=vec![];let mut seen=BTreeSet::new();let fresh=crate::cloud_cache::cache_fresh(&data,jiff::Timestamp::now().as_second());

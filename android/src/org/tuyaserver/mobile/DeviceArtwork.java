@@ -13,6 +13,7 @@ final class DeviceArtwork{
   if(kind.contains("contact")||kind.contains("door"))return "door";
   if(kind.contains("climate")||kind.contains("temperature")||kind.contains("humidity"))return "climate";
   if(kind.contains("camera")||name.contains("камера"))return "camera";
+  if(kind.contains("smart_speaker"))return "gateway";
   if(kind.contains("gateway")||kind.contains("hub")||name.contains("шлюз")||name.equals("хаб"))return "gateway";
   if(d.opt("relay") instanceof Boolean)return "switch";
   return "generic";

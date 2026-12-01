@@ -21,8 +21,8 @@ public final class MainActivity extends Activity {
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);
- static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом"};
- static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11;
+ static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс"};
+ static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
  JSONObject catalog,extra,mapData,preferences,automationCatalog; final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
     devices=new JSONArray();energy=null;home.clearDetail();weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;sources=new JSONArray();render();status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
  }
  JSONObject optional(Api a,String t,String path,String[] err)throws Exception{
-  try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите сервер TuyaServer до версии 1.1.3 для этого раздела.";return null;}throw e;}
+  try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите TuyaServer для поддержки этого раздела.";return null;}throw e;}
  }
  void load(){
   if(busy||token==null)return;
@@ -169,6 +169,7 @@ public final class MainActivity extends Activity {
    if(selected==ENERGY)out[3]=a.get("/energy",t);
    else if(selected==CLIMATE)out[3]=a.get("/climate",t);
    else if(selected==INTEGRATIONS)out[4]=a.get("/modules",t);
+   else if(selected==YANDEX)out[4]=optional(a,t,"/yandex/status",err);
    else if(selected==MAP)out[4]=optional(a,t,"/site-plans",err);
    else if(selected==AUTOMATION)out[4]=optional(a,t,"/automation",err);
    else if(selected==EVENTS)out[4]=optional(a,t,"/events",err);
@@ -212,6 +213,7 @@ public final class MainActivity extends Activity {
   if(!optionalError.isEmpty())caption(card("Раздел пока недоступен"),optionalError);
   else switch(tab){
    case HOME:home.render();break;
+   case YANDEX:renderYandex();break;
    case OVERVIEW:renderOverview();break;
    case DEVICES:case FAVORITES:renderDevices();break;
    case ENERGY:renderEnergy();break;
@@ -374,6 +376,7 @@ public final class MainActivity extends Activity {
   }
  }
  void renderModules(){
+  card("Яндекс").addView(button("Открыть интеграцию →",()->selectPage(YANDEX)));
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
@@ -381,6 +384,34 @@ public final class MainActivity extends Activity {
   }
  }
  String capability(String s){switch(s){case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
+ void renderYandex(){
+  LinearLayout c=card("Дом с Алисой");
+  if(extra==null){caption(c,"Обновите данные. Требуется сервер 1.1.6 или новее.");return;}
+  JSONObject sync=obj(extra,"sync"),account=extra.optJSONObject("account");
+  String state=sync.optString("result","disabled");
+  metric(c,"Синхронизация",state.equals("ok")?"Работает":state.equals("syncing")?"Обновление":state.equals("error")?"Ошибка":state.equals("waiting")?"Ожидание":"Отключена");
+  if(!sync.isNull("error"))caption(c,sync.optString("error"));
+  if(account!=null){caption(c,"Последнее получение: "+val(account,"checked_at"));caption(c,account.optBoolean("cache_fresh")?"Облачный кэш актуален; возраст измерений может отличаться.":"Облачный кэш устарел");}
+  caption(c,"Разрешение: чтение. Управление не подтверждено авторизацией.");
+  if(admin()&&!"disabled".equals(state))c.addView(button("Синхронизировать",()->yandexRequest("/yandex/sync",false)));
+  if(admin()){
+   JSONObject station=obj(extra,"station");LinearLayout sc=card("Яндекс Станция");
+   caption(sc,station.optBoolean("configured")?"Локальная конфигурация найдена":"Станция не настроена");
+   caption(sc,"Проверка сети не означает авторизованное управление колонкой.");
+   if(station.optBoolean("configured"))sc.addView(button("Проверить доступность",()->yandexRequest("/yandex/station-check",true)));
+  }
+  JSONArray rows=arr(account,"devices");ArrayList<JSONObject> visible=new ArrayList<>();
+  for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&"yandex".equals(d.optString("transport")))visible.add(d);}
+  caption(card("Устройства Яндекса"),"В списке учётной записи: "+rows.length()+" · отображаются в доме: "+visible.size());
+  home.grid(content,visible,"Нет выбранных устройств. Выберите их в веб-панели.");
+ }
+ void yandexRequest(String path,boolean station){
+  if(busy||token==null||!admin())return;Api server=api;String t=token;JSONObject[] response=new JSONObject[1];
+  request(()->response[0]=server.post(path,t,new JSONObject()),()->{
+   if(station){JSONObject r=response[0];new AlertDialog.Builder(this).setTitle("Диагностика Станции").setMessage("TCP: "+(r.optBoolean("tcp_reachable")?"доступен":"нет ответа")+"\nОбнаружение mDNS: "+(r.optBoolean("mdns_reply")?"подтверждено":"нет ответа")+"\nУправление: не авторизовано").setPositiveButton("Закрыть",null).show();}
+   status.setText("Проверка завершена");load();
+  },false);
+ }
  void renderEvents(){JSONArray a=arr(extra,"events");LinearLayout c=card("Последние события");if(a.length()==0)caption(c,extra==null?"Загрузка…":"Нет событий");for(int i=0;i<a.length();i++){JSONObject e=a.optJSONObject(i);if(e!=null){caption(c,val(e,"ts"));c.addView(text(val(e,"message"),15,TEXT));}}}
  void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");}
  void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
