@@ -14,9 +14,10 @@ import java.text.SimpleDateFormat;
 final class HomePanel{
  static final int PANEL=0xff1b1b1c, GREEN=0xff23c8a5, WHITE=0xfff5f5f5, GRAY=0xff999b9e, GOLD=0xfff0b65b;
  final MainActivity a;String selected="favorites",expanded="";int tabScroll=0;
- HorizontalScrollView tabs;
+ HorizontalScrollView tabs; JSONObject detailHistory;String detailKey="",detailMetric="",detailPeriod="day",detailError="";long detailAt=0;boolean detailLoading=false;
  HomePanel(MainActivity a){this.a=a;}
- void reset(){selected="favorites";expanded="";tabScroll=0;}
+ void reset(){selected="favorites";expanded="";tabScroll=0;clearDetail();}
+ void clearDetail(){detailKey="";detailMetric="";detailHistory=null;detailError="";detailPeriod="day";detailLoading=false;detailAt=0;}
  int dp(float x){return a.dp(x);}
  GradientDrawable bg(int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
  TextView label(String t,int size,int color,boolean bold){TextView v=a.text(t,size,color);if(bold)v.setTypeface(null,Typeface.BOLD);return v;}
@@ -32,7 +33,7 @@ final class HomePanel{
   for(String r:rooms)addTab(row,r,"room:"+r);
   JSONArray groups=a.arr(a.obj(a.preferences,"prefs"),"groups");for(int i=0;i<groups.length();i++){JSONObject g=groups.optJSONObject(i);if(g!=null)addTab(row,g.optString("name"),"group:"+g.optString("id"));}
   a.content.addView(tabs,new LinearLayout.LayoutParams(-1,dp(54)));tabs.post(()->tabs.scrollTo(tabScroll,0));
-  if(a.widget("obsOverviewMain"))energy();
+  energy();
   ArrayList<JSONObject> items=new ArrayList<>();
   for(int i=0;i<a.devices.length();i++){JSONObject d=a.devices.optJSONObject(i);if(d==null)continue;String id=d.optString("id");
    if("all".equals(selected)||"favorites".equals(selected)&&a.favorite(id)||selected.equals("room:"+room(d))||selected.startsWith("group:")&&a.editors.inGroup(selected.substring(6),id))items.add(d);
@@ -41,13 +42,13 @@ final class HomePanel{
  }
  void addTab(LinearLayout row,String title,String key){
   TextView t=label(title,20,selected.equals(key)?WHITE:GRAY,selected.equals(key));t.setGravity(Gravity.CENTER);t.setPadding(dp(8),0,dp(12),0);t.setSingleLine(true);t.setMinHeight(dp(48));
-  t.setOnClickListener(v->{tabScroll=tabs.getScrollX();selected=key;expanded="";a.render();});row.addView(t,new LinearLayout.LayoutParams(-2,-1));
+  t.setOnClickListener(v->{tabScroll=tabs.getScrollX();selected=key;expanded="";clearDetail();a.render();});row.addView(t,new LinearLayout.LayoutParams(-2,-1));
  }
  void energy(){
   LinearLayout c=a.vertical();c.setBackground(bg(PANEL,20));c.setPadding(dp(14),dp(12),dp(14),dp(14));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.bottomMargin=dp(12);a.content.addView(c,cp);
   TextView title=label("⚡  Домашнее энергопотребление",16,WHITE,true);c.addView(title);
   JSONObject usage=a.weekUsage;
-  if(usage==null){a.caption(c,a.energy==null?"Загрузка показаний…":a.energy.isNull("root_id")?"Основной счётчик не настроен или недоступен.":"Нет недельных показаний.");c.setOnClickListener(v->a.selectPage(MainActivity.ENERGY));return;}
+  if(usage==null){a.caption(c,a.energy==null?"Загрузка показаний…":a.energy.isNull("root_id")?"Основной счётчик не настроен или недоступен.":"Не удалось получить недельную историю. Нажмите для просмотра энергии.");c.setOnClickListener(v->a.selectPage(MainActivity.ENERGY));return;}
   try{
    WeekUsage week=new WeekUsage(usage.getLong("start"),usage.getLong("end"),usage.getLong("bucket"));
    JSONArray points=a.arr(usage,"points");for(int i=0;i<points.length();i++){JSONObject p=points.optJSONObject(i);if(p!=null)week.add(p.optLong("bucket",-1),p.optDouble("value",Double.NaN),p.optLong("count"));}
@@ -66,7 +67,7 @@ final class HomePanel{
   for(int i=0;i<devices.size();i+=2){
    LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.TOP);JSONObject detail=null;
    for(int j=i;j<Math.min(i+2,devices.size());j++){
-    JSONObject d=devices.get(j);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(154),1);p.setMargins(j==i?0:dp(5),0,j==i?dp(5):0,dp(10));row.addView(tile(d),p);if(expanded.equals(d.optString("id")))detail=d;
+    JSONObject d=devices.get(j);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(162),1);p.setMargins(j==i?0:dp(5),0,j==i?dp(5):0,dp(10));row.addView(tile(d),p);if(expanded.equals(d.optString("id")))detail=d;
    }
    if(i+1>=devices.size())row.addView(new View(a),new LinearLayout.LayoutParams(0,dp(154),1));
    parent.addView(row);if(detail!=null)details(parent,detail);
@@ -76,9 +77,9 @@ final class HomePanel{
   String id=d.optString("id"),name=d.optString("name","Устройство");boolean open=expanded.equals(id);
   LinearLayout c=a.vertical();GradientDrawable surface=bg(PANEL,19);if(open)surface.setStroke(dp(1),GOLD);c.setBackground(surface);c.setPadding(dp(12),dp(10),dp(12),dp(10));
   c.setContentDescription(name+". "+(online(d)?"В сети":"Нет свежих данных")+". "+(open?"Свернуть":"Развернуть"));
-  c.setOnClickListener(v->{expanded=open?"":id;tabScroll=tabs==null?tabScroll:tabs.getScrollX();a.render();});
+  c.setOnClickListener(v->{expanded=open?"":id;clearDetail();tabScroll=tabs==null?tabScroll:tabs.getScrollX();a.render();ensureDetail();});
   LinearLayout top=new LinearLayout(a);top.setGravity(Gravity.CENTER_VERTICAL);
-  DeviceGlyph icon=new DeviceGlyph(a,d.optString("kind"),d.optString("transport"),relay(d));icon.setBackground(bg(0xffefefed,12));top.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));
+  ImageView icon=DeviceArtwork.view(a,d);icon.setBackground(bg(0xfff8f8f7,13));icon.setPadding(dp(3),dp(3),dp(3),dp(3));top.addView(icon,new LinearLayout.LayoutParams(dp(57),dp(57)));
   top.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));
   if(relay(d)){
    boolean current=d.optBoolean("relay"),live=online(d);Power power=new Power(a,current,live,allowed(d));power.setContentDescription((current?"Выключить ":"Включить ")+name+(allowed(d)?"":". Управление недоступно"));power.setEnabled(allowed(d));power.setOnClickListener(v->{if(allowed(d))a.confirmSwitch(id,name,current);});top.addView(power,new LinearLayout.LayoutParams(dp(44),dp(44)));
@@ -93,7 +94,7 @@ final class HomePanel{
  void details(LinearLayout parent,JSONObject d){
   String id=d.optString("id"),name=d.optString("name","Устройство");boolean fresh=d.optBoolean("fresh");
   LinearLayout c=a.vertical();c.setBackground(bg(PANEL,19));c.setPadding(dp(14),dp(12),dp(14),dp(12));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(c,p);
-  LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);title.addView(label(name,20,WHITE,true),new LinearLayout.LayoutParams(0,-2,1));title.addView(a.button("Свернуть ⌃",()->{expanded="";a.render();}),new LinearLayout.LayoutParams(-2,dp(48)));c.addView(title);
+  LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);ImageView art=DeviceArtwork.view(a,d);art.setBackground(bg(0xfff8f8f7,14));LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(76),dp(76));ap.rightMargin=dp(12);title.addView(art,ap);title.addView(label(name,20,WHITE,true),new LinearLayout.LayoutParams(0,-2,1));title.addView(a.button("Свернуть ⌃",()->{expanded="";a.render();}),new LinearLayout.LayoutParams(-2,dp(48)));c.addView(title);
   c.addView(label((online(d)?"● В сети":"● Нет свежих данных")+" · "+d.optString("transport"),13,online(d)?GREEN:GRAY,false));
   a.caption(c,room(d)+" · "+d.optString("kind",""));a.caption(c,"Обновлено: "+a.val(d,"updated_at"));
   JSONArray metrics=a.arr(d,"metrics");
@@ -103,7 +104,7 @@ final class HomePanel{
    if(i+1>=metrics.length())row.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));c.addView(row);
   }
   if(relay(d)){boolean current=d.optBoolean("relay");a.caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(allowed(d))c.addView(a.button(current?"Выключить устройство":"Включить устройство",()->a.confirmSwitch(id,name,current)));else a.caption(c,!a.mobileControl?"Мобильное управление выключено или нет прав":!online(d)?"Нет свежего состояния":"Управление не разрешено для этого устройства");}
-  if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter","climate").contains(d.optString("kind")))c.addView(a.button("Графики и история",()->a.openDeviceHistory(d)));
+  if(historyDomain(d)!=null){inlineHistory(c,d);c.addView(a.button("Все графики и история",()->a.openDeviceHistory(d)));}
   LinearLayout actions=new LinearLayout(a);
   if(!id.startsWith("esphome:"))actions.addView(a.button(a.favorite(id)?"★ Убрать":"☆ В избранное",()->a.changeFavorite(id)),new LinearLayout.LayoutParams(0,dp(48),1));
   if(a.admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:"))&&a.preferences!=null&&a.preferences.optBoolean("writable"))actions.addView(a.button("Настройки",()->a.editors.label(d)),new LinearLayout.LayoutParams(0,dp(48),1));
@@ -114,24 +115,39 @@ final class HomePanel{
   Power(Context c,boolean on,boolean live,boolean allowed){super(c);this.on=on;this.live=live;this.allowed=allowed;setClickable(allowed);}
   @Override protected void onDraw(Canvas c){float w=getWidth(),h=getHeight(),r=Math.min(w,h)/2;p.setStyle(Paint.Style.FILL);p.setColor(!live?0xff353638:on?GREEN:0xff525254);c.drawCircle(w/2,h/2,r-2,p);p.setColor(0xff111719);p.setStrokeWidth(r*.16f);p.setStrokeCap(Paint.Cap.ROUND);p.setStyle(Paint.Style.STROKE);float x=w/2,y=h/2,k=r*.46f;c.drawArc(new RectF(x-k,y-k,x+k,y+k),-50,280,false,p);c.drawLine(x,y-r*.58f,x,y-r*.10f,p);p.setStyle(Paint.Style.FILL);if(!allowed){p.setColor(0xffa5a5a5);c.drawCircle(w*.79f,h*.8f,r*.14f,p);}}
  }
- static final class DeviceGlyph extends View{
-  final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);final String kind,transport;final boolean relay;
-  DeviceGlyph(Context c,String kind,String transport,boolean relay){super(c);this.kind=kind;this.transport=transport;this.relay=relay;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
-  @Override protected void onDraw(Canvas c){
-   float w=getWidth(),h=getHeight();c.save();c.scale(w/48f,h/48f);
-   p.setStyle(Paint.Style.FILL);p.setColor(0xffb4b8bc);
-   if(kind.contains("meter")||kind.contains("breaker")||relay){
-    boolean wide=kind.equals("three_phase_meter");float l=wide?8:16,r=wide?40:32;c.drawRoundRect(new RectF(l,5,r,43),3,3,p);
-    p.setColor(0xfff7f7f5);c.drawRoundRect(new RectF(l+2,6,r-2,41),2,2,p);p.setColor(0xff333c45);c.drawRoundRect(new RectF(l+3,13,r-3,30),2,2,p);
-    p.setColor(0xff74b9bf);c.drawRect(l+5,16,r-5,18,p);p.setColor(0xff909aa2);c.drawRect(l+5,21,r-5,23,p);p.setColor(0xff3d8890);c.drawCircle(24,34,3,p);
-   }else if(kind.contains("climate")||kind.contains("sensor")){
-    c.drawRoundRect(new RectF(7,9,41,39),7,7,p);p.setColor(0xfff7f7f5);c.drawRoundRect(new RectF(9,11,39,37),6,6,p);p.setColor(0xff394a52);c.drawRoundRect(new RectF(12,14,36,31),2,2,p);p.setTextSize(9);p.setColor(0xffb1dbdd);c.drawText("°C",19,26,p);
-   }else if(kind.contains("contact")||kind.contains("door")){
-    c.drawRoundRect(new RectF(7,9,28,39),4,4,p);c.drawRoundRect(new RectF(32,13,40,35),3,3,p);p.setColor(0xff4ba9a6);c.drawCircle(17,15,2,p);
-   }else{
-    c.drawRoundRect(new RectF(7,8,41,40),7,7,p);p.setColor(0xfffafaf9);c.drawRoundRect(new RectF(8,8,40,38),6,6,p);p.setColor(0xff7cb4b6);c.drawCircle(24,33,2,p);
-   }c.restore();
-  }
+ String historyDomain(JSONObject d){
+  String kind=d.optString("kind"),id=d.optString("id");
+  if(id.startsWith("wifi:")&&Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(kind))return "energy";
+  if((id.startsWith("zigbee:")||id.startsWith("yandex:"))&&"climate".equals(kind))return "climate";return null;
+ }
+ JSONObject expandedDevice(){for(int i=0;i<a.devices.length();i++){JSONObject d=a.devices.optJSONObject(i);if(d!=null&&expanded.equals(d.optString("id")))return d;}return null;}
+ String defaultMetric(JSONObject d){String kind=d.optString("kind");if("climate".equals(kind))return "temperature";if("three_phase_meter".equals(kind))return "135";if("smart_meter".equals(kind))return "6.power";return "19";}
+ String metricLabel(String m){if("usage".equals(m))return "Расход";if("temperature".equals(m))return "Температура";if("humidity".equals(m))return "Влажность";return "Мощность";}
+ void inlineHistory(LinearLayout c,JSONObject d){
+  c.addView(label("История показаний",16,WHITE,true));String domain=historyDomain(d);
+  if(detailMetric.isEmpty())detailMetric=defaultMetric(d);
+  LinearLayout buttons=new LinearLayout(a);String[] values="energy".equals(domain)?new String[]{defaultMetric(d),"usage"}:new String[]{"temperature","humidity"};
+  for(String m:values){Button b=a.button((m.equals(detailMetric)?"● ":"")+metricLabel(m),()->{detailMetric=m;detailHistory=null;detailError="";detailKey="";a.render();ensureDetail();});buttons.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));}c.addView(buttons);
+  LinearLayout periods=new LinearLayout(a);for(String p:new String[]{"day","week","month"}){String title=p.equals("day")?"24 ч":p.equals("week")?"7 дней":"30 дней";Button b=a.button((p.equals(detailPeriod)?"● ":"")+title,()->{detailPeriod=p;detailHistory=null;detailError="";detailKey="";a.render();ensureDetail();});periods.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));}c.addView(periods);
+  String key=d.optString("id")+"|"+detailMetric+"|"+detailPeriod;
+  if(key.equals(detailKey)&&detailHistory!=null){JSONObject summary=a.obj(detailHistory,"summary"),metric=a.obj(detailHistory,"metric");String unit=metric.optString("unit");if(summary.optInt("count")==0)a.caption(c,"За выбранный период нет измерений.");else{
+   c.addView(new HistoryPlot(a,detailHistory,unit),new LinearLayout.LayoutParams(-1,dp(205)));a.caption(c,"Мин. "+a.number(summary.opt("min"))+" · макс. "+a.number(summary.opt("max"))+" "+unit);
+  }}else if(key.equals(detailKey)&&!detailError.isEmpty())a.caption(c,detailError);
+  else a.caption(c,"Загрузка истории…");
+ }
+ void ensureDetail(){
+  if(a.token==null||a.busy||detailLoading||expanded.isEmpty()||!(a.tab==MainActivity.HOME||a.tab==MainActivity.DEVICES||a.tab==MainActivity.FAVORITES))return;
+  JSONObject d=expandedDevice();if(d==null)return;String domain=historyDomain(d);if(domain==null)return;
+  if(detailMetric.isEmpty())detailMetric=defaultMetric(d);
+  String source=d.optString("id"),key=source+"|"+detailMetric+"|"+detailPeriod;
+  if(key.equals(detailKey)&&(detailHistory!=null||!detailError.isEmpty())&&android.os.SystemClock.elapsedRealtime()-detailAt<120000)return;
+  String id=source.startsWith("wifi:")?source.substring(5):source;
+  String endpoint="/"+domain+"/history?did="+android.net.Uri.encode(id)+"&metric="+android.net.Uri.encode(detailMetric)+"&period="+detailPeriod;
+  Api api=a.api;String token=a.token;JSONObject[] result={null};String[] error={""};detailLoading=true;
+  a.request(()->{try{result[0]=api.get(endpoint,token);}catch(Api.Failure e){if(e.status==401)throw e;error[0]="История этого показателя недоступна.";}catch(Exception e){error[0]="Не удалось загрузить историю.";}},()->{
+   detailLoading=false;String current=expanded+"|"+detailMetric+"|"+detailPeriod;if(current.equals(key)){detailKey=key;detailHistory=result[0];detailError=error[0];detailAt=android.os.SystemClock.elapsedRealtime();}
+   a.status.setText("● На связи · "+a.user);a.render();if(!current.equals(key))ensureDetail();
+  },false);
  }
  static final class Bars extends View{
   final WeekUsage week;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);final SimpleDateFormat date=new SimpleDateFormat("dd.MM",Locale.ROOT);

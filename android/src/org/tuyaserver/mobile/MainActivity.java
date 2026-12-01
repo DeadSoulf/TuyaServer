@@ -123,7 +123,9 @@ public final class MainActivity extends Activity {
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
   int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"⌂  Дом",admin()?"Автоматизация":"Устройства","Обзор","Профиль"};
-  for(int i=0;i<pages.length;i++){final int page=pages[i];Button b=button(labels[i],()->selectPage(page));b.setTextSize(11);b.setPadding(dp(2),0,dp(2),0);bottom.addView(b,new LinearLayout.LayoutParams(0,dp(54),1));}
+  String[] glyphs={"home","automation","overview","profile"};
+  bottom.setBackgroundColor(0xff090a0b);
+  for(int i=0;i<pages.length;i++){final int page=pages[i];LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(6),0,dp(4));ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[i],"drawable",getPackageName()));icon.setColorFilter(tab==page?0xfff5f5f5:0xff888b90);item.addView(icon,new LinearLayout.LayoutParams(dp(25),dp(25)));TextView label=text(labels[i].replace("⌂  ",""),11,tab==page?0xfff5f5f5:0xff888b90);label.setGravity(Gravity.CENTER);item.addView(label);item.setContentDescription(labels[i]);item.setOnClickListener(v->selectPage(page));bottom.addView(item,new LinearLayout.LayoutParams(0,dp(60),1));}
   root.addView(bottom);render();
  }
  void showMenu(){
@@ -133,7 +135,7 @@ public final class MainActivity extends Activity {
  }
  void selectPage(int page){
   if(adminPage(page)&&!admin())return;
-  if(tab!=page){tab=page;home.expanded="";catalog=null;extra=null;mapData=null;optionalError="";scroll.scrollTo(0,0);render();}
+  if(tab!=page){tab=page;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;optionalError="";dashboard();}
   if(!busy)load();
  }
  interface Task{void run()throws Exception;}
@@ -143,7 +145,7 @@ public final class MainActivity extends Activity {
   executor.execute(()->{try{task.run();handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);done.run();});}
    catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Разблокируйте вход.");return;}
-    devices=new JSONArray();energy=null;weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;sources=new JSONArray();render();status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
+    devices=new JSONArray();energy=null;home.clearDetail();weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;sources=new JSONArray();render();status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
  }
  JSONObject optional(Api a,String t,String path,String[] err)throws Exception{
   try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите сервер TuyaServer до версии 1.1.3 для этого раздела.";return null;}throw e;}
@@ -159,7 +161,7 @@ public final class MainActivity extends Activity {
     String meter=out[2].isNull("root_id")?"":out[2].optString("root_id","");loadedMeter[0]=meter;
     if(!meter.isEmpty()){
      if(meter.equals(cachedMeter)&&cachedWeek!=null&&android.os.SystemClock.elapsedRealtime()-cachedAt<300000)out[7]=cachedWeek;
-     else try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);fetchedWeek[0]=true;}catch(Api.Failure e){if(e.status==401)throw e;}
+     else try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);fetchedWeek[0]=true;}catch(Api.Failure e){if(e.status==401)throw e;}catch(Exception ignored){}
     }
    }
    if(selected==ENERGY)out[3]=a.get("/energy",t);
@@ -179,7 +181,7 @@ public final class MainActivity extends Activity {
    if(selected!=tab){load();return;}
    energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
    if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}
-   status.setText("●  На связи · "+user);render();
+   status.setText("●  На связи · "+user);render();home.ensureDetail();
    if(selected==MAP&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
     JSONArray plans=arr(extra,"plans");long choice=plans.optJSONObject(0).optLong("id");
     for(int i=0;i<plans.length();i++)if(plans.optJSONObject(i).optLong("id")==planId)choice=planId;
