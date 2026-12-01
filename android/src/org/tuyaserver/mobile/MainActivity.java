@@ -361,10 +361,19 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Проверить Frigate",()->frigateCheck()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
- String capability(String s){switch(s){case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
+ void frigateCheck(){
+  if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};
+  request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null)return;JSONObject d=data[0];String state=d.optString("state"),msg;
+   switch(state){case "available":msg="Frigate отвечает";break;case "not_configured":msg="Не подключён";break;case "stats_unavailable":msg="Статистика недоступна";break;case "busy":msg="Проверка уже выполняется";break;case "preview_disabled":msg="Отключено в тестовом режиме";break;case "config_invalid":msg="Ошибка настройки";break;default:msg="Frigate не отвечает";}
+   StringBuilder s=new StringBuilder(msg);if(!d.isNull("version"))s.append(" · ").append(d.optString("version"));JSONArray cameras=arr(d,"cameras");
+   for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c!=null)s.append("\n").append(c.optString("id")).append(" · ").append(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS");}
+   new AlertDialog.Builder(this).setTitle("Frigate").setMessage(s.toString()).setPositiveButton("Закрыть",null).show();
+  },false);
+ }
+ String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
  void renderYandex(){
   LinearLayout c=card("Дом с Алисой");
   if(extra==null){caption(c,"Обновите данные. Требуется сервер 1.1.6 или новее.");return;}

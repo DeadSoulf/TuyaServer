@@ -33,6 +33,7 @@ mod discovery;
 mod esphome_native;
 mod esphome_store;
 mod modules;
+mod frigate;
 
 pub mod yandex;
 

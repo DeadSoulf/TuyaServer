@@ -20,6 +20,7 @@ const MODULES:&[Module]=&[
     Module{id:"automation",name:"Автоматизации",mode:"limited",capabilities:&["alerts","compound_rules","guarded_schedules","scenario_simulation"],admin_only:true},
     Module{id:"energy",name:"Энергомониторинг",mode:"builtin",capabilities:&["read","history","topology","cost_estimate"],admin_only:false},
     Module{id:"map",name:"Карта",mode:"builtin",capabilities:&["plans","device_links","camera_fov"],admin_only:true},
+    Module{id:"frigate",name:"Frigate — видеонаблюдение",mode:"external_read_only",capabilities:&["frigate_status","camera_inventory","camera_fps"],admin_only:true},
     Module{id:"mobile",name:"Мобильный интерфейс",mode:"builtin",capabilities:&["pwa","api_v1"],admin_only:false},
 ];
 pub(crate) fn catalog(admin:bool)->Value{
@@ -48,7 +49,7 @@ pub(crate) fn esphome_devices(c:&Connection,admin:bool,live_since:Option<i64>,no
     #[test]fn module_ids_unique_and_role_filtered(){
         let admin=catalog(true);let viewer=catalog(false);
         let ids=admin["modules"].as_array().unwrap().iter().map(|v|v["id"].as_str().unwrap()).collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(ids.len(),MODULES.len());assert!(ids.contains("esphome"));
+        assert_eq!(ids.len(),MODULES.len());assert!(ids.contains("esphome"));assert!(ids.contains("frigate"));assert!(!viewer["modules"].as_array().unwrap().iter().any(|v|v["id"]=="frigate"));
         assert!(!viewer["modules"].as_array().unwrap().iter().any(|v|v["id"]=="esphome"));
         assert_eq!(admin["external_plugins"],false);
     }
