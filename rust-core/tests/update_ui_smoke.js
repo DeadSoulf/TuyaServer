@@ -31,3 +31,35 @@ async function state(stage,pending=false,version='0.99.7',extra={}){
  assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
  console.log('UI PASS: all progress stages, commit, pending, rollback, network loss, session expiry, no duplicate POST');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+;(()=>{
+ const start=html.indexOf("let mobilePage='overview';"),end=html.indexOf('function msg(s)',start);
+ assert(start>=0&&end>start);
+ const make=(dataset={})=>({dataset,hidden:false,attrs:{},style:{setProperty(){}},classList:{items:new Set(),toggle(k,on){if(on)this.items.add(k);else this.items.delete(k)},contains(k){return this.items.has(k)}},setAttribute(k,v){this.attrs[k]=v},getAttribute(k){return this.attrs[k]},removeAttribute(k){delete this.attrs[k]}});
+ const groups=['home','devices','energy','scenes','settings'].map(g=>{let b=make({navGroup:g});b.attrs['aria-controls']='navGroup-'+g;return b});
+ const mobile=['overview','devices','energy','alerts','systemSettings'].map(p=>make({mobilePage:p}));
+ const nav=make(),toggle=make(),bar=make(),panels=Object.fromEntries(groups.map(b=>[b.attrs['aria-controls'],make()]));
+ nav.querySelectorAll=()=>groups;bar.querySelectorAll=()=>mobile;bar.getBoundingClientRect=()=>({height:64});
+ const nodes={nav,mobileNav:bar,menuToggle:toggle,...panels};
+ const visited=[];
+ const c=vm.createContext({$:id=>nodes[id],document:{querySelector:()=>({getBoundingClientRect:()=>({bottom:60})})},run:fn=>fn(),page:id=>visited.push(id)});
+ vm.runInContext(html.slice(start,end),c);
+ vm.runInContext("updateMobileNav('systemSettings')",c);
+ assert.equal(panels['navGroup-settings'].hidden,false);
+ assert.equal(panels['navGroup-home'].hidden,true);
+ assert.equal(mobile[4].classList.contains('active'),true);
+ assert.equal(nav.classList.contains('mobile-open'),false);
+ bar.onclick({target:{closest:()=>mobile[4]}});
+ assert.deepEqual(visited,['systemSettings']);
+ vm.runInContext("setMobileMenu(true,'settings')",c);
+ assert.equal(nav.classList.contains('mobile-open'),true);
+ assert.equal(toggle.attrs['aria-expanded'],'true');
+ vm.runInContext("setMobileMenu(false)",c);
+ assert.equal(toggle.attrs['aria-expanded'],'false');
+ vm.runInContext("updateMobileNav('systemUpdates')",c);
+ assert.equal(mobile[4].classList.contains('active'),true);
+ assert.match(html,/#nav \.nav-group,#nav \.nav-group-toggle,#nav \.nav-children,#nav \.nav-footer\{flex-shrink:0\}/);
+ assert.match(html,/class="settings-shortcuts"[^>]*>[\s\S]*?data-go="systemUpdates"/);
+ assert(!html.slice(start,end).includes('scrollIntoView'));
+ console.log('Navigation PASS: direct settings, expanded group, mobile menu and active state');
+})();
