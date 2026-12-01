@@ -1,0 +1,17 @@
+services:
+  frigate:
+    container_name: tuyaserver-frigate
+    image: ${FRIGATE_IMAGE:?Pin an official Frigate image digest}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: "512mb"
+    ports:
+      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:8971:8971"
+    volumes:
+      - ./config:/config
+      - ${FRIGATE_MEDIA:?Select a dedicated mounted storage volume}:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 536870912

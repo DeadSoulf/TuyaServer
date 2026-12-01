@@ -1,0 +1,21 @@
+# Example only. Replace locally using direct camera addresses and credentials.
+mqtt:
+  enabled: false
+detect:
+  enabled: false
+record:
+  enabled: true
+  continuous:
+    days: 3
+  motion:
+    days: 7
+cameras:
+  camera_01:
+    ffmpeg:
+      inputs:
+        - path: rtsp://{FRIGATE_RTSP_USER}:{FRIGATE_RTSP_PASSWORD}@CAMERA_IP:554/Streaming/Channels/102
+          roles: [detect]
+        - path: rtsp://{FRIGATE_RTSP_USER}:{FRIGATE_RTSP_PASSWORD}@CAMERA_IP:554/Streaming/Channels/101
+          roles: [record]
+    detect:
+      fps: 5

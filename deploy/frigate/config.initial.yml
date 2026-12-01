@@ -1,0 +1,8 @@
+# Safe initial boot. Add direct camera sources in the authenticated Frigate UI.
+mqtt:
+  enabled: false
+detect:
+  enabled: false
+record:
+  enabled: false
+cameras: {}
