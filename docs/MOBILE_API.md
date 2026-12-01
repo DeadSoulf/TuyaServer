@@ -41,3 +41,6 @@ GET /site-plans, GET /site-plans/{id}, GET /automation, GET /events, GET /diagno
 
 ## 1.1.5 — валюта RUB
 Personal preferences тариф принимает только currency="RUB"; /energy/cost возвращает RUB. При чтении существующего UAH/EUR/USD тарифа значение считается null, группы, лимиты, виджеты и ревизия сохраняются; старая запись не изменяется при чтении. Новый тариф должен быть задан в рублях, конвертации нет. Новые записи других валют отклоняются с 400.
+
+## 1.1.6 — Яндекс
+GET /yandex/status возвращает account (отфильтрованный по ACL), sync и диагностику конфигурации станции только для admin. POST /yandex/sync и /yandex/station-check требуют admin bearer и X-Tuya-Request: 1. Production sync с явным TUYA_RUST_COMBINED_YANDEX=1, интервал 120с и backoff; TUYA_RUST_YANDEX_REFRESH=1 допустим только под исключительным владением production OAuth. Маркер yandex_refresh_pending.enc запрещает повтор неоднозначного refresh после сбоя. Не удалять его без повторной авторизации. Свежесть кэша 300с не равна свежести отдельного показания; не выдаёт online без подтверждения провайдера. Управление остаётся выключено до отдельного iot:control; Станция без capabilities не поддерживает команды через официальный API.

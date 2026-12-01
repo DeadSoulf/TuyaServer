@@ -14,14 +14,14 @@ fn load(path:&Path,nets:&[Network])->Result<Ipv4Addr>{
     if !nets.iter().any(|n|n.contains(addr)){anyhow::bail!("station outside allowlist")}
     Ok(addr)
 }
-fn config(app:&App)->Option<Ipv4Addr>{
+pub(in crate::http) fn config(app:&App)->Option<Ipv4Addr>{
     let parent=app.db.parent()?;
     let net=super::registry::networks().ok()?;
     // Explicit isolated copy only, not the running Python data directory.
-    if app.db.file_name()?.to_str()? != "rust-pilot.sqlite"{return None}
+    if !app.production&&app.db.file_name()?.to_str()? != "rust-pilot.sqlite"{return None}
     load(&parent.join("yandex_station.json"),&net).ok()
 }
-fn description(addr:Option<Ipv4Addr>)->Value{
+pub(in crate::http) fn description(addr:Option<Ipv4Addr>)->Value{
     match addr{Some(ip)=>json!({"configured":true,"host":ip.to_string(),"name":"Яндекс Станция","port":1961,"control":false}),None=>json!({"configured":false,"control":false})}
 }
 fn response(data:&[u8])->bool{
@@ -49,9 +49,7 @@ fn admin(app:&App,c:&rusqlite::Connection,h:&HeaderMap)->std::result::Result<(),
 async fn info(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{admin(app,db.connection(),&h)?;Ok(Json(description(config(app))))}).await
 }
-async fn check(State(app):State<Shared>,h:HeaderMap,Json(_):Json<super::Empty>)->ApiResult{
-    work(app,move|app,db|{
-        admin(app,db.connection(),&h)?;
+pub(in crate::http) fn probe(app:&App)->ApiResult{
         if std::env::var("TUYA_RUST_STATION_DIAGNOSTICS").as_deref()!=Ok("1")||app.diagnostics.is_none(){return Err(super::denied())}
         let Some(ip)=config(app)else{return Err(ApiError(StatusCode::BAD_REQUEST,"Станция не настроена"))};
         let _guard=app.station_lock.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Проверка уже выполняется"))?;
@@ -59,7 +57,9 @@ async fn check(State(app):State<Shared>,h:HeaderMap,Json(_):Json<super::Empty>)-
         let mdns=mdns(ip).unwrap_or(false);let mut v=description(Some(ip));
         v["tcp_reachable"]=json!(tcp);v["mdns_reply"]=json!(mdns);v["checked_at"]=json!(jiff::Timestamp::now().to_string());v["authenticated"]=json!(false);v["zigbee_access"]=json!(false);
         Ok(Json(v))
-    }).await
+}
+async fn check(State(app):State<Shared>,h:HeaderMap,Json(_):Json<super::Empty>)->ApiResult{
+    work(app,move|app,db|{admin(app,db.connection(),&h)?;probe(app)}).await
 }
 pub(super) fn routes()->Router<Shared>{Router::new().route("/api/yandex",get(info)).route("/api/yandex/check",post(check))}
 #[cfg(test)]mod tests{

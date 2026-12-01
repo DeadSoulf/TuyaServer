@@ -219,12 +219,11 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     }
     let writes=std::env::var("TUYA_RUST_COMBINED_WRITE").as_deref()==Ok("1");
     let requested_writes=["TUYA_PREVIEW_ADMIN_WRITE","TUYA_PREVIEW_FAVORITES_WRITE"].iter().any(|flag|std::env::var(flag).as_deref()==Ok("1"));
-    if (requested_writes&&!writes)||writes&&seconds>3600||std::env::var("TUYA_RUST_YANDEX_REFRESH").as_deref()==Ok("1"){
+    if (requested_writes&&!writes)||writes&&seconds>3600||!production&&std::env::var("TUYA_RUST_YANDEX_REFRESH").as_deref()==Ok("1"){
         anyhow::bail!("combined writes require explicit opt-in and are excluded from extended soak; OAuth refresh disabled")
     }
     let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     if production{
-        if std::env::var("TUYA_RUST_COMBINED_YANDEX").as_deref()==Ok("1"){anyhow::bail!("live OAuth not enabled in this production candidate")}
         if std::env::var_os("TUYA_PREVIEW_WEB_UI").is_none(){anyhow::bail!("production UI required")}
         let _=web::allowed_hosts(port,true)?;
         let _:Ipv4Addr=std::env::var("TUYA_RUST_BIND_IPV4")?.parse()?;
@@ -253,7 +252,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
            std::env::var_os("TUYA_PREVIEW_YANDEX_CACHE").map(PathBuf::from).as_ref()!=Some(&dir.join("yandex_inventory.enc")){
             anyhow::bail!("combined cloud cache paths must name private pilot copies")
         }
-        let _=crate::vault::Vault::open(&vault)?.read_json_bytes(&dir.join("yandex_oauth.enc"))?;
+        if !production{let _=crate::vault::Vault::open(&vault)?.read_json_bytes(&dir.join("yandex_oauth.enc"))?;}
     }
     let stop=Arc::new(AtomicBool::new(false));
     let (cloud,cloud_sync)=if cloud_enabled{
@@ -261,7 +260,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
         let (sender,receiver)=std::sync::mpsc::sync_channel(1);
         let state=Arc::new(std::sync::Mutex::new(json!({"result":"waiting","interval":120,"error":null})));
         let progress=state.clone();
-        (Some(tokio::task::spawn_blocking(move||crate::yandex::combined_readonly(&copy,&key,&dir,&flag,receiver,&progress))),Some((sender,state)))
+        (Some(tokio::task::spawn_blocking(move||crate::yandex::combined_readonly(&copy,&key,&dir,&flag,receiver,&progress,production))),Some((sender,state)))
     }else{(None,None)};
     let diagnostics=if std::env::var("TUYA_RUST_MANUAL_READ").as_deref()==Ok("1"){
         Some(web::diagnostics::Diagnostics{key:vault.clone(),networks:networks.clone(),serial:serial.clone()})

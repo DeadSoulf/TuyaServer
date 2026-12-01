@@ -9,11 +9,20 @@ pub fn inventory(db:&Storage,vault:&Vault,path:&Path,user:&str)->Result<Value>{
     let result=inventory_in(&tx,vault,path,user)?;
     tx.commit()?;Ok(result)
 }
+// Cache receipt freshness is distinct from the age of a provider's measurement.
+pub(crate) fn cache_fresh(value:&Value,now:i64)->bool{
+    value["checked_at"].as_str().and_then(|s|s.parse::<jiff::Timestamp>().ok()).is_some_and(|t|(0..=300).contains(&(now-t.as_second())))
+}
+pub(crate) fn state(row:&Value,fresh:bool)->Value{
+    if !fresh{return Value::Null}
+    match row["state"].as_str(){Some("online")=>json!(true),Some("offline")=>json!(false),_=>Value::Null}
+}
 pub(crate) fn inventory_in(tx:&rusqlite::Connection,vault:&Vault,path:&Path,user:&str)->Result<Value>{
     let value=vault.read_json(path)?;
     let rows=value.get("devices").and_then(Value::as_array).ok_or_else(||anyhow::anyhow!("invalid cloud cache"))?;
     if rows.len()>10000{bail!("too many cloud devices")}
     let policy=Policy::load(&tx,user)?;
+    let now:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0))?;let fresh=cache_fresh(&value,now);
     let mut devices=Vec::new();let mut seen=std::collections::BTreeSet::new();
     for row in rows{
         let Some(id)=row.get("id").and_then(Value::as_str).filter(|s|!s.is_empty()&&s.len()<=128)else{continue};
@@ -32,13 +41,16 @@ pub(crate) fn inventory_in(tx:&rusqlite::Connection,vault:&Vault,path:&Path,user
                 let Some(k)=v.get("instance").and_then(Value::as_str)else{continue};
                 if !matches!(k,"temperature"|"humidity"|"battery_level"|"power"|"voltage"|"amperage"|"brightness"){continue}
                 let Some(n)=v.get("value").filter(|n|n.as_f64().is_some_and(f64::is_finite))else{continue};
-                let unit=v.get("unit").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
-                metrics.push(json!({"id":k,"label":k,"unit":unit,"value":n}));
+                let (label,unit)=match k{"temperature"=>("Температура","°C"),"humidity"=>("Влажность","%"),"battery_level"=>("Батарея","%"),"power"=>("Мощность","Вт"),"voltage"=>("Напряжение","В"),"amperage"=>("Ток","А"),"brightness"=>("Яркость","%"),_=>continue};
+                let stamp=v["last_updated"].as_f64().filter(|t|t.is_finite()&&*t>0.&&*t<=now as f64);
+                metrics.push(json!({"id":k,"label":label,"unit":unit,"value":n,"source_ts":stamp,"age_seconds":stamp.map(|t|now as f64-t)}));
             }
         }
-        devices.push(json!({"id":source,"name":name,"location":location,"kind":bounded("type"),"transport":"yandex","online":null,"fresh":false,"updated_at":null,"metrics":metrics,"relay":null,"actions":{"switch":false}}));
+        let kind=if metrics.iter().any(|m|matches!(m["id"].as_str(),Some("temperature"|"humidity"))){"climate".into()}else{bounded("type")};
+        let relay=row["functions"].as_array().into_iter().flatten().find(|f|f["kind"]=="capabilities"&&f["type"]=="devices.capabilities.on_off"&&f["state"]["instance"]=="on").and_then(|f|f["state"]["value"].as_bool());
+        devices.push(json!({"id":source,"name":name,"location":location,"kind":kind,"transport":"yandex","online":state(row,fresh),"fresh":fresh,"updated_at":value["checked_at"],"metrics":metrics,"relay":if fresh{relay}else{None},"actions":{"switch":false}}));
     }
-    Ok(json!({"devices":devices,"cloud_available":true,"checked_at":value.get("checked_at").and_then(Value::as_str).filter(|s|s.len()<=64),"migration_preview":true}))
+    Ok(json!({"devices":devices,"cloud_available":true,"cache_fresh":fresh,"checked_at":value.get("checked_at").and_then(Value::as_str).filter(|s|s.len()<=64),"migration_preview":true}))
 }
 pub fn check(db:&Storage,vault:&Vault,path:&Path)->Result<Value>{
     let data=inventory(db,vault,path,"admin")?;

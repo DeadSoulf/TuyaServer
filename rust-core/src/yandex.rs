@@ -151,15 +151,27 @@ pub(crate) type SyncReply=std::sync::mpsc::SyncSender<std::result::Result<(usize
 fn manual_allowed(failures:u32,elapsed:Duration)->bool{
     elapsed>=Duration::from_secs(if failures==0{30}else{delay(failures)})
 }
-pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::atomic::AtomicBool,requests:std::sync::mpsc::Receiver<SyncReply>,status:&std::sync::Mutex<Value>)->Result<()>{
+pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::atomic::AtomicBool,requests:std::sync::mpsc::Receiver<SyncReply>,status:&std::sync::Mutex<Value>,production:bool)->Result<()>{
     use std::sync::{atomic::Ordering,mpsc::RecvTimeoutError};
     let vault=Vault::open(key)?;let mut cache=Cache::open(db)?;let client=Client::new()?;
     let mut failures=0u32;let mut pending:Option<SyncReply>=None;
+    let refresh=production&&std::env::var("TUYA_RUST_YANDEX_REFRESH").as_deref()==Ok("1");
     while !stop.load(Ordering::Acquire){
         *status.lock().map_err(|_|anyhow::anyhow!("sync status lock"))?=json!({"result":"syncing","interval":120,"error":null});
         let result=(||->Result<(usize,usize)>{
-            let r=read_record(&vault,&dir.join("yandex_oauth.enc"))?;
-            if r.expires_at<=now()? as f64+60.{bail!("OAuth refresh required")}
+            let path=dir.join("yandex_oauth.enc");
+            let mut r=read_record(&vault,&path).map_err(|_|anyhow::anyhow!("OAuth record unavailable"))?;
+            if r.expires_at<=now()? as f64+60.{
+                if !refresh{bail!("OAuth refresh required")}
+                let marker=dir.join("yandex_refresh_pending.enc");
+                if marker.exists(){bail!("OAuth recovery required")}
+                // Write a durable marker BEFORE the remote rotation. No blind retry after an ambiguous outcome.
+                vault.write_json(&marker,&json!({"started_at":now()?})).map_err(|_|anyhow::anyhow!("OAuth recovery required"))?;
+                r=client.refresh(&r).map_err(|_|anyhow::anyhow!("OAuth recovery required"))?;
+                vault.write_json(&path,&r).map_err(|_|anyhow::anyhow!("OAuth recovery required"))?;
+                std::fs::remove_file(&marker).map_err(|_|anyhow::anyhow!("OAuth recovery required"))?;
+                std::fs::File::open(dir)?.sync_all()?;
+            }
             let data=fetch(&client,&r)?;
             vault.write_json(&dir.join("yandex_inventory.enc"),&data)?;
             let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -172,10 +184,11 @@ pub(crate) fn combined_readonly(db:&Path,key:&Path,dir:&Path,stop:&std::sync::at
                 failures=0;if let Some(r)=pending.take(){let _=r.try_send(Ok((n,s)));}
                 json!({"result":"ok","count":n,"new_climate_samples":s,"interval":120,"checked_at":at,"error":null})
             }
-            Err(_)=>{
+            Err(e)=>{
                 failures=failures.saturating_add(1);
                 if let Some(r)=pending.take(){let _=r.try_send(Err("sync_failed"));}
-                json!({"result":"error","interval":delay(failures),"checked_at":at,"error":"Облачное чтение не подтверждено"})
+                let msg=match e.to_string().as_str(){"OAuth record unavailable"=>"Авторизация не настроена или повреждена","OAuth refresh required"=>"Требуется продление авторизации","OAuth recovery required"=>"Продление не подтверждено; требуется повторная авторизация","Yandex API HTTP 401"=>"Яндекс отклонил токен; требуется повторная авторизация","Yandex API HTTP 403"=>"Недостаточно разрешений Яндекса","Yandex network error"=>"Нет связи с API Яндекса",_=>"Облачное чтение не подтверждено"};
+                json!({"result":"error","interval":delay(failures),"checked_at":at,"error":msg})
             }
         };
         println!("{}",json!({"cloud":"yandex","status":state["result"],"refresh":false,"details":state}));

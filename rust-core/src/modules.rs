@@ -16,7 +16,7 @@ const MODULES:&[Module]=&[
     Module{id:"tuya_wifi",name:"Tuya Wi-Fi",mode:"builtin",capabilities:&["discovery","read","profile_guarded_control"],admin_only:false},
     Module{id:"zigbee",name:"Zigbee",mode:"builtin",capabilities:&["read","profile_guarded_control"],admin_only:false},
     Module{id:"esphome",name:"ESPHome",mode:"limited",capabilities:&["discovery","encrypted_native","read","history","alerts","map","explicit_switch_allowlist"],admin_only:true},
-    Module{id:"cloud",name:"Облако",mode:"limited",capabilities:&["import","cached_read"],admin_only:false},
+    Module{id:"cloud",name:"Яндекс и облако",mode:"limited",capabilities:&["import","cached_read","oauth_sync","station_diagnostics"],admin_only:false},
     Module{id:"automation",name:"Автоматизации",mode:"limited",capabilities:&["alerts","compound_rules","guarded_schedules","scenario_simulation"],admin_only:true},
     Module{id:"energy",name:"Энергомониторинг",mode:"builtin",capabilities:&["read","history","topology","cost_estimate"],admin_only:false},
     Module{id:"map",name:"Карта",mode:"builtin",capabilities:&["plans","device_links","camera_fov"],admin_only:true},
