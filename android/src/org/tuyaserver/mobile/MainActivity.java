@@ -21,8 +21,9 @@ public final class MainActivity extends Activity {
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false;LoginVault vault;
- static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика"};
- static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10;
+ static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом"};
+ static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11;
+ final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
  JSONObject catalog,extra,mapData,preferences,automationCatalog; final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
@@ -32,7 +33,7 @@ public final class MainActivity extends Activity {
 
  int generation=0,tab=0;boolean updateBusy=false;final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
- final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&tab<=FAVORITES&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
+ final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");checkUpdate(false);}
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);super.onPause();}
@@ -52,7 +53,7 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
  void pinScreen(String message){
-  generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";base();
+  generation++;token=null;user="";role="";busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";base();
   status.setText(message.isEmpty()?"Введите PIN-код для входа":message);
   EditText pin=field("PIN-код (6 цифр)","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
   pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
@@ -105,7 +106,7 @@ public final class MainActivity extends Activity {
     boolean stored=true;
     if(pin!=null)try{vault.save(pin,candidate.base,login,data.getString("password"));}catch(Exception e){stored=false;vault.clear();}
     final boolean remembered=stored;
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=0;dashboard();load();if(!remembered)new AlertDialog.Builder(this).setMessage("Вход выполнен, но защищённое сохранение не удалось. При следующем запуске потребуется пароль.").setPositiveButton("OK",null).show();});
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();load();if(!remembered)new AlertDialog.Builder(this).setMessage("Вход выполнен, но защищённое сохранение не удалось. При следующем запуске потребуется пароль.").setPositiveButton("OK",null).show();});
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
@@ -115,13 +116,13 @@ public final class MainActivity extends Activity {
   g.setCornerRadius(dp(16));g.setStroke(dp(1),inset?0xff49454a:0xff514e52);return g;
  }
  void dashboard(){
-  base();nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
+  base();root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff293b49,0xff11171c,0xff08090a,0xff08090a}));nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
   Button menu=button("☰  Меню",()->showMenu());nav.addView(menu,new LinearLayout.LayoutParams(0,dp(48),1));
   refresh=button("↻ Обновить",()->load());nav.addView(refresh,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(nav);
   sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(null,Typeface.BOLD);sectionTitle.setPadding(0,dp(10),0,dp(8));root.addView(sectionTitle);
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
-  int[] pages={OVERVIEW,DEVICES,ENERGY,SETTINGS};String[] labels={"⌂  Обзор","Устройства","Энергия","Настройки"};
+  int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"⌂  Дом",admin()?"Автоматизация":"Устройства","Обзор","Профиль"};
   for(int i=0;i<pages.length;i++){final int page=pages[i];Button b=button(labels[i],()->selectPage(page));b.setTextSize(11);b.setPadding(dp(2),0,dp(2),0);bottom.addView(b,new LinearLayout.LayoutParams(0,dp(54),1));}
   root.addView(bottom);render();
  }
@@ -132,7 +133,7 @@ public final class MainActivity extends Activity {
  }
  void selectPage(int page){
   if(adminPage(page)&&!admin())return;
-  if(tab!=page){tab=page;catalog=null;extra=null;mapData=null;optionalError="";scroll.scrollTo(0,0);render();}
+  if(tab!=page){tab=page;home.expanded="";catalog=null;extra=null;mapData=null;optionalError="";scroll.scrollTo(0,0);render();}
   if(!busy)load();
  }
  interface Task{void run()throws Exception;}
@@ -142,7 +143,7 @@ public final class MainActivity extends Activity {
   executor.execute(()->{try{task.run();handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);done.run();});}
    catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Разблокируйте вход.");return;}
-    devices=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;sources=new JSONArray();render();status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
+    devices=new JSONArray();energy=null;weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;sources=new JSONArray();render();status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
  }
  JSONObject optional(Api a,String t,String path,String[] err)throws Exception{
   try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите сервер TuyaServer до версии 1.1.3 для этого раздела.";return null;}throw e;}
@@ -150,10 +151,17 @@ public final class MainActivity extends Activity {
  void load(){
   if(busy||token==null)return;
   final Api a=api;final String t=token;final int selected=tab;
-  final JSONObject[] out=new JSONObject[7];final String[] err={""};
+  final JSONObject[] out=new JSONObject[8];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
    out[0]=a.get("/devices",t);out[1]=a.get("/favorites",t);
-   if(selected==ENERGY||selected==OVERVIEW)out[2]=a.get("/energy/cost",t);
+   if(selected==ENERGY||selected==OVERVIEW||selected==HOME)out[2]=a.get("/energy/cost",t);
+   if(selected==HOME){
+    String meter=out[2].isNull("root_id")?"":out[2].optString("root_id","");loadedMeter[0]=meter;
+    if(!meter.isEmpty()){
+     if(meter.equals(cachedMeter)&&cachedWeek!=null&&android.os.SystemClock.elapsedRealtime()-cachedAt<300000)out[7]=cachedWeek;
+     else try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);fetchedWeek[0]=true;}catch(Api.Failure e){if(e.status==401)throw e;}
+    }
+   }
    if(selected==ENERGY)out[3]=a.get("/energy",t);
    else if(selected==CLIMATE)out[3]=a.get("/climate",t);
    else if(selected==INTEGRATIONS)out[4]=a.get("/modules",t);
@@ -162,7 +170,7 @@ public final class MainActivity extends Activity {
    else if(selected==EVENTS)out[4]=optional(a,t,"/events",err);
    else if(selected==DIAGNOSTICS)out[4]=optional(a,t,"/diagnostics",err);
    else if(selected==SETTINGS)out[4]=a.get("/auth/session",t);
-   if(selected==OVERVIEW||selected==SETTINGS||selected==ENERGY||selected==DEVICES||selected==FAVORITES){
+   if(selected==OVERVIEW||selected==SETTINGS||selected==ENERGY||selected==DEVICES||selected==FAVORITES||selected==HOME){
     try{out[5]=a.get("/personal-preferences",t);}catch(Api.Failure e){if(e.status!=404&&e.status!=501)throw e;}
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
@@ -170,6 +178,7 @@ public final class MainActivity extends Activity {
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");
    if(selected!=tab){load();return;}
    energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
+   if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}
    status.setText("●  На связи · "+user);render();
    if(selected==MAP&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
     JSONArray plans=arr(extra,"plans");long choice=plans.optJSONObject(0).optLong("id");
@@ -194,9 +203,10 @@ public final class MainActivity extends Activity {
  }
  void render(){
   if(content==null||token==null)return;
-  int y=scroll==null?0:scroll.getScrollY();sectionTitle.setText(PAGES[tab]);content.removeAllViews();
+  int y=scroll==null?0:scroll.getScrollY();sectionTitle.setText(PAGES[tab]);sectionTitle.setVisibility(tab==HOME?View.GONE:View.VISIBLE);content.removeAllViews();
   if(!optionalError.isEmpty())caption(card("Раздел пока недоступен"),optionalError);
   else switch(tab){
+   case HOME:home.render();break;
    case OVERVIEW:renderOverview();break;
    case DEVICES:case FAVORITES:renderDevices();break;
    case ENERGY:renderEnergy();break;
@@ -243,15 +253,15 @@ public final class MainActivity extends Activity {
   renderDeviceList();
  }
  void renderDeviceList(){
-  if(results==null)return;results.removeAllViews();int count=0;String q=search.toLowerCase(Locale.ROOT).trim();
+  if(results==null)return;results.removeAllViews();ArrayList<JSONObject> visibleDevices=new ArrayList<>();String q=search.toLowerCase(Locale.ROOT).trim();
   for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d==null)continue;
    String id=d.optString("id"),name=d.optString("name"),room=d.optString("location"),transport=d.optString("transport");if(room.isEmpty())room="Без помещения";
    boolean online=d.optBoolean("fresh")&&d.optBoolean("online");
    if(tab==FAVORITES&&!favorite(id))continue;
    if(!q.isEmpty()&&!(name+" "+room+" "+transport).toLowerCase(Locale.ROOT).contains(q))continue;
    if(!filter.isEmpty()&&!(filter.equals(transport)||filter.equals("room:"+room)||filter.equals(online?"online":"offline")||filter.startsWith("group:")&&editors.inGroup(filter.substring(6),id)))continue;
-   deviceCard(results,d);count++;
-  }if(count==0)caption(results,"Нет устройств по выбранному фильтру.");
+   visibleDevices.add(d);
+  }home.grid(results,visibleDevices,"Нет устройств по выбранному фильтру.");
  }
  void deviceCard(LinearLayout parent,JSONObject d){
   String id=d.optString("id");LinearLayout c=cardIn(parent,d.optString("name","Устройство"));boolean fresh=d.optBoolean("fresh"),online=d.optBoolean("online")&&fresh;
@@ -265,13 +275,28 @@ public final class MainActivity extends Activity {
   if(admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:"))&&preferences!=null&&preferences.optBoolean("writable"))row.addView(button("✎",()->editors.label(d)),new LinearLayout.LayoutParams(dp(48),dp(48)));
   row.addView(button("Подробнее",()->showDevice(d)),new LinearLayout.LayoutParams(0,dp(48),1));c.addView(row);
  }
+ void openDeviceHistory(JSONObject d){
+  if(busy||token==null)return;String id=d.optString("id");String domain=id.startsWith("wifi:")?"energy":"climate";
+  String wanted=id.startsWith("wifi:")?id.substring(5):id;
+  Api server=api;String t=token;JSONObject[] reply=new JSONObject[1];
+  request(()->reply[0]=server.get("/"+domain,t),()->{
+   JSONArray found=arr(reply[0],"devices");JSONObject match=null;
+   for(int i=0;i<found.length();i++){JSONObject item=found.optJSONObject(i);if(item!=null&&wanted.equals(item.optString("id"))){match=item;break;}}
+   if(match==null){status.setText("История для устройства недоступна");return;}
+   final JSONObject selected=match;ArrayList<JSONObject> metrics=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
+   JSONArray m=arr(match,"metrics");for(int i=0;i<m.length();i++){JSONObject item=m.optJSONObject(i);if(item!=null&&item.optBoolean("has_data")){metrics.add(item);labels.add(item.optString("label"));}}
+   status.setText("● На связи · "+user);
+   if(metrics.isEmpty()){new AlertDialog.Builder(this).setMessage("История пока не накоплена.").setPositiveButton("Закрыть",null).show();return;}
+   new AlertDialog.Builder(this).setTitle("История · "+selected.optString("name")).setItems(labels.toArray(new String[0]),(x,w)->choosePeriod(domain,selected,metrics.get(w))).show();
+  },false);
+ }
  void showDevice(JSONObject d){
   String id=d.optString("id");StringBuilder b=new StringBuilder(d.optString("transport")+" · "+(d.optBoolean("fresh")?"Свежие данные":"Нет свежих данных"));
   b.append("\n").append(d.optString("location"));b.append("\nТип: ").append(d.optString("kind"));
   if(d.optBoolean("fresh")){JSONArray m=arr(d,"metrics");for(int i=0;i<m.length();i++){JSONObject x=m.optJSONObject(i);if(x!=null)b.append("\n").append(x.optString("label")).append(": ").append(number(x.opt("value"))).append(" ").append(x.optString("unit"));}}
   AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("name")).setMessage(b.toString()).setPositiveButton("Закрыть",null);
-  if("climate".equals(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->selectPage(CLIMATE));
-  else if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->selectPage(ENERGY));
+  if("climate".equals(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
+  else if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
   dialog.show();
  }
  void renderEnergy(){
