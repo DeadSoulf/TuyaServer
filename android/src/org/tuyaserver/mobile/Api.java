@@ -6,8 +6,9 @@ import java.nio.charset.StandardCharsets;
 import org.json.*;
 
 final class Api {
- final String base;
- Api(String address){base=ServerAddress.normalize(address);}
+ final String base,pin;
+ final javax.net.ssl.SSLSocketFactory pinned;
+ Api(String address,String fingerprint)throws Exception{base=ServerAddress.normalize(address);pin=PinnedTls.normalize(fingerprint);pinned=PinnedTls.factory(pin);}
  static final class Failure extends Exception {
   final int status;
   Failure(int s){super(s==401?"Сессия истекла":s==403?"Недостаточно прав":s==409?"Состояние изменилось или сервер занят":s==429?"Слишком много запросов":"Ошибка сервера: "+s);status=s;}
@@ -18,6 +19,7 @@ final class Api {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
+   if(pinned!=null)c.setSSLSocketFactory(pinned);
    c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(12000);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);

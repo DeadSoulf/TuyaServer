@@ -5,9 +5,21 @@ sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 bt="$sdk/build-tools/35.0.0"
 jar="$sdk/platforms/android-35/android.jar"
 test -f "$jar"
+rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
-javac --release 8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java
+javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java src/org/tuyaserver/mobile/PinnedTls.java tests/ServerAddressTest.java tests/PinnedTlsTest.java
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
+fixture=$(mktemp -d)
+pid=""
+trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$fixture"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' -addext 'extendedKeyUsage=serverAuth' -keyout "$fixture/key.pem" -out "$fixture/cert.pem" >/dev/null 2>&1
+port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+openssl s_server -accept "127.0.0.1:$port" -cert "$fixture/cert.pem" -key "$fixture/key.pem" -www -quiet >"$fixture/server.log" 2>&1 &
+pid=$!
+for i in $(seq 1 20);do if curl -fsS --max-time 1 --cacert "$fixture/cert.pem" "https://localhost:$port/" >/dev/null 2>&1;then break;fi;sleep 0.2;done
+java -cp build/test org.tuyaserver.mobile.PinnedTlsTest "$fixture/cert.pem" "$port"
+kill "$pid";wait "$pid" || true;pid=""
+rm -rf "$fixture";trap - EXIT
 "$bt/aapt2" compile --dir res -o build/resources.zip
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -R build/resources.zip --auto-add-overlay -o build/base.apk
 javac --release 8 -encoding UTF-8 -cp "$jar" -d build/classes $(find src -name '*.java')

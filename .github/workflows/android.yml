@@ -27,6 +27,6 @@ jobs:
           bash android/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: TuyaServer-Android-0.1.0-test
+          name: TuyaServer-Android-0.1.1-test
           path: android/build/TuyaServer-test.apk
           if-no-files-found: error

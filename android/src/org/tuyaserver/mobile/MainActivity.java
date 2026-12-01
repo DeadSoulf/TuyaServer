@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
  int generation=0,tab=0;LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy)load();if(visible)handler.postDelayed(this,20000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);loginScreen("");}
+ @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);loginScreen("");}
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);super.onPause();}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();super.onDestroy();}
@@ -39,17 +39,19 @@ public final class MainActivity extends Activity {
  void loginScreen(String message){
   generation++;token=null;user="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;base();status.setText(message.isEmpty()?"Подключение к домашнему серверу":message);
   EditText address=field("https://имя-сервера:порт",getPreferences(0).getString("address",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  EditText fingerprint=field("SHA-256 сертификата (необязательно)",getPreferences(0).getString("tls_pin",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+  fingerprint.setSingleLine(false);fingerprint.setMaxLines(3);
   EditText name=field("Логин","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_NORMAL);
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   Button sign=button("Войти",()->{
    if(busy)return;
-   try{Api candidate=new Api(address.getText().toString());String login=name.getText().toString().trim();String pass=password.getText().toString();password.setText("");
+   try{Api candidate=new Api(address.getText().toString(),fingerprint.getText().toString());String login=name.getText().toString().trim();String pass=password.getText().toString();password.setText("");
     if(login.isEmpty()||pass.isEmpty()){status.setText("Введите логин и пароль");return;}
     JSONObject data=new JSONObject().put("username",login).put("password",pass);
     busy=true;signIn(candidate,data,login);
-   }catch(Exception e){status.setText("Нужен корректный HTTPS-адрес сервера.");}
+   }catch(IllegalArgumentException e){status.setText(e.getMessage());}catch(Exception e){status.setText("Не удалось настроить TLS.");}
   });root.addView(sign);
-  root.addView(text("Проверка TLS обязательна. Для собственного CA установите доверенный сертификат в Android. Пароль и токен не сохраняются.",13,MUTED));
+  root.addView(text("Для самоподписанного сертификата вставьте проверенный SHA-256-отпечаток, полученный от администратора. Для доверенного CA оставьте поле пустым. Пароль и токен не сохраняются.",13,MUTED));
  }
  void signIn(Api candidate,JSONObject data,String login){
   final int g=generation;status.setText("Подключение…");
@@ -58,11 +60,11 @@ public final class MainActivity extends Activity {
     JSONObject health=candidate.get("/health",null);if(health.optInt("api_version")!=1)throw new Exception();
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
     if(!t.matches("[A-Za-z0-9_-]{43}"))throw new Exception();
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;busy=false;getPreferences(0).edit().putString("address",candidate.base).apply();tab=0;dashboard();load();});
-   }catch(Exception e){handler.post(()->{if(g==generation){busy=false;status.setText(error(e));}});}
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;busy=false;getPreferences(0).edit().putString("address",candidate.base).putString("tls_pin",candidate.pin).apply();tab=0;dashboard();load();});
+   }catch(Exception e){handler.post(()->{if(g==generation){busy=false;status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
- String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте сертификат и имя сервера.";return "Нет связи или несовместимый ответ сервера.";}
+ String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте адрес, срок действия и SHA-256 сертификата. При смене сертификата уточните новый отпечаток у администратора.";return "Нет связи или несовместимый ответ сервера.";}
  void dashboard(){
   base();nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
   String[] names={"Дом","Избранное","Энергия","Профиль"};
