@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         assert req("yandex/status",token=a)["owner"]
         assert not req("yandex/status",token=u)["owner"]
         for route,body in [("yandex/authorize/start",{}),("yandex/authorize/finish",{}),("yandex/device",{"id":"synthetic"}),("yandex/permit",{"id":"synthetic","enabled":True}),("yandex/action",{"id":"synthetic","instance":"on","expected":False,"value":True})]:
-            req(route,body,status=401);req(route,body,u,403);req(route,body,a,403,False);req(route,body,a,503)
+            req(route,body,status=401);req(route,body,u,403);req(route,body,a,403,False);req(route,body,a,403 if route.startswith("yandex/authorize/") else 503)
         for route in ("site-plans","site-plans/1","automation","events","diagnostics"):
             req(route,status=401)
             req(route,token=u,status=403)
