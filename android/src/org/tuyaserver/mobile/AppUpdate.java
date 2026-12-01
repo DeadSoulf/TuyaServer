@@ -16,16 +16,10 @@ final class AppUpdate{
   final String version,url,digest;final long size;
   Release(String v,String u,String d,long s){version=v;url=u;digest=d;size=s;}
  }
- static int compare(String a,String b){
-  if(!a.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}")||!b.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}"))throw new IllegalArgumentException("version");
-  String[] x=a.split("\\."),y=b.split("\\.");for(int i=0;i<3;i++){int c=Integer.compare(Integer.parseInt(x[i]),Integer.parseInt(y[i]));if(c!=0)return c;}return 0;
- }
  static HttpsURLConnection open(String address,boolean asset)throws Exception{
   URL u=new URL(address);
   for(int n=0;n<5;n++){
-   String host=u.getHost();
-   if(!u.getProtocol().equals("https")||u.getUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||
-      !(asset?Arrays.asList("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com").contains(host):host.equals("api.github.com")))throw new SecurityException("Недопустимый адрес загрузки");
+   if(!UpdatePolicy.allowed(u,asset))throw new SecurityException("Недопустимый адрес загрузки");
    HttpsURLConnection c=(HttpsURLConnection)u.openConnection(Proxy.NO_PROXY);c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(12000);c.setUseCaches(false);
    c.setRequestProperty("User-Agent","TuyaServer-Android/"+VERSION);c.setRequestProperty("Accept",asset?"application/octet-stream":"application/vnd.github+json");
    int code=c.getResponseCode();if(code==200)return c;
@@ -43,19 +37,19 @@ final class AppUpdate{
   for(int i=0;i<releases.length();i++){
    JSONObject r=releases.optJSONObject(i);if(r==null||r.optBoolean("draft",true)||r.optBoolean("prerelease",true))continue;
    String tag=r.optString("tag_name");if(!tag.matches("android-v[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}"))continue;
-   String v=tag.substring(9);if(compare(v,VERSION)<=0||(best!=null&&compare(v,best.version)<=0))continue;
+   String v=tag.substring(9);if(UpdatePolicy.compare(v,VERSION)<=0||(best!=null&&UpdatePolicy.compare(v,best.version)<=0))continue;
    JSONArray assets=r.optJSONArray("assets");if(assets==null)continue;
    for(int j=0;j<assets.length();j++){JSONObject a=assets.optJSONObject(j);if(a==null||!ASSET.equals(a.optString("name")))continue;
     String url="https://github.com/"+REPO+"/releases/download/"+tag+"/"+ASSET;
     String digest=a.optString("digest");long size=a.optLong("size",-1);
-    if(url.equals(a.optString("browser_download_url"))&&digest.matches("sha256:[a-fA-F0-9]{64}")&&size>0&&size<=MAX_APK)best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size);
+    if(UpdatePolicy.validRelease(tag,VERSION,digest,size,a.optString("browser_download_url")))best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size);
    }
   }return best;
  }
  static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
  static File file(Context ctx){return new File(ctx.getCacheDir(),ASSET);}
  static void download(Context ctx,Release r)throws Exception{
-  File target=file(ctx),tmp=new File(ctx.getCacheDir(),"update.tmp");target.delete();tmp.delete();
+  File target=file(ctx),tmp=new File(ctx.getCacheDir(),"update-pending.apk");target.delete();tmp.delete();
   try{
    MessageDigest md=MessageDigest.getInstance("SHA-256");HttpsURLConnection c=open(r.url,true);
    try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(tmp)){

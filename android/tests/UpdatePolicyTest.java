@@ -1,0 +1,23 @@
+package org.tuyaserver.mobile;
+import java.net.URL;
+public final class UpdatePolicyTest {
+ static void check(boolean b){if(!b)throw new AssertionError();}
+ public static void main(String[] args)throws Exception{
+  check(UpdatePolicy.compare("0.10.0","0.2.0")>0);
+  check(UpdatePolicy.compare("0.2.0","0.2.0")==0);
+  check(UpdatePolicy.allowed(new URL("https://api.github.com/repos/test"),false));
+  check(UpdatePolicy.allowed(new URL("https://release-assets.githubusercontent.com/file"),true));
+  for(String s:new String[]{"http://github.com/file","https://github.com.evil.example/file","https://github.com@evil.example/file","https://github.com:8443/file","https://user@github.com/file"}){
+   check(!UpdatePolicy.allowed(new URL(s),true));
+  }
+  String tag="android-v0.2.1",digest="sha256:"+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",url="https://github.com/DeadSoulf/TuyaServer/releases/download/"+tag+"/TuyaServer.apk";
+  check(UpdatePolicy.validRelease(tag,"0.2.0",digest,100,url));
+  check(!UpdatePolicy.validRelease("v1.2.0","0.2.0",digest,100,url));
+  check(!UpdatePolicy.validRelease(tag,"0.2.1",digest,100,url));
+  check(!UpdatePolicy.validRelease(tag,"0.2.0","",100,url));
+  check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,0,url));
+  check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,40L*1024*1024,url));
+  check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,100,"https://example.com/TuyaServer.apk"));
+  System.out.println("UPDATE POLICY PASS: version ordering, stable Android tag, fixed asset, size/digest, redirect hosts");
+ }
+}
