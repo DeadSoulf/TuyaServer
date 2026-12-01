@@ -12,7 +12,7 @@ final class PinCrypto {
  static byte[] random(int n){byte[] b=new byte[n];new SecureRandom().nextBytes(b);return b;}
  // PBKDF2-HMAC-SHA256 implemented with standard Mac for Android API 24/25.
  static byte[] key(String pin,byte[] salt)throws Exception{
-  if(!valid(pin)||salt.length!=16)throw new IllegalArgumentException("PIN");
+  if(!(valid(pin)||pin!=null&&pin.startsWith("pattern:")&&PatternCode.valid(pin.substring(8)))||salt.length!=16)throw new IllegalArgumentException("PIN");
   Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(pin.getBytes(StandardCharsets.US_ASCII),"HmacSHA256"));
   byte[] block=Arrays.copyOf(salt,20);block[19]=1;
   byte[] u=mac.doFinal(block),out=u.clone();

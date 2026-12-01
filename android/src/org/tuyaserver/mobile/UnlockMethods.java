@@ -1,0 +1,97 @@
+package org.tuyaserver.mobile;
+import android.app.AlertDialog;
+import android.content.*;
+import android.hardware.fingerprint.FingerprintManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.*;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import org.json.JSONObject;
+import javax.crypto.Cipher;
+import java.util.concurrent.Executor;
+
+/** Alternate unlock methods require a valid existing PIN for enrollment. */
+final class UnlockMethods{
+ final MainActivity a;CancellationSignal cancellation;AlertDialog dialog;int serial=0;
+ UnlockMethods(MainActivity a){this.a=a;}
+ boolean valid(int g,int n){return a.generation==g&&serial==n&&!a.isFinishing()&&!a.isDestroyed()&&a.visible;}
+ void cancel(){serial++;if(cancellation!=null){cancellation.cancel();cancellation=null;}if(dialog!=null){dialog.dismiss();dialog=null;}}
+ void message(String s){a.status.setText(s);Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
+ void addButtons(LinearLayout root){
+  if(a.vault.hasBio())root.addView(a.button("Войти по отпечатку пальца",()->biometricUnlock()));
+  if(a.vault.hasPattern())root.addView(a.button("Войти по графическому ключу",()->patternUnlock()));
+ }
+ void settings(){
+  if(a.busy||a.token==null)return;
+  if(!a.vault.exists()){message("Сначала включите запоминание входа с PIN.");return;}
+  String[] labels={a.vault.hasBio()?"Отключить биометрию":"Включить отпечаток пальца",a.vault.hasPattern()?"Изменить графический ключ":"Настроить графический ключ",a.vault.hasPattern()?"Удалить графический ключ":"Закрыть"};
+  dialog=new AlertDialog.Builder(a).setTitle("Способы входа").setItems(labels,(d,w)->{
+   if(w==0){if(a.vault.hasBio())withPin(saved->{a.vault.removeBio();message("Биометрия отключена");a.render();});else withPin(saved->enrollBio(saved));}
+   else if(w==1)patternEnroll();
+   else if(a.vault.hasPattern())withPin(saved->{a.vault.removePattern();message("Графический ключ удалён");a.render();});
+  }).setNegativeButton("Закрыть",null).create();dialog.show();
+ }
+ interface Saved{void use(JSONObject saved);}
+ void withPin(Saved cb){
+  if(a.busy||a.token==null)return;
+  EditText input=new EditText(a);input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});input.setSaveEnabled(false);input.setHint("Текущий PIN");
+  int g=a.generation,n=++serial;
+  dialog=new AlertDialog.Builder(a).setTitle("Подтвердите текущий PIN").setView(input).setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(d,w)->{
+   String pin=input.getText().toString();input.setText("");if(!valid(g,n)||a.busy)return;
+   if(!PinCrypto.valid(pin)){message("Введите 6 цифр");return;}
+   a.busy=true;a.executor.execute(()->{try{JSONObject saved=a.vault.unlock(pin);a.handler.post(()->{if(!valid(g,n))return;a.busy=false;cb.use(saved);});}
+    catch(Exception e){a.handler.post(()->{if(!valid(g,n))return;a.busy=false;failed();});}});
+  }).create();dialog.show();
+ }
+ void failed(){if(!a.vault.exists()||a.vault.remaining()==0){a.vault.clear();a.loginScreen("Лимит попыток исчерпан. Войдите заново.");}else message("Неверный ключ или хранилище недоступно. Осталось попыток: "+a.vault.remaining());}
+ void patternEnroll(){draw("Придумайте графический ключ",first->draw("Повторите графический ключ",second->{
+  if(!first.equals(second)){message("Ключи не совпали. Настройте заново.");return;}
+  withPin(saved->{int g=a.generation,n=serial;a.busy=true;a.executor.execute(()->{try{a.vault.savePattern(first,saved);a.handler.post(()->{if(valid(g,n)){a.busy=false;message("Графический ключ включён");a.render();}});}catch(Exception e){a.handler.post(()->{if(valid(g,n)){a.busy=false;message("Не удалось сохранить ключ");}});}});});
+ }));}
+ interface Code{void use(String p);}
+ void draw(String title,Code callback){
+  if(a.busy)return;int g=a.generation,n=++serial;
+  LinearLayout panel=a.vertical();panel.setPadding(a.dp(16),a.dp(12),a.dp(16),a.dp(12));TextView hint=a.text("Соедините не менее пяти точек",15,MainActivity.MUTED);panel.addView(hint);
+  PatternView view=new PatternView(a,code->{if(!valid(g,n))return;if(!PatternCode.valid(code)){hint.setText("Нужно минимум 5 точек. Повторите.");return;}if(dialog!=null)dialog.dismiss();callback.use(code);});
+  panel.addView(view,new LinearLayout.LayoutParams(-1,a.dp(270)));
+  dialog=new AlertDialog.Builder(a).setTitle(title).setView(panel).setNegativeButton("Отмена",null).create();dialog.show();
+ }
+ void patternUnlock(){draw("Графический ключ",code->{
+  if(a.busy||a.token!=null)return;int g=a.generation,n=serial;a.busy=true;
+  a.executor.execute(()->{try{JSONObject saved=a.vault.unlockPattern(code);a.handler.post(()->{if(valid(g,n))a.resumeSaved(saved);});}catch(Exception e){a.handler.post(()->{if(valid(g,n)){a.busy=false;failed();}});}});
+ });}
+ void enrollBio(JSONObject saved){
+  try{Cipher c=a.vault.prepareBioEnroll();authenticate(c,"Включение отпечатка пальца",authenticated->{try{a.vault.finishBioEnroll(authenticated,saved);message("Биометрия включена");a.render();}catch(Exception e){a.vault.removeBio();message("Не удалось сохранить биометрический вход");}});}
+  catch(Exception e){message("Биометрия недоступна. Настройте отпечаток и блокировку экрана в Android.");}
+ }
+ void biometricUnlock(){
+  if(a.busy||a.token!=null)return;
+  try{Cipher c=a.vault.prepareBioUnlock();authenticate(c,"Вход в TuyaServer",authenticated->{try{a.resumeSaved(a.vault.finishBioUnlock(authenticated));}catch(Exception e){message("Биометрический ключ недоступен. Войдите по PIN.");}});}
+  catch(Exception e){message("Биометрия недоступна или изменена. Войдите по PIN и настройте её повторно.");}
+ }
+ interface Authenticated{void use(Cipher c);}
+ void authenticate(Cipher c,String title,Authenticated success){
+  int g=a.generation,n=++serial;CancellationSignal signal=new CancellationSignal();cancellation=signal;a.busy=true;
+  Runnable cancel=()->{if(valid(g,n)){a.busy=false;cancellation=null;serial++;}};
+  if(Build.VERSION.SDK_INT>=28){
+   try{
+    BiometricPrompt.Builder b=new BiometricPrompt.Builder(a).setTitle(title).setSubtitle("Подтвердите биометрию Android").setNegativeButton("Отмена",a::runOnUiThread,(d,w)->cancel.run());
+    if(Build.VERSION.SDK_INT>=30)b.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG);
+    b.build().authenticate(new BiometricPrompt.CryptoObject(c),signal,a::runOnUiThread,new BiometricPrompt.AuthenticationCallback(){
+     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){if(!valid(g,n))return;Cipher actual=r.getCryptoObject()==null?null:r.getCryptoObject().getCipher();a.busy=false;cancellation=null;serial++;if(actual==c)success.use(actual);else message("Биометрический ключ не подтверждён");}
+     @Override public void onAuthenticationError(int code,CharSequence error){if(valid(g,n)){cancel.run();message("Биометрия: "+error);}}
+    });return;
+   }catch(Exception e){cancel.run();message("Биометрия недоступна");return;}
+  }
+  FingerprintManager manager=(FingerprintManager)a.getSystemService(Context.FINGERPRINT_SERVICE);
+  try{
+   if(manager==null||!manager.isHardwareDetected()||!manager.hasEnrolledFingerprints()){cancel.run();message("Настройте отпечаток в Android");return;}
+   dialog=new AlertDialog.Builder(a).setTitle(title).setMessage("Приложите палец к датчику").setNegativeButton("Отмена",(d,w)->{signal.cancel();cancel.run();}).setOnCancelListener(d->{signal.cancel();cancel.run();}).create();dialog.show();
+   manager.authenticate(new FingerprintManager.CryptoObject(c),signal,0,new FingerprintManager.AuthenticationCallback(){
+    @Override public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult r){if(!valid(g,n))return;Cipher actual=r.getCryptoObject()==null?null:r.getCryptoObject().getCipher();a.busy=false;cancellation=null;serial++;if(dialog!=null)dialog.dismiss();if(actual==c)success.use(actual);else message("Биометрический ключ не подтверждён");}
+    @Override public void onAuthenticationError(int code,CharSequence error){if(valid(g,n)){cancel.run();if(dialog!=null)dialog.dismiss();message("Отпечаток: "+error);}}
+   },a.handler);
+  }catch(Exception e){cancel.run();if(dialog!=null)dialog.dismiss();message("Отпечаток недоступен");}
+ }
+}
