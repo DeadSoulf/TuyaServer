@@ -119,21 +119,46 @@ public final class MainActivity extends Activity {
  }
  void dashboard(){
   base();root.setBackgroundColor(BG);nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
-  Button menu=button("☰  Меню",()->showMenu());nav.addView(menu,new LinearLayout.LayoutParams(0,dp(48),1));
+  Button menu=button("Разделы",()->showMenu());nav.addView(menu,new LinearLayout.LayoutParams(0,dp(48),1));
   refresh=button("↻ Обновить",()->load());nav.addView(refresh,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(nav);
   sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(12),0,dp(8));root.addView(sectionTitle);
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
-  int[] pages={HOME,admin()?AUTOMATION:DEVICES,OVERVIEW,SETTINGS};String[] labels={"Дом",admin()?"Сценарии":"Устройства","Обзор","Профиль"};
-  String[] glyphs={"home","automation","overview","profile"};
+  int[] sections=admin()?new int[]{0,1,2,3,4}:new int[]{0,1,2,4};
+  String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки"};
+  String[] glyphs={"home","devices","energy","automation","settings"};
   bottom.setBackgroundColor(CARD);
-  for(int i=0;i<pages.length;i++){final int page=pages[i];LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(dp(2),dp(8),dp(2),dp(8));item.setMinimumHeight(dp(60));ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[i],"drawable",getPackageName()));icon.setColorFilter(tab==page?GOLD:MUTED);item.addView(icon,new LinearLayout.LayoutParams(dp(25),dp(25)));TextView label=text(labels[i].replace("⌂  ",""),11,tab==page?GOLD:MUTED);label.setGravity(Gravity.CENTER);item.addView(label);item.setContentDescription(labels[i]+(tab==page?", выбран":""));item.setSelected(tab==page);item.setOnClickListener(v->selectPage(page));bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
+  for(int group:sections){final int section=group;boolean selected=navSection(tab)==section;
+   LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(dp(1),dp(8),dp(1),dp(8));item.setMinimumHeight(dp(64));
+   ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[section],"drawable",getPackageName()));icon.setColorFilter(selected?GOLD:MUTED);item.addView(icon,new LinearLayout.LayoutParams(dp(24),dp(24)));
+   TextView label=text(labels[section],11,selected?GOLD:MUTED);label.setGravity(Gravity.CENTER);label.setMaxLines(2);item.addView(label);
+   item.setContentDescription(labels[section]+(selected?", выбран":""));item.setSelected(selected);
+   item.setOnClickListener(v->{int primary=navPages(section)[0];if(section==4||navSection(tab)==section)showSection(section);else selectPage(primary);});
+   bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));
+  }
   root.addView(bottom);render();
  }
- void showMenu(){
+ int navSection(int p){
+  switch(p){case HOME:case OVERVIEW:case CLIMATE:case MAP:case FAVORITES:return 0;case DEVICES:return 1;case ENERGY:return 2;case AUTOMATION:case EVENTS:return 3;default:return 4;}
+ }
+ int[] navPages(int section){
+  switch(section){case 0:return new int[]{HOME,OVERVIEW,FAVORITES,CLIMATE,MAP};case 1:return new int[]{DEVICES};case 2:return new int[]{ENERGY};case 3:return new int[]{AUTOMATION,EVENTS};default:return new int[]{SETTINGS,INTEGRATIONS,YANDEX,DIAGNOSTICS};}
+ }
+ String navLabel(int p){switch(p){case HOME:return "Главная";case OVERVIEW:return "Состояние дома";case DEVICES:return "Все устройства";case SETTINGS:return "Профиль и безопасность";case AUTOMATION:return "Автоматизация";default:return PAGES[p];}}
+ void showSection(int section){
+  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки"};
   ArrayList<String> names=new ArrayList<>();ArrayList<Integer> pages=new ArrayList<>();
-  for(int i=0;i<PAGES.length;i++){if(adminPage(i)&&!admin())continue;names.add(PAGES[i]);pages.add(i);}
-  new AlertDialog.Builder(this).setTitle("Управление домом").setItems(names.toArray(new String[0]),(d,w)->selectPage(pages.get(w))).show();
+  for(int p:navPages(section)){if(adminPage(p)&&!admin())continue;names.add(navLabel(p));pages.add(p);}
+  if(section==4){names.add("Обновление приложения");pages.add(-1);}
+  if(pages.isEmpty())return;
+  if(pages.size()==1&&pages.get(0)>=0){selectPage(pages.get(0));return;}
+  new AlertDialog.Builder(this).setTitle(titles[section]).setItems(names.toArray(new String[0]),(d,w)->{int p=pages.get(w);if(p==-1)checkUpdate(true);else selectPage(p);}).show();
+ }
+ void showMenu(){
+  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки"};
+  int[] sections=admin()?new int[]{0,1,2,3,4}:new int[]{0,1,2,4};
+  ArrayList<String> names=new ArrayList<>();for(int section:sections)names.add(titles[section]);
+  new AlertDialog.Builder(this).setTitle("Разделы").setItems(names.toArray(new String[0]),(d,w)->showSection(sections[w])).show();
  }
  void selectPage(int page){
   if(adminPage(page)&&!admin())return;
