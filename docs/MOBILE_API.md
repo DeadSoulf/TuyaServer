@@ -35,3 +35,6 @@ Non-admins see only explicitly granted sources, including favorites and direct h
 
 ## 1.1.3
 GET /site-plans, GET /site-plans/{id}, GET /automation, GET /events, GET /diagnostics — только admin с bearer, транзакционный снимок. Карты используют тот же фильтр привязок, что веб; автоматизации и планы только чтение. Не добавляют прав управления. Существующий web API не меняет контракт. Mobile 0.3.0 отображает эти разделы и графики по v1 history.
+
+## 1.1.4
+Мобильные bearer-маршруты GET/POST /personal-preferences, POST /site-plans/save, /site-plans/remove, /device-label; GET /automation/catalog; POST /alerts/{save,toggle,remove,ack}, /compound-alerts/{save,toggle,remove}, /scenario-preview/{save,test,remove}, /action-schedules/{save,remove}. Все мутации требуют X-Tuya-Request: 1, повторную проверку сессии/роли, admin_write, общий lock и SQLite-транзакцию. Персональные настройки — только текущего аккаунта с ACL; планы и остальные метаданные — admin, расписания — owner и только симуляция, физические защищены. Cookie web не заменяет bearer. Существующие web-форматы DTO и ревизии сохраняются.
