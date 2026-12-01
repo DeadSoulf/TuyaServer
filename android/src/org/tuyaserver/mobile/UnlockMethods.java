@@ -25,21 +25,22 @@ final class UnlockMethods{
  void settings(){
   if(a.busy||a.token==null)return;
   if(!a.vault.exists()){message("Сначала включите запоминание входа с PIN.");return;}
-  String[] labels={a.vault.hasBio()?"Отключить биометрию":"Включить отпечаток пальца",a.vault.hasPattern()?"Изменить графический ключ":"Настроить графический ключ",a.vault.hasPattern()?"Удалить графический ключ":"Закрыть"};
+  String[] labels={a.vault.hasBio()?"Отключить биометрию":"Включить отпечаток пальца",a.vault.hasPattern()?"Изменить графический ключ":"Настроить графический ключ",a.vault.hasPattern()?"Удалить графический ключ":"Закрыть","Изменить PIN-код"};
   dialog=new AlertDialog.Builder(a).setTitle("Способы входа").setItems(labels,(d,w)->{
    if(w==0){if(a.vault.hasBio())withPin(saved->{a.vault.removeBio();message("Биометрия отключена");a.render();});else withPin(saved->enrollBio(saved));}
    else if(w==1)patternEnroll();
-   else if(a.vault.hasPattern())withPin(saved->{a.vault.removePattern();message("Графический ключ удалён");a.render();});
+   else if(w==2&&a.vault.hasPattern())withPin(saved->{a.vault.removePattern();message("Графический ключ удалён");a.render();});
+   else if(w==3)withPin(saved->a.authScreens.setupPin(saved,true));
   }).setNegativeButton("Закрыть",null).create();dialog.show();
  }
  interface Saved{void use(JSONObject saved);}
  void withPin(Saved cb){
   if(a.busy||a.token==null)return;
-  EditText input=new EditText(a);input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});input.setSaveEnabled(false);input.setHint("Текущий PIN");
+  EditText input=new EditText(a);input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(a.vault.pinLength())});input.setSaveEnabled(false);input.setHint("Текущий PIN");
   int g=a.generation,n=++serial;
   dialog=new AlertDialog.Builder(a).setTitle("Подтвердите текущий PIN").setView(input).setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(d,w)->{
    String pin=input.getText().toString();input.setText("");if(!valid(g,n)||a.busy)return;
-   if(!PinCrypto.valid(pin)){message("Введите 6 цифр");return;}
+   if(!PinCrypto.complete(pin,a.vault.pinLength())){message("Введите PIN из "+a.vault.pinLength()+" цифр");return;}
    a.busy=true;a.executor.execute(()->{try{JSONObject saved=a.vault.unlock(pin);a.handler.post(()->{if(!valid(g,n))return;a.busy=false;cb.use(saved);});}
     catch(Exception e){a.handler.post(()->{if(!valid(g,n))return;a.busy=false;failed();});}});
   }).create();dialog.show();

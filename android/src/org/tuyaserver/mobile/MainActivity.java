@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
  static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
- Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);
+ Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
@@ -35,7 +35,7 @@ public final class MainActivity extends Activity {
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");checkUpdate(false);}
- @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);}
+ @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);super.onPause();}
  @Override protected void onStop(){super.onStop();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
@@ -51,53 +51,11 @@ public final class MainActivity extends Activity {
   status=text("",14,MUTED);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
  }
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
- void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"));String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,null,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
+ void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"));String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){
-  generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";base();
-  status.setText(message.isEmpty()?"Введите PIN-код для входа":message);
-  EditText pin=field("PIN-код (6 цифр)","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-  pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
-  root.addView(button("Разблокировать",()->{
-   if(busy)return;String code=pin.getText().toString();pin.setText("");
-   if(!PinCrypto.valid(code)){status.setText("Введите 6 цифр");return;}
-   busy=true;status.setText("Разблокировка…");int g=generation;
-   executor.execute(()->{
-    JSONObject saved;
-    try{saved=vault.unlock(code);}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;if(!vault.exists()||vault.remaining()==0){vault.clear();loginScreen("Лимит попыток исчерпан. Войдите заново.");}else status.setText("Неверный PIN или недоступно хранилище. Осталось попыток: "+vault.remaining());});return;}
-    try{Api candidate=new Api(saved.getString("address"));String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));
-     handler.post(()->{if(g==generation)signIn(candidate,data,login,null,true);});
-    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;status.setText("Не удалось открыть сохранённый вход.");}});}
-   });
-  }));
-  unlockMethods.addButtons(root);
-  root.addView(button("Забыли PIN / другой аккаунт",()->{if(!busy)new AlertDialog.Builder(this).setTitle("Удалить сохранённый вход?").setMessage("Потребуется логин и пароль. Данные на сервере сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{vault.clear();loginScreen("");}).show();}));
-  root.addView(button("Проверить обновление приложения",()->checkUpdate(true)));
- }
- void loginScreen(String message){
-  generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";base();status.setText(message.isEmpty()?"Подключение к домашнему серверу":message);
-  EditText address=field("Имя сервера или IP",shortAddress(getPreferences(0).getString("address","")),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-  EditText name=field("Логин","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_NORMAL);
-  EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-  CheckBox remember=new CheckBox(this);remember.setText("Запомнить вход с PIN-кодом");remember.setTextColor(TEXT);remember.setChecked(true);root.addView(remember);
-  EditText newPin=field("Придумайте PIN (6 цифр)","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-  EditText repeatPin=field("Повторите PIN","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-  newPin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});repeatPin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
-  remember.setOnCheckedChangeListener((v,on)->{newPin.setVisibility(on?View.VISIBLE:View.GONE);repeatPin.setVisibility(on?View.VISIBLE:View.GONE);});
-  Button sign=button("Войти",()->{
-   if(busy)return;
-   try{Api candidate=new Api(address.getText().toString());String login=name.getText().toString().trim();String pass=password.getText().toString();String code=remember.isChecked()?newPin.getText().toString():null;
-    if(login.isEmpty()||pass.isEmpty()){status.setText("Введите логин и пароль");return;}
-    if(code!=null&&(!PinCrypto.valid(code)||!code.equals(repeatPin.getText().toString()))){status.setText("Введите одинаковый PIN из 6 цифр");return;}
-    password.setText("");newPin.setText("");repeatPin.setText("");
-    JSONObject data=new JSONObject().put("username",login).put("password",pass);
-    busy=true;signIn(candidate,data,login,code,false);
-   }catch(IllegalArgumentException e){status.setText(e.getMessage());}catch(Exception e){status.setText("Не удалось настроить TLS.");}
-  });root.addView(sign);
-  root.addView(text("HTTPS, порт 8080 и проверка сертификата настроены автоматически.",13,MUTED));
-  root.addView(button("Проверить обновление приложения",()->checkUpdate(true)));
- }
- void signIn(Api candidate,JSONObject data,String login,String pin,boolean saved){
+ void pinScreen(String message){generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
    try{
@@ -105,10 +63,8 @@ public final class MainActivity extends Activity {
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
     JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean accountOwner=account.optBoolean("owner");boolean control=session.optBoolean("control_enabled");
     if(!t.matches("[A-Za-z0-9_-]{43}"))throw new Exception();
-    boolean stored=true;
-    if(pin!=null)try{vault.save(pin,candidate.base,login,data.getString("password"));}catch(Exception e){stored=false;vault.clear();}
-    final boolean remembered=stored;
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();load();if(!remembered)new AlertDialog.Builder(this).setMessage("Вход выполнен, но защищённое сохранение не удалось. При следующем запуске потребуется пароль.").setPositiveButton("OK",null).show();});
+    JSONObject enrollment=remember?new JSONObject().put("address",candidate.base).put("username",login).put("password",data.getString("password")):null;
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();if(enrollment!=null)authScreens.setupPin(enrollment,false);else load();});
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }

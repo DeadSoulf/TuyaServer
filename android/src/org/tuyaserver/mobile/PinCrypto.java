@@ -8,7 +8,10 @@ import javax.crypto.spec.*;
 final class PinCrypto {
  static final int ITERATIONS=600000;
  static final byte[] AAD="TuyaServer local login v1".getBytes(StandardCharsets.UTF_8);
- static boolean valid(String pin){return pin!=null&&pin.matches("[0-9]{6}");}
+ static final int MIN_LENGTH=4,MAX_LENGTH=8,LEGACY_LENGTH=6;
+ static boolean valid(String pin){return pin!=null&&pin.matches("[0-9]{4,8}");}
+ static int pinLength(int stored){return stored>=MIN_LENGTH&&stored<=MAX_LENGTH?stored:LEGACY_LENGTH;}
+ static boolean complete(String pin,int length){return valid(pin)&&pin.length()==pinLength(length);}
  static byte[] random(int n){byte[] b=new byte[n];new SecureRandom().nextBytes(b);return b;}
  // PBKDF2-HMAC-SHA256 implemented with standard Mac for Android API 24/25.
  static byte[] key(String pin,byte[] salt)throws Exception{

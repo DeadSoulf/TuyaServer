@@ -12,12 +12,13 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** PIN/pattern envelopes and an independent per-use authenticated biometric key. */
 final class LoginVault {
- private static final String ALIAS="TuyaServer.login.v1",BIO_ALIAS="TuyaServer.biometric.v1",BLOB="encrypted_login",PATTERN="encrypted_pattern",BIO="encrypted_biometric",TRIES="attempts";
+ private static final String ALIAS="TuyaServer.login.v1",BIO_ALIAS="TuyaServer.biometric.v1",BLOB="encrypted_login",PATTERN="encrypted_pattern",BIO="encrypted_biometric",TRIES="attempts",PIN_LENGTH="pin_length";
  final SharedPreferences prefs;
  LoginVault(Context c){prefs=c.getSharedPreferences("secure_login",Context.MODE_PRIVATE);}
  synchronized boolean exists(){return prefs.contains(BLOB);}
  synchronized boolean hasPattern(){return exists()&&prefs.contains(PATTERN);}
  synchronized boolean hasBio(){return exists()&&prefs.contains(BIO);}
+ synchronized int pinLength(){return PinCrypto.pinLength(prefs.getInt(PIN_LENGTH,PinCrypto.LEGACY_LENGTH));}
  synchronized int remaining(){return Math.max(0,5-prefs.getInt(TRIES,0));}
  private KeyStore store()throws Exception{KeyStore k=KeyStore.getInstance("AndroidKeyStore");k.load(null);return k;}
  private Key deviceKey(boolean create)throws Exception{
@@ -45,19 +46,26 @@ final class LoginVault {
   byte[] data=encode(saved),inner=null;
   try{
    inner=PinCrypto.seal(secret,data);Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,deviceKey(true));c.updateAAD(PinCrypto.AAD);
-   if(!prefs.edit().putString(slot,pack(c,inner)).putInt(TRIES,0).commit())throw new GeneralSecurityException("Storage");
+   SharedPreferences.Editor edit=prefs.edit().putString(slot,pack(c,inner)).putInt(TRIES,0);
+   if(BLOB.equals(slot))edit.putInt(PIN_LENGTH,secret.length());
+   if(!edit.commit())throw new GeneralSecurityException("Storage");
   }finally{Arrays.fill(data,(byte)0);if(inner!=null)Arrays.fill(inner,(byte)0);}
  }
  synchronized void save(String pin,String base,String username,String password)throws Exception{
+  if(!PinCrypto.valid(pin))throw new GeneralSecurityException("PIN");
   envelope(BLOB,pin,new JSONObject().put("address",base).put("username",username).put("password",password));
   removePattern();removeBio();
+ }
+ synchronized void changePin(String pin,JSONObject saved)throws Exception{
+  if(!exists()||!PinCrypto.valid(pin))throw new GeneralSecurityException("PIN");
+  envelope(BLOB,pin,saved);
  }
  synchronized void savePattern(String pattern,JSONObject saved)throws Exception{
   if(!exists()||!PatternCode.valid(pattern))throw new GeneralSecurityException("Pattern");
   envelope(PATTERN,"pattern:"+pattern,saved);
  }
  synchronized JSONObject unlock(String pin)throws Exception{
-  if(!PinCrypto.valid(pin))throw new GeneralSecurityException("PIN");return unlockEnvelope(BLOB,pin);
+  if(!PinCrypto.complete(pin,pinLength()))throw new GeneralSecurityException("PIN");return unlockEnvelope(BLOB,pin);
  }
  synchronized JSONObject unlockPattern(String pattern)throws Exception{
   if(!PatternCode.valid(pattern))throw new GeneralSecurityException("Pattern");return unlockEnvelope(PATTERN,"pattern:"+pattern);
