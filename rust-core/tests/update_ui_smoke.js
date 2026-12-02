@@ -4,7 +4,7 @@ const a=html.indexOf('let uiUpdateBusy=false,uiStaged=null;'), b=html.indexOf('a
 assert(a>=0 && b>a);
 const nodes=new Map(); const $=id=>{if(!nodes.has(id)){nodes.set(id,{hidden:true,disabled:false,textContent:'',value:undefined,open:false,showModal(){this.open=true},close(){this.open=false},removeAttribute(k){delete this[k]}})}return nodes.get(id)};
 let response, calls=[], fail=false, nextTimer=0, activeTimer=new Set(), logins=0;
-const ctx=vm.createContext({$,activeUser:{owner:true},fetch:async(path,opts)=>{calls.push([path,opts]); if(fail)throw Error('network down'); return {status:response.code||200,ok:!response.code||response.code===200,json:async()=>response.body}},AbortSignal,setInterval:(fn,ms)=>{assert.equal(ms,2000);activeTimer.add(++nextTimer);return nextTimer},clearInterval:id=>activeTimer.delete(id),showLogin:()=>logins++,api:async(path,body)=>{calls.push([path,body]);return {accepted:true}},confirm:()=>true,updateOffer:()=>{},sessionStorage:{setItem(){},removeItem(){}},console,Date});
+const ctx=vm.createContext({$,activeUser:{owner:true},fetch:async(path,opts)=>{calls.push([path,opts]); if(fail)throw Error('network down'); return {status:response.code||200,ok:!response.code||response.code===200,json:async()=>response.body}},AbortSignal,setInterval:(fn,ms)=>{assert.equal(ms,2000);activeTimer.add(++nextTimer);return nextTimer},clearInterval:id=>activeTimer.delete(id),showLogin:()=>logins++,api:async(path,body)=>{calls.push([path,body]);return {accepted:true}},confirm:()=>true,updateOffer:m=>{ctx.uiOfferCandidate=m},uiOfferCandidate:null,uiReloadAfterUpdate:false,sessionStorage:{setItem(){},removeItem(){}},console,Date});
 vm.runInContext(html.slice(a,b),ctx);
 const call=code=>vm.runInContext(code,ctx);
 const hash='0123456789abcdef0123456789abcdef01234567';
@@ -23,7 +23,7 @@ async function state(stage,pending=false,version='0.99.7',extra={}){
  await state('rollback',true);assert.equal($('uiUpdateBar').value,undefined);
  await state('failed_previous_restored',false);assert.match($('uiUpdateStep').textContent,/Предыдущая версия восстановлена/);assert.equal(activeTimer.size,0);
  await state('ready'); calls=[];response={body:{enabled:true,candidate,pending:true,installed_version:'0.99.7',progress:{stage:'checking'}}};
- await $('updateDialogInstall').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
+ $('uiInstallStaged').onclick();await $('updateDialogInstall').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
  await $('updateDialogInstall').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
  fail=true;await call('uiCheckStaged(true)');assert.match($('uiUpdateHint').textContent,/установка не повторяется/);assert.equal($('uiInstallStaged').disabled,true);
  fail=false;response={code:401};await call('uiCheckStaged(true)');assert.equal(activeTimer.size,1);assert.match($('uiUpdateHint').textContent,/Восстановление соединения/);
