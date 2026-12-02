@@ -5,7 +5,7 @@ const REPO:&str="https://api.github.com/repos/DeadSoulf/TuyaServer/releases?per_
 type Checked=std::result::Result<Value,&'static str>;
 static CACHE:Mutex<Option<(Instant,Checked)>>=Mutex::new(None);
 #[derive(Deserialize)]
-struct Release { tag_name:String, draft:bool, prerelease:bool, assets:Vec<Asset> }
+struct Release { tag_name:String, draft:bool, prerelease:bool, assets:Vec<Asset>, #[serde(default)] body:Option<String> }
 #[derive(Deserialize)]
 struct Asset { name:String, state:String, size:u64 }
 fn describe(rows:&[Release],current:&str,arch:&str)->Checked{
@@ -22,7 +22,9 @@ fn describe(rows:&[Release],current:&str,arch:&str)->Checked{
     let package=format!("tuyaserver-linux-{arch}.tar.gz");
     let has=|name:&str,limit:u64|release.assets.iter().any(|a|a.name==name&&a.state=="uploaded"&&a.size>0&&a.size<=limit);
     let available=matches!(arch,"x86_64"|"aarch64")&&has(&package,128*1024*1024)&&has(&format!("{package}.manifest.sig"),64)&&has(&format!("{package}.manifest.json"),4096);
-    Ok(json!({"status":"ok","installed_version":current,"latest_version":tag,"prerelease":release.prerelease||tag.contains("-rc."),"newer":version>installed,"package_available":available,"install_available":false,"architecture":arch,"release_url":format!("https://github.com/DeadSoulf/TuyaServer/releases/tag/v{tag}")}))
+    let notes=release.body.as_deref().unwrap_or("").chars().filter(|c|!c.is_control()||*c=='\n').take(4000).collect::<String>();
+    let size=release.assets.iter().find(|a|a.name==package&&a.state=="uploaded").map(|a|a.size);
+    Ok(json!({"notes":notes,"package_bytes":size,"status":"ok","installed_version":current,"latest_version":tag,"prerelease":release.prerelease||tag.contains("-rc."),"newer":version>installed,"package_available":available,"install_available":false,"architecture":arch,"release_url":format!("https://github.com/DeadSoulf/TuyaServer/releases/tag/v{tag}")}))
 }
 fn fetch()->Checked{
     let _=rustls::crypto::ring::default_provider().install_default();
@@ -66,7 +68,7 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     fn release(tag:&str,draft:bool,pre:bool,complete:bool)->Release{
         let mut assets=vec![Asset{name:"tuyaserver-linux-x86_64.tar.gz".into(),state:"uploaded".into(),size:1024}];
         if complete{for suffix in [".manifest.sig",".manifest.json"]{assets.push(Asset{name:format!("tuyaserver-linux-x86_64.tar.gz{suffix}"),state:"uploaded".into(),size:64})}}
-        Release{tag_name:tag.into(),draft,prerelease:pre,assets}
+        Release{tag_name:tag.into(),draft,prerelease:pre,assets,body:Some("Исправления".into())}
     }
     #[test]fn empty_and_drafts_are_not_updates(){
         for rows in [vec![],vec![release("v9.0.0",true,false,true),release("invalid",false,false,true)]]{
@@ -77,7 +79,7 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     #[test]fn version_order_and_assets_are_distinct(){
         let rows=[release("v0.99.9",false,false,true),release("v0.99.10-rc.2",false,true,false),release("v0.99.10-rc.1",false,true,true),release("v9.0.0",true,false,true)];
         let r=describe(&rows,"0.99.9","x86_64").unwrap();
-        assert_eq!(r["latest_version"],"0.99.9");assert_eq!(r["newer"],false);assert_eq!(r["prerelease"],false);assert_eq!(r["package_available"],true);assert_eq!(r["install_available"],false);
+        assert_eq!(r["notes"],"Исправления");assert_eq!(r["package_bytes"],1024);assert_eq!(r["latest_version"],"0.99.9");assert_eq!(r["newer"],false);assert_eq!(r["prerelease"],false);assert_eq!(r["package_available"],true);assert_eq!(r["install_available"],false);
         let stable=[release("v0.99.10",false,false,true)];
         assert_eq!(describe(&stable,"0.99.10-rc.2","x86_64").unwrap()["package_available"],true);
         assert_eq!(describe(&stable,"0.99.10","x86_64").unwrap()["newer"],false);
