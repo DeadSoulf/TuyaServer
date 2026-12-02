@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");}
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);updateScreen.onPause();super.onPause();}
- @Override protected void onStop(){super.onStop();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
+ @Override protected void onStop(){super.onStop();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
@@ -364,16 +364,30 @@ public final class MainActivity extends Activity {
    if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
+ AlertDialog cameraDialog;
+ void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
  void frigateCheck(){
-  if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};
-  request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null)return;JSONObject d=data[0];String state=d.optString("state"),msg;
+  if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};int g=generation;
+  request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null||g!=generation||!visible||!admin())return;JSONObject d=data[0];String state=d.optString("state"),msg;
    switch(state){case "available":msg="Frigate отвечает";break;case "not_configured":msg="Не подключён";break;case "stats_unavailable":msg="Статистика недоступна";break;case "busy":msg="Проверка уже выполняется";break;case "preview_disabled":msg="Отключено в тестовом режиме";break;case "config_invalid":msg="Ошибка настройки";break;default:msg="Frigate не отвечает";}
-   StringBuilder s=new StringBuilder(msg);if(!d.isNull("version"))s.append(" · ").append(d.optString("version"));JSONArray cameras=arr(d,"cameras");
-   for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c!=null)s.append("\n").append(c.optString("id")).append(" · ").append(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS");}
-   new AlertDialog.Builder(this).setTitle("Камеры").setMessage(s.toString()).setPositiveButton("Закрыть",null).show();
+   closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));panel.addView(text(msg+(d.isNull("version")?"":" · "+d.optString("version")),16,TEXT));
+   JSONArray cameras=arr(d,"cameras");for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c==null)continue;String id=c.optString("id");if(!id.matches("[a-zA-Z0-9_-]{1,128}"))continue;panel.addView(text(id+" · "+(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS"),14,MUTED));panel.addView(button("Посмотреть кадр",()->{closeCameraDialog();cameraFrame(id);}));}
+   if(cameras.length()==0&&state.equals("available"))panel.addView(text("Нет настроенных камер",14,MUTED));
+   ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Камеры").setView(scroll).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);
  }
- String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
+ void cameraFrame(String id){
+  if(!admin()||token==null||!visible||!id.matches("[a-zA-Z0-9_-]{1,128}"))return;
+  closeCameraDialog();int g=generation;Api client=api;String auth=token;LinearLayout panel=vertical();panel.setPadding(dp(16),dp(12),dp(16),dp(12));
+  TextView info=text("Получение кадра…",14,MUTED);panel.addView(info);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,dp(240)));
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(id).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;
+  final Button[] refresh={null};Runnable load=()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin())return;refresh[0].setEnabled(false);image.setImageDrawable(null);info.setText("Получение кадра…");
+   executor.execute(()->{try{byte[] bytes=client.cameraFrame(id,auth);android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>4096||bounds.outHeight>2160)throw new java.io.IOException("Image size");android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap==null)throw new java.io.IOException("Image decode");
+    handler.post(()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin()){bitmap.recycle();return;}image.setImageBitmap(bitmap);info.setText("Последний доступный кадр · не прямой эфир");refresh[0].setEnabled(true);});}
+    catch(Exception ex){handler.post(()->{if(cameraDialog==dialog&&g==generation&&visible){info.setText("Кадр недоступен. Проверьте связь.");refresh[0].setEnabled(true);}});}});};
+  refresh[0]=button("Обновить кадр",load);panel.addView(refresh[0]);dialog.setOnDismissListener(x->{image.setImageDrawable(null);if(cameraDialog==dialog)cameraDialog=null;});dialog.show();load.run();
+ }
+ String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
  void renderYandex(){
   LinearLayout c=card("Дом с Алисой");
   if(extra==null){caption(c,"Обновите данные. Требуется сервер 1.1.6 или новее.");return;}

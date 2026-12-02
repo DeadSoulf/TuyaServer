@@ -73,3 +73,7 @@ API: GET /api/frigate/status (web cookie), GET /api/v1/frigate/status (mobile be
 https://docs.frigate.video/frigate/installation/
 https://docs.frigate.video/configuration/record/
 https://github.com/blakeblackshear/frigate/releases/tag/v0.18.3
+
+## Просмотр последнего кадра
+
+WEB: Дом → Камеры → Посмотреть кадр. Android: Настройки → Интеграции → Камеры → Посмотреть кадр. Оба интерфейса используют TLS TuyaServer и существующую авторизацию администратора. GET /api/frigate/cameras/{id}/frame и /api/v1/frigate/cameras/{id}/frame. Адаптер принимает только имена камер из ASCII букв, цифр, дефиса и подчёркивания, обращается к фиксированному loopback API latest.jpg, ограничивает размер JPEG 2 МиБ и время запроса 3 сек., не сохраняет кадры и не возвращает RTSP-адреса. Одновременно один запрос кадра. Последний кадр может быть сохранённым при потере связи; просмотр по запросу не является живой трансляцией. Для прямого эфира запланирован отдельный защищённый go2rtc-транспорт. Проверка с реальным Frigate ещё требуется.

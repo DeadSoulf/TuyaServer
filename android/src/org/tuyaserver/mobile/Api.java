@@ -15,6 +15,17 @@ final class Api {
  }
  JSONObject get(String path,String token)throws Exception{return request(path,token,null);}
  JSONObject post(String path,String token,JSONObject data)throws Exception{return request(path,token,data);}
+ byte[] cameraFrame(String id,String token)throws Exception{
+  if(id==null||!id.matches("[a-zA-Z0-9_-]{1,128}")||token==null)throw new IllegalArgumentException("Invalid camera");
+  HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1/frigate/cameras/"+id+"/frame").openConnection(Proxy.NO_PROXY);
+  try{
+   if(pinned!=null)c.setSSLSocketFactory(pinned);c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(8000);c.setUseCaches(false);
+   c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","image/jpeg");
+   int status=c.getResponseCode();if(status!=200)throw new Failure(status);
+   String type=c.getContentType();if(type==null||!type.split(";")[0].trim().equalsIgnoreCase("image/jpeg"))throw new IOException("Image type");
+   try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;long end=System.nanoTime()+10_000_000_000L;while((n=in.read(b))!=-1){if(out.size()+n>2*1024*1024||System.nanoTime()>end)throw new IOException("Image limit");out.write(b,0,n);}byte[] data=out.toByteArray();if(data.length<4||(data[0]&255)!=255||(data[1]&255)!=216||(data[data.length-2]&255)!=255||(data[data.length-1]&255)!=217)throw new IOException("Image format");return data;}
+  }finally{c.disconnect();}
+ }
  private JSONObject request(String path,String token,JSONObject body)throws Exception {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
