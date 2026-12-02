@@ -402,10 +402,21 @@ async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     let production=app.production;
     tokio::task::spawn_blocking(move||Json(crate::frigate::probe(production))).await.map_err(internal)
 }
+async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
+    work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let production=app.production;
+    let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&id)).await.map_err(internal)?.map_err(|e|match e{
+        crate::frigate::FrameError::Invalid=>ApiError(StatusCode::BAD_REQUEST,"Некорректное имя камеры"),
+        crate::frigate::FrameError::Disabled=>ApiError(StatusCode::SERVICE_UNAVAILABLE,"Камеры не подключены"),
+        crate::frigate::FrameError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Подождите"),
+        crate::frigate::FrameError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"Кадр недоступен")
+    })?;
+    Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
+}
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/updates/staged",get(updates::staged_status)).route("/api/updates/install-staged",post(updates::install_staged)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
-        .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
+        .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))
