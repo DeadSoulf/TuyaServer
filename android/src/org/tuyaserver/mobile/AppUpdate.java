@@ -9,12 +9,12 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class AppUpdate{
- static final String VERSION="0.5.11";
+ static final String VERSION="0.5.12";
  static final String REPO="DeadSoulf/TuyaServer",ASSET="TuyaServer.apk";
  static final long MAX_APK=32L*1024*1024;
  static final class Release{
-  final String version,url,digest;final long size;
-  Release(String v,String u,String d,long s){version=v;url=u;digest=d;size=s;}
+  final String version,url,digest,notes;final long size;
+  Release(String v,String u,String d,long s,String notes){version=v;url=u;digest=d;size=s;this.notes=notes;}
  }
  static HttpsURLConnection open(String address,boolean asset)throws Exception{
   URL u=new URL(address);
@@ -42,19 +42,20 @@ final class AppUpdate{
    for(int j=0;j<assets.length();j++){JSONObject a=assets.optJSONObject(j);if(a==null||!ASSET.equals(a.optString("name")))continue;
     String url="https://github.com/"+REPO+"/releases/download/"+tag+"/"+ASSET;
     String digest=a.optString("digest");long size=a.optLong("size",-1);
-    if(UpdatePolicy.validRelease(tag,VERSION,digest,size,a.optString("browser_download_url")))best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size);
+    if(UpdatePolicy.validRelease(tag,VERSION,digest,size,a.optString("browser_download_url"))){String notes=r.optString("body","");if(notes.length()>4000)notes=notes.substring(0,4000);best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size,notes);}
    }
   }return best;
  }
  static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
  static File file(Context ctx){return new File(ctx.getCacheDir(),ASSET);}
- static void download(Context ctx,Release r)throws Exception{
+ interface Progress{void changed(int percent);}
+ static void download(Context ctx,Release r,Progress progress)throws Exception{
   File target=file(ctx),tmp=new File(ctx.getCacheDir(),"update-pending.apk");target.delete();tmp.delete();
   try{
    MessageDigest md=MessageDigest.getInstance("SHA-256");HttpsURLConnection c=open(r.url,true);
    try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(tmp)){
-    byte[] b=new byte[8192];int n;long count=0,deadline=System.nanoTime()+120_000_000_000L;
-    while((n=in.read(b))!=-1){count+=n;if(count>r.size||count>MAX_APK||System.nanoTime()>deadline)throw new IOException("download limit");md.update(b,0,n);out.write(b,0,n);}
+    byte[] b=new byte[8192];int n,last=-1;long count=0,deadline=System.nanoTime()+120_000_000_000L;
+    while((n=in.read(b))!=-1){count+=n;if(count>r.size||count>MAX_APK||System.nanoTime()>deadline)throw new IOException("download limit");md.update(b,0,n);out.write(b,0,n);int percent=(int)(count*100/r.size);if(percent!=last){last=percent;progress.changed(percent);}}
     if(count!=r.size||!hex(md.digest()).equals(r.digest))throw new SecurityException("Контрольная сумма APK не совпадает");
    }finally{c.disconnect();}
    PackageManager pm=ctx.getPackageManager();

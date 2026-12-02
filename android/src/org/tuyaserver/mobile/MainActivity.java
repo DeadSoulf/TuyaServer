@@ -31,14 +31,14 @@ public final class MainActivity extends Activity {
  JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
  JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
 
- int generation=0,tab=0;boolean updateBusy=false;final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
+ int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");checkUpdate(false);}
- @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();}
- @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);super.onPause();}
+ @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");}
+ @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
- @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -464,31 +464,8 @@ public final class MainActivity extends Activity {
   }).show();
  }
  static String shortAddress(String value){try{java.net.URI u=new java.net.URI(ServerAddress.normalize(value));return u.getHost()+(u.getPort()==8080?"":":"+u.getPort());}catch(Exception e){return value;}}
- void checkUpdate(boolean manual){
-  if(updateBusy)return;updateBusy=true;if(manual)status.setText("Проверка версии приложения…");
-  updateExecutor.execute(()->{
-   try{AppUpdate.Release release=AppUpdate.check();handler.post(()->{
-    updateBusy=false;if(isFinishing()||isDestroyed())return;
-    if(release==null){if(manual)status.setText("Установлена последняя доступная версия");return;}
-    if(!visible&&!manual)return;
-    new AlertDialog.Builder(this).setTitle("Доступно обновление "+release.version).setMessage("Загрузить подписанный APK из GitHub и установить поверх текущей версии?").setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->downloadUpdate(release)).show();
-   });}catch(Exception e){handler.post(()->{updateBusy=false;if(manual&&!isDestroyed())status.setText("Не удалось проверить обновления: "+error(e));});}
-  });
- }
- void downloadUpdate(AppUpdate.Release release){
-  if(updateBusy)return;
-  if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
-   new AlertDialog.Builder(this).setTitle("Разрешение Android").setMessage("Разрешите установку приложений из этого источника для TuyaServer, затем повторите проверку обновления.").setNegativeButton("Отмена",null).setPositiveButton("Настройки",(d,w)->startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+getPackageName())))).show();return;
-  }
-  updateBusy=true;final ProgressDialog progress=new ProgressDialog(this);progress.setMessage("Загрузка и проверка APK…");progress.setCancelable(false);progress.show();
-  updateExecutor.execute(()->{try{
-    AppUpdate.download(this,release);
-    handler.post(()->{updateBusy=false;if(isFinishing()||isDestroyed())return;progress.dismiss();try{
-     android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_VIEW);i.setDataAndType(android.net.Uri.parse("content://"+getPackageName()+".update/TuyaServer.apk"),"application/vnd.android.package-archive");i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(i);
-    }catch(Exception e){status.setText("Не удалось открыть установщик Android.");}});
-   }catch(Exception e){handler.post(()->{updateBusy=false;if(isDestroyed())return;progress.dismiss();new AlertDialog.Builder(this).setMessage("Обновление отклонено: "+(e instanceof SecurityException?e.getMessage():"ошибка загрузки или проверки APK")).setPositiveButton("OK",null).show();});}
-  });
- }
+ void checkUpdate(boolean manual){updateScreen.check(manual);}
+ void downloadUpdate(AppUpdate.Release release){updateScreen.download(release);}
  void lockNow(){if(busy||token==null)return;Api a=api;String t=token;entryScreen("");executor.execute(()->{try{a.post("/auth/logout",t,new JSONObject());}catch(Exception ignored){}});}
  void logout(){if(busy)return;Api a=api;String t=token;vault.clear();loginScreen("Выход выполнен на телефоне");executor.execute(()->{try{a.post("/auth/logout",t,new JSONObject());}catch(Exception ignored){}});}
 }
