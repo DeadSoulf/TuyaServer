@@ -29,10 +29,13 @@ public final class NoisePairingTest {
   // Complete independent handshake with a wrong server pin must fail.
   HandshakeState wrong=NoisePairing.initiate(client.privateKey,fake);
   HandshakeState correct=NoisePairing.accept(server.privateKey);
-  n=wrong.writeMessage(wire,0,empty,0,0);
-  correct.readMessage(wire,0,n,plain,0);
-  n=correct.writeMessage(wire,0,empty,0,0);
-  try{wrong.readMessage(wire,0,n,plain,0);throw new AssertionError("wrong pin accepted");}catch(BadPaddingException expected){}
+  try {
+   n=wrong.writeMessage(wire,0,empty,0,0);
+   correct.readMessage(wire,0,n,plain,0);
+   n=correct.writeMessage(wire,0,empty,0,0);
+   wrong.readMessage(wire,0,n,plain,0);
+   throw new AssertionError("wrong pin accepted");
+  }catch(BadPaddingException expected){ /* XK authenticates the server in the first flight. */ }
   a.destroy();b.destroy();wrong.destroy();correct.destroy();ct.destroy();st.destroy();
   Arrays.fill(client.privateKey,(byte)0);Arrays.fill(server.privateKey,(byte)0);
   System.out.println("Noise pairing handshake and replay tests PASS");
