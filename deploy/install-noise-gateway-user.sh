@@ -19,14 +19,16 @@ trusted=$(tr -d '[:space:]' < "$root/deploy/github-release-public.hex")
 [[ $trusted =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-printf '302a300506032b6570032100%s' "$trusted" | xxd -r -p > "$work/ed25519.der"
+printf '302a300506032b6570032100%s' "$trusted" | python3 -c 'import sys;sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' > "$work/ed25519.der"
 openssl pkeyutl -verify -pubin -inkey "$work/ed25519.der" -keyform DER -rawin -in "$binary" -sigfile "$sig" >/dev/null || {
  echo "Signed release verification failed" >&2;exit 1;
 }
 installed="$HOME/.local/share/tuyaserver-noise"
 mkdir -p "$installed"
 chmod 0700 "$installed"
-version=$("$binary" --version)
+cp -- "$binary" "$work/verified-gateway"
+chmod 0700 "$work/verified-gateway"
+version=$("$work/verified-gateway" --version)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid binary version" >&2;exit 2; }
 case $(uname -m) in x86_64) arch=x86_64;; aarch64) arch=aarch64;; *) exit 2;; esac
 [[ $(basename "$binary") == "tuyaserver-noise-linux-$arch" ]] || { echo "Wrong machine architecture" >&2;exit 2; }

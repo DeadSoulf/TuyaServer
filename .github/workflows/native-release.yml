@@ -53,7 +53,16 @@ jobs:
               echo 'Version already published; never overwrite it.'
               exit 0
             fi
-            [[ $(jq -r .targetCommitish <<<"$release") == "$GITHUB_SHA" ]] || { echo 'Existing draft refers to another commit; resolve it manually.'; exit 1; }
+            old=$(jq -r .targetCommitish <<<"$release")
+            if [[ "$old" != "$GITHUB_SHA" ]];then
+              # A failed draft may be safely resumed only by a forward-only
+              # change on main. Never re-target a published release.
+              [[ "$old" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$old...$GITHUB_SHA" --jq .status)
+              [[ "$compare" == ahead ]] || { echo 'Draft target is not an ancestor of current main'; exit 1; }
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft
+              echo 'Retargeted unfinished draft to the newer tested main commit'
+            fi
           else
             if ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null); then
             [[ "$ref" == "$GITHUB_SHA" ]] || { echo 'Existing tag points to another commit'; exit 1; }

@@ -102,7 +102,7 @@ fn show_qr(dir:&Path,host:&str,port:u16)->Result<()>{
     if !domain_valid(host)||port==0{bail!("Invalid public hostname/port")}
     let pk=load_public(dir)?;
     let uri=format!("tuya-noise://pair?host={host}&port={port}&key={}",hex::encode(pk));
-    let qr=qrcode::QrCode::new(uri.as_bytes())?;
+    let qr=qrcode::QrCode::new(uri.as_bytes()).map_err(|e|anyhow!("Invalid pairing QR: {e:?}"))?;
     println!("Server public key (safe to share): {}",hex::encode(pk));
     println!("Pairing URI: {uri}");
     let w=qr.width();
@@ -169,7 +169,7 @@ fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
     if c.method=="POST"{
         let body=c.body.unwrap_or(serde_json::json!({}));
         if body.to_string().len()>8192{bail!("Request body too large")}
-        req=req.header("X-Tuya-Request","1").json(&body);
+        req=req.header("X-Tuya-Request","1").header("Content-Type","application/json").body(body.to_string());
     }
     let mut resp=req.send().context("Cannot reach authenticated local TuyaServer API")?;
     let status=resp.status().as_u16();
