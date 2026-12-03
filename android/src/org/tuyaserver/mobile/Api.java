@@ -7,8 +7,7 @@ import org.json.*;
 
 final class Api {
  final String base;
- final javax.net.ssl.SSLSocketFactory pinned;
- Api(String address)throws Exception{base=ServerAddress.normalize(address);pinned=PinnedTls.factoryPins(TrustedServers.PINS);}
+ Api(String address)throws Exception{base=ServerAddress.normalize(address);}
  static final class Failure extends Exception {
   final int status;
   Failure(int s){super(s==401?"Сессия истекла":s==403?"Недостаточно прав":s==409?"Состояние изменилось или сервер занят":s==429?"Слишком много запросов":"Ошибка сервера: "+s);status=s;}
@@ -19,7 +18,7 @@ final class Api {
   if(id==null||!id.matches("[a-zA-Z0-9_-]{1,128}")||token==null)throw new IllegalArgumentException("Invalid camera");
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1/frigate/cameras/"+id+"/frame").openConnection(Proxy.NO_PROXY);
   try{
-   if(pinned!=null)c.setSSLSocketFactory(pinned);c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(8000);c.setUseCaches(false);
+   c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(8000);c.setUseCaches(false);
    c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","image/jpeg");
    int status=c.getResponseCode();if(status!=200)throw new Failure(status);
    String type=c.getContentType();if(type==null||!type.split(";")[0].trim().equalsIgnoreCase("image/jpeg"))throw new IOException("Image type");
@@ -30,7 +29,7 @@ final class Api {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
-   if(pinned!=null)c.setSSLSocketFactory(pinned);
+   
    c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/"))?45000:12000);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);

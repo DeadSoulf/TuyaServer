@@ -57,7 +57,7 @@ final class AuthScreens{
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   CheckBox remember=new CheckBox(a);remember.setText("Настроить быстрый вход после авторизации");remember.setTextColor(TEXT);remember.setChecked(true);add(remember);
   add(button("Войти",true,()->{if(a.busy)return;try{Api candidate=new Api(address.getText().toString());String login=name.getText().toString().trim(),pass=password.getText().toString();if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}password.setText("");JSONObject data=new JSONObject().put("username",login).put("password",pass);a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);}catch(IllegalArgumentException e){a.status.setText(e.getMessage());}catch(Exception e){a.status.setText("Не удалось настроить TLS.");}}));
-  center("HTTPS · проверка сертификата",13,MUTED);link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
+  center("Защищённое соединение HTTPS",13,MUTED);link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
  }
  void setupPin(JSONObject saved,boolean replace){
   if(a.token==null)return;int g=a.generation;

@@ -7,7 +7,7 @@ jar="$sdk/platforms/android-35/android.jar"
 test -f "$jar"
 rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
-javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java src/org/tuyaserver/mobile/PinnedTls.java tests/ServerAddressTest.java tests/PinnedTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
+javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
 java -cp build/test org.tuyaserver.mobile.UpdatePolicyTest
 java -cp build/test org.tuyaserver.mobile.PinCryptoTest
@@ -22,7 +22,9 @@ port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print
 openssl s_server -accept "127.0.0.1:$port" -cert "$fixture/cert.pem" -key "$fixture/key.pem" -www -quiet >"$fixture/server.log" 2>&1 &
 pid=$!
 for i in $(seq 1 20);do if curl -fsS --max-time 1 --cacert "$fixture/cert.pem" "https://localhost:$port/" >/dev/null 2>&1;then break;fi;sleep 0.2;done
-java -cp build/test org.tuyaserver.mobile.PinnedTlsTest "$fixture/cert.pem" "$port"
+java -cp build/test org.tuyaserver.mobile.PlatformTlsTest "$port" untrusted
+keytool -importcert -noprompt -alias fixture -file "$fixture/cert.pem" -keystore "$fixture/trust.p12" -storetype PKCS12 -storepass changeit >/dev/null 2>&1
+java -Djavax.net.ssl.trustStore="$fixture/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit -cp build/test org.tuyaserver.mobile.PlatformTlsTest "$port" trusted
 kill "$pid";wait "$pid" || true;pid=""
 rm -rf "$fixture";trap - EXIT
 "$bt/aapt2" compile --dir res -o build/resources.zip

@@ -68,7 +68,7 @@ public final class MainActivity extends Activity {
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
- String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка TLS: проверьте имя сервера и его сертификат. При смене сертификата требуется подписанное обновление приложения.";return "Нет связи или несовместимый ответ сервера.";}
+ String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к его сертификату. Для локального сервера установите доверенный CA в Android.";return "Нет связи или несовместимый ответ сервера.";}
  GradientDrawable surface(boolean inset){
   GradientDrawable g=new GradientDrawable();g.setColor(inset?BG:CARD);
   g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
