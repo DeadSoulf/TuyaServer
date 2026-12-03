@@ -19,12 +19,12 @@ pub fn initiator(client_private: &[u8], server_public: &[u8]) -> Result<Handshak
     if client_private.len()!=KEY_SIZE || server_public.len()!=KEY_SIZE {
         bail!("invalid Noise identity length");
     }
-    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(client_private).remote_public_key(server_public).build_initiator()?)
+    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(client_private)?.remote_public_key(server_public).build_initiator()?)
 }
 /// The server identity must be generated only once and protected at rest.
 pub fn responder(server_private: &[u8]) -> Result<HandshakeState> {
     if server_private.len()!=KEY_SIZE { bail!("invalid Noise identity length"); }
-    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(server_private).build_responder()?)
+    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(server_private)?.build_responder()?)
 }
 /// Fail closed when a client is not enrolled. Authenticate AFTER a completed handshake.
 pub fn verify_enrolled_client(state: &HandshakeState, enrolled: &[[u8; KEY_SIZE]]) -> Result<()> {
