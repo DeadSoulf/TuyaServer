@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod auth;
+pub mod noise_pairing;
 pub mod storage;
 
 pub mod http;
