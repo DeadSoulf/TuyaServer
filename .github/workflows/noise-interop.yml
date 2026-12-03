@@ -1,0 +1,47 @@
+name: Noise Rust/Android interoperability
+on:
+  push:
+    branches: [main]
+    paths: ['rust-core/src/noise_pairing.rs', 'rust-core/src/bin/noise_interop.rs', 'android/src/org/tuyaserver/mobile/NoisePairing.java', 'android/tests/NoiseInteropTest.java', 'android/vendor/noise-java/**', '.github/workflows/noise-interop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  interop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Build isolated Rust test peer
+        working-directory: rust-core
+        run: cargo +1.100.1 build --locked --bin noise_interop
+      - name: Compile Android Java test client
+        run: |
+          set -euo pipefail
+          mkdir -p .noise-ci
+          javac --release 8 -encoding UTF-8 -d .noise-ci $(find android/vendor/noise-java/src/main/java -name '*.java') android/src/org/tuyaserver/mobile/NoisePairing.java android/tests/NoiseInteropTest.java
+      - name: Verify authenticated Rust/Java channel
+        run: |
+          set -euo pipefail
+          java -cp .noise-ci org.tuyaserver.mobile.NoiseInteropTest vectors > .noise-ci/keys.txt
+          secret=$(sed -n '1p' .noise-ci/keys.txt)
+          public=$(sed -n '2p' .noise-ci/keys.txt)
+          rust-core/target/debug/noise_interop "$secret" "$public" > .noise-ci/server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 100); do
+            if grep -q '^LISTEN$' .noise-ci/server.log; then break; fi
+            kill -0 "$pid"
+            sleep 0.1
+          done
+          grep -q '^LISTEN$' .noise-ci/server.log
+          java -cp .noise-ci org.tuyaserver.mobile.NoiseInteropTest 19986
+          wait "$pid"
+          grep -q '^PASS$' .noise-ci/server.log
+          echo 'Rust snow and Android Noise-Java interop PASS'
