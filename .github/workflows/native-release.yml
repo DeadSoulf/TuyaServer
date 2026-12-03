@@ -2,7 +2,7 @@ name: Native Linux packages
 on:
   push:
     branches: [main]
-    paths: ['rust-core/**', 'app/index.html', 'deploy/**', 'install.sh', '.github/workflows/native-release.yml']
+    paths: ['rust-core/**', 'android/tests/NoiseGatewayClientTest.java', 'android/src/org/tuyaserver/mobile/NoisePairing.java', 'android/vendor/noise-java/**', 'app/index.html', 'deploy/**', 'install.sh', '.github/workflows/native-release.yml']
     tags: ['v*']
   workflow_dispatch:
 permissions:
