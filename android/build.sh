@@ -7,7 +7,9 @@ jar="$sdk/platforms/android-35/android.jar"
 test -f "$jar"
 rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
-javac --release 8 -encoding UTF-8 -d build/test src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
+noise_src=$(find vendor/noise-java/src/main/java -name '*.java')
+javac --release 8 -encoding UTF-8 -d build/test $noise_src src/org/tuyaserver/mobile/NoisePairing.java tests/NoisePairingTest.java src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
+java -cp build/test org.tuyaserver.mobile.NoisePairingTest
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
 java -cp build/test org.tuyaserver.mobile.UpdatePolicyTest
 java -cp build/test org.tuyaserver.mobile.PinCryptoTest
@@ -29,7 +31,7 @@ kill "$pid";wait "$pid" || true;pid=""
 rm -rf "$fixture";trap - EXIT
 "$bt/aapt2" compile --dir res -o build/resources.zip
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -R build/resources.zip --auto-add-overlay -o build/base.apk
-javac --release 8 -encoding UTF-8 -cp "$jar" -d build/classes $(find src -name '*.java')
+javac --release 8 -encoding UTF-8 -cp "$jar" -d build/classes $noise_src $(find src -name '*.java')
 jar cf build/classes.jar -C build/classes .
 "$bt/d8" --lib "$jar" --min-api 24 --output build/dex build/classes.jar
 zip -j build/base.apk build/dex/classes.dex

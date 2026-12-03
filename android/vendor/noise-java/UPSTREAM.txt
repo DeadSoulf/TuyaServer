@@ -1,0 +1,1 @@
+Noise-Java (MIT) vendored from https://github.com/rweather/noise-java at commit 49377b6dfc6a1e75740bce2318118291a57c0d6e. Copyright (C) 2016 Southern Storm Software, Pty Ltd. Original LICENSE.txt included. Review upstream security notices before updates.
