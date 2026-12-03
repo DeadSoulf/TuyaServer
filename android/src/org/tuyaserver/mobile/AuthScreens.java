@@ -52,12 +52,14 @@ final class AuthScreens{
  }
  void login(String message){
   screen("Вход","Ваш умный дом",message);
-  EditText address=field("Имя сервера или IP",a.shortAddress(a.getPreferences(0).getString("address","")),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  EditText address=field("Имя сервера или IP",a.noiseStore.pairedAddress()!=null?a.noiseStore.pairedAddress():a.shortAddress(a.getPreferences(0).getString("address","")),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
   EditText name=field("Логин","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_NORMAL);
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   CheckBox remember=new CheckBox(a);remember.setText("Настроить быстрый вход после авторизации");remember.setTextColor(TEXT);remember.setChecked(true);add(remember);
-  add(button("Войти",true,()->{if(a.busy)return;try{Api candidate=new Api(address.getText().toString());String login=name.getText().toString().trim(),pass=password.getText().toString();if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}password.setText("");JSONObject data=new JSONObject().put("username",login).put("password",pass);a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);}catch(IllegalArgumentException e){a.status.setText(e.getMessage());}catch(Exception e){a.status.setText("Не удалось настроить TLS.");}}));
-  center("Защищённое соединение HTTPS",13,MUTED);link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
+  add(button("Войти",true,()->{if(a.busy)return;try{Api candidate=new Api(address.getText().toString(),a);String login=name.getText().toString().trim(),pass=password.getText().toString();if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}password.setText("");JSONObject data=new JSONObject().put("username",login).put("password",pass);a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);}catch(IllegalArgumentException e){a.status.setText(e.getMessage());}catch(Exception e){a.status.setText("Не удалось подготовить соединение: "+e.getMessage());}}));
+  add(button("Сопрячь сервер по QR · без сертификата",false,()->a.showNoisePairingEntry()));
+  center(a.noiseStore.pairedAddress()!=null?"Noise XK · сквозное шифрование":"HTTPS · или защищённое сопряжение Noise",13,MUTED);
+  link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
  }
  void setupPin(JSONObject saved,boolean replace){
   if(a.token==null)return;int g=a.generation;

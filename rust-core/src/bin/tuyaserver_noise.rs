@@ -1,0 +1,276 @@
+//! Separate, opt-in Noise XK gateway for the existing authenticated HTTPS mobile API.
+//! Android verifies the server static public key out of band. Existing HTTP ACLs
+//! and authorization stay authoritative. This is NOT a general-purpose proxy.
+use anyhow::{anyhow,bail,Context,Result};
+use reqwest::{blocking::Client,Method,redirect::Policy};
+use serde::{Deserialize,Serialize};
+use snow::TransportState;
+use std::{
+    fs::{self,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream},
+    os::unix::fs::{OpenOptionsExt,PermissionsExt},
+    path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},Arc},
+    time::Duration,
+};
+use tuyaserver_core::noise_pairing::{self,KEY_SIZE};
+
+const MAX_FRAME:usize=32768;
+const CHUNK:usize=16384;
+const MAX_RESPONSE:usize=5*1024*1024;
+const MAX_CLIENTS:usize=8;
+const DEFAULT_PORT:u16=8181;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    method:String,
+    path:String,
+    #[serde(default)]
+    token:Option<String>,
+    #[serde(default)]
+    body:Option<serde_json::Value>,
+}
+#[derive(Serialize)]
+struct Reply<'a> {status:u16, content_type:&'a str, length:usize}
+
+fn root()->Result<PathBuf>{
+    let p=if let Some(path)=std::env::var_os("TUYA_NOISE_DIR"){PathBuf::from(path)}
+    else{PathBuf::from(std::env::var_os("HOME").context("HOME missing")?).join(".local/share/tuyaserver-noise")};
+    Ok(p)
+}
+fn ensure_private_dir(dir:&Path)->Result<()>{
+    if !dir.is_dir(){fs::create_dir_all(dir)?;fs::set_permissions(dir,fs::Permissions::from_mode(0o700))?;}
+    let m=fs::symlink_metadata(dir)?;
+    if !m.is_dir()||m.file_type().is_symlink()||m.permissions().mode()&0o077!=0{
+        bail!("Noise state directory must be a real private 0700 directory");
+    }
+    Ok(())
+}
+fn safe_read(file:&Path,max:usize)->Result<String>{
+    let m=fs::symlink_metadata(file)?;
+    if !m.is_file()||m.file_type().is_symlink()||m.permissions().mode()&0o077!=0||m.len() as usize>max{
+        bail!("Noise state file is not a private regular file");
+    }
+    Ok(fs::read_to_string(file)?)
+}
+fn safe_write_new(file:&Path,data:&str)->Result<()>{
+    let mut out=OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+    out.write_all(data.as_bytes())?;out.sync_all()?;Ok(())
+}
+fn safe_replace(file:&Path,data:&str)->Result<()>{
+    let tmp=file.with_extension("tmp");
+    let _=fs::remove_file(&tmp);
+    safe_write_new(&tmp,data)?;
+    fs::rename(&tmp,file)?;Ok(())
+}
+fn decode(key:&str)->Result<[u8;KEY_SIZE]> {
+    let b=hex::decode(key.trim())?;
+    Ok(b.try_into().map_err(|_|anyhow!("Expected 32-byte hexadecimal key"))?)
+}
+fn load_secret(dir:&Path)->Result<[u8;KEY_SIZE]>{decode(&safe_read(&dir.join("server.key"),256)?)}
+fn load_public(dir:&Path)->Result<[u8;KEY_SIZE]>{decode(&safe_read(&dir.join("server.pub"),256)?)}
+fn load_clients(dir:&Path)->Result<Vec<[u8;KEY_SIZE]>>{
+    let path=dir.join("clients.txt");
+    if !path.exists(){return Ok(vec![])}
+    let raw=safe_read(&path,32*1024)?;
+    let mut keys=vec![];
+    for line in raw.lines(){
+        let key=decode(line)?;
+        if keys.contains(&key){bail!("Duplicate Noise client key")}
+        keys.push(key);
+        if keys.len()>128{bail!("Too many enrolled clients")}
+    }
+    Ok(keys)
+}
+fn change_client(dir:&Path,key:[u8;KEY_SIZE],add:bool)->Result<()>{
+    let mut keys=load_clients(dir)?;
+    if add {
+        if !keys.contains(&key){keys.push(key);}
+        if keys.len()>128{bail!("Too many enrolled clients")}
+    }else{
+        if !keys.contains(&key){bail!("Device public key not enrolled")}
+        keys.retain(|k|k!=&key);
+    }
+    let out=keys.iter().map(hex::encode).collect::<Vec<_>>().join("\n");
+    safe_replace(&dir.join("clients.txt"), &if out.is_empty(){String::new()}else{out+"\n"})?;
+    println!("Enrolled devices: {}",keys.len());Ok(())
+}
+fn domain_valid(s:&str)->bool{
+    !s.is_empty()&&s.len()<=253&&!s.starts_with('-')&&!s.ends_with('-')
+    && !s.contains("..")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'.'||b==b'-')
+}
+fn show_qr(dir:&Path,host:&str,port:u16)->Result<()>{
+    if !domain_valid(host)||port==0{bail!("Invalid public hostname/port")}
+    let pk=load_public(dir)?;
+    let uri=format!("tuya-noise://pair?host={host}&port={port}&key={}",hex::encode(pk));
+    let qr=qrcode::QrCode::new(uri.as_bytes())?;
+    println!("Server public key (safe to share): {}",hex::encode(pk));
+    println!("Pairing URI: {uri}");
+    let w=qr.width();
+    for y in 0..w{
+        print!("  ");
+        for x in 0..w{
+            print!("{}",if qr[(x,y)]==qrcode::Color::Dark {"██"}else{"  "});
+        }
+        println!();
+    }
+    Ok(())
+}
+fn put(stream:&mut TcpStream,data:&[u8])->Result<()>{
+    if data.is_empty()||data.len()>MAX_FRAME{bail!("Frame length invalid")}
+    stream.write_all(&(data.len() as u16).to_be_bytes())?;
+    stream.write_all(data)?;stream.flush()?;Ok(())
+}
+fn get(stream:&mut TcpStream)->Result<Vec<u8>>{
+    let mut head=[0u8;2];stream.read_exact(&mut head)?;
+    let n=u16::from_be_bytes(head) as usize;
+    if n==0||n>MAX_FRAME{bail!("Invalid frame size")}
+    let mut result=vec![0;n];stream.read_exact(&mut result)?;Ok(result)
+}
+fn send_encrypted(sock:&mut TcpStream,noise:&mut TransportState,data:&[u8])->Result<()>{
+    if data.len()>CHUNK{bail!("Too much encrypted data")}
+    let mut ciphertext=vec![0u8;data.len()+16];
+    let n=noise.write_message(data,&mut ciphertext)?;
+    put(sock,&ciphertext[..n])
+}
+fn receive_encrypted(sock:&mut TcpStream,noise:&mut TransportState)->Result<Vec<u8>>{
+    let frame=get(sock)?;
+    let mut decoded=vec![0u8;frame.len()];
+    let n=noise.read_message(&frame,&mut decoded)?;
+    decoded.truncate(n);Ok(decoded)
+}
+fn valid_call(c:&Call)->Result<()>{
+    if c.method!="GET"&&c.method!="POST"{bail!("Unsupported method")}
+    if c.path.len()>2048||!c.path.starts_with("/api/v1/")||c.path.contains("..")||
+        c.path.contains("//")||c.path.contains('\\')||c.path.contains('#')||c.path.contains('@')||
+        c.path.to_ascii_lowercase().contains("%2f")||c.path.to_ascii_lowercase().contains("%2e")||
+        !c.path.bytes().all(|b|b.is_ascii_alphanumeric()||b"/?=&_%:.-+".contains(&b)){
+        bail!("Invalid API path")
+    }
+    if c.method=="GET"&&c.body.is_some(){bail!("Unexpected GET body")}
+    if let Some(t)=&c.token{
+        if t.len()!=43||!t.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
+            bail!("Invalid bearer token")
+        }
+    }
+    // No tunneled web cookies, no user-supplied HTTP host, URL, headers or redirects.
+    Ok(())
+}
+fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
+    valid_call(&c)?;
+    let _=rustls::crypto::ring::default_provider().install_default();
+    let ca=reqwest::Certificate::from_pem(&fs::read(cert)?)?;
+    let client=Client::builder().https_only(true).no_proxy().redirect(Policy::none())
+        .retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(35)).add_root_certificate(ca).build()?;
+    let url=format!("https://127.0.0.1:{port}{}",c.path);
+    let method=Method::from_bytes(c.method.as_bytes())?;
+    let mut req=client.request(method,&url);
+    if let Some(token)=c.token{req=req.bearer_auth(token);}
+    if c.method=="POST"{
+        let body=c.body.unwrap_or(serde_json::json!({}));
+        if body.to_string().len()>8192{bail!("Request body too large")}
+        req=req.header("X-Tuya-Request","1").json(&body);
+    }
+    let mut resp=req.send().context("Cannot reach authenticated local TuyaServer API")?;
+    let status=resp.status().as_u16();
+    let ty=resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v|v.to_str().ok()).unwrap_or("application/octet-stream").to_owned();
+    if ty.len()>120{bail!("Invalid content-type")}
+    if resp.content_length().is_some_and(|n|n>MAX_RESPONSE as u64){bail!("API response too large")}
+    let mut output=Vec::new();
+    (&mut resp).take((MAX_RESPONSE+1) as u64).read_to_end(&mut output)?;
+    if output.len()>MAX_RESPONSE{bail!("API response exceeds size limit")}
+    Ok((status,ty,output))
+}
+fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16)->Result<()>{
+    sock.set_read_timeout(Some(Duration::from_secs(40)))?;
+    sock.set_write_timeout(Some(Duration::from_secs(40)))?;
+    let mut hs=noise_pairing::responder(secret)?;
+    let mut plain=vec![0u8;MAX_FRAME];
+    let msg=get(&mut sock)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
+    let mut ciphertext=vec![0u8;MAX_FRAME];
+    let n=hs.write_message(&[],&mut ciphertext)?;
+    put(&mut sock,&ciphertext[..n])?;
+    let msg=get(&mut sock)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
+    let mut transport=noise_pairing::complete_authenticated(hs,clients)?;
+    let request=receive_encrypted(&mut sock,&mut transport)?;
+    if request.len()>8192{bail!("Request exceeds limit")}
+    let c:Call=serde_json::from_slice(&request)?;
+    let (status,content_type,body)=execute(c,cert,backend)?;
+    let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len()})?;
+    send_encrypted(&mut sock,&mut transport,&header)?;
+    for bytes in body.chunks(CHUNK){send_encrypted(&mut sock,&mut transport,bytes)?;}
+    Ok(())
+}
+fn serve(dir:&Path,port:u16,backend:u16,cert:&Path)->Result<()>{
+    if port==0||port==backend||backend==0{bail!("Port configuration invalid")}
+    let secret=load_secret(dir)?;let _=load_public(dir)?;
+    let clients=load_clients(dir)?;
+    // An empty allowlist is safe: every handshake is rejected until enrollment.
+    if !cert.is_file(){bail!("Local HTTPS certificate missing")}
+    // Expose only encrypted Noise handshakes. The HTTP API stays on localhost HTTPS.
+    let address=format!("0.0.0.0:{port}");
+    let listener=TcpListener::bind(&address)?;
+    println!("Noise gateway serving on {address} with {} enrolled device(s)",clients.len());
+    let active=Arc::new(AtomicUsize::new(0));
+    for incoming in listener.incoming(){
+        let sock=match incoming{Ok(s)=>s,Err(_)=>continue};
+        if active.fetch_add(1,Ordering::AcqRel)>=MAX_CLIENTS{
+            active.fetch_sub(1,Ordering::AcqRel);
+            drop(sock);continue
+        }
+        let dir=dir.to_path_buf();
+        let cert=cert.to_path_buf();
+        let state=active.clone();
+        let id=secret;
+        std::thread::spawn(move||{
+            let result=load_clients(&dir).and_then(|keys|handle(sock,&id,&keys,&cert,backend));
+            if let Err(err)=result{eprintln!("Noise connection rejected: {}",err);}
+            state.fetch_sub(1,Ordering::AcqRel);
+        });
+    }
+    Ok(())
+}
+fn run()->Result<()>{
+    let args=std::env::args().collect::<Vec<_>>();
+    if args.len()==2&&args[1]=="--version"{println!("{}",env!("CARGO_PKG_VERSION"));return Ok(())}
+    let dir=root()?;
+    match args.get(1).map(|s|s.as_str()){
+        Some("init") if args.len()==2=>{
+            ensure_private_dir(&dir)?;
+            if dir.join("server.key").exists()||dir.join("server.pub").exists(){bail!("Identity exists; refusing overwrite")}
+            let id=noise_pairing::generate_identity()?;
+            safe_write_new(&dir.join("server.key"),&format!("{}\n",hex::encode(id.private)))?;
+            safe_write_new(&dir.join("server.pub"),&format!("{}\n",hex::encode(id.public)))?;
+            println!("New Noise identity created locally; server public key available via show")
+        }
+        Some("show") if args.len()==3||args.len()==4=>{
+            ensure_private_dir(&dir)?;
+            let port=args.get(3).map(|s|s.parse()).transpose()?.unwrap_or(DEFAULT_PORT);
+            show_qr(&dir,&args[2],port)?
+        }
+        Some("enroll") if args.len()==3=>{
+            ensure_private_dir(&dir)?;let _=load_secret(&dir)?;
+            change_client(&dir,decode(&args[2])?,true)?
+        }
+        Some("revoke") if args.len()==3=>{
+            ensure_private_dir(&dir)?;change_client(&dir,decode(&args[2])?,false)?
+        }
+        Some("list") if args.len()==2=>{
+            ensure_private_dir(&dir)?;
+            for key in load_clients(&dir)?{println!("{}",hex::encode(key))}
+        }
+        Some("serve") if (2..=3).contains(&args.len())=>{
+            ensure_private_dir(&dir)?;
+            let port=args.get(2).map(|s|s.parse()).transpose()?.unwrap_or(DEFAULT_PORT);
+            let backend=std::env::var("TUYA_NOISE_BACKEND_PORT").unwrap_or_else(|_|"8080".into()).parse()?;
+            let cert=std::env::var_os("TUYA_NOISE_LOCAL_CERT").map(PathBuf::from)
+                .unwrap_or(PathBuf::from(std::env::var_os("HOME").context("HOME missing")?)
+                .join(".local/share/tuyaserver-rust-production/cert.pem"));
+            serve(&dir,port,backend,&cert)?
+        }
+        _=>bail!("Usage: tuyaserver_noise init | show <hostname> [port] | enroll <client-public-hex> | revoke <client-public-hex> | list | serve [port] | --version")
+    }
+    Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("TuyaServer Noise: {e:#}");std::process::exit(1)}}

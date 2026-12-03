@@ -8,6 +8,10 @@ public final class ServerAddressTest {
   for(String s:new String[]{"http://home.example","https://u:p@home.example","https://home.example/a","https://home.example?q=x","https://home.example#x","https://home.example:65536","https://home.example:0","file:///tmp/x","https://","https://home.example\\evil"}){
    try{ServerAddress.normalize(s);throw new AssertionError("accepted "+s);}catch(IllegalArgumentException expected){}
   }
-  System.out.println("HTTPS address validation PASS");
+  if(!ServerAddress.normalize("noise://home.example:8181").equals("noise://home.example:8181"))throw new AssertionError("noise URI");
+  for(String s:new String[]{"noise://home.example","noise://home.example:0","noise://user@home.example:8181","noise://home.example:8181/path"}){
+   try{ServerAddress.normalize(s);throw new AssertionError("accepted "+s);}catch(IllegalArgumentException expected){}
+  }
+  System.out.println("HTTPS and Noise address validation PASS");
  }
 }

@@ -1,5 +1,6 @@
 package org.tuyaserver.mobile;
 import java.net.*;
+import android.content.Context;
 import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -7,7 +8,12 @@ import org.json.*;
 
 final class Api {
  final String base;
- Api(String address)throws Exception{base=ServerAddress.normalize(address);}
+ final NoiseStore noise;
+ Api(String address, Context context)throws Exception{
+  base=ServerAddress.normalize(address);
+  noise=base.startsWith("noise://")?new NoiseStore(context):null;
+  if(noise!=null){NoiseStore.Profile profile=noise.getFor(base);profile.clearSecret();}
+ }
  static final class Failure extends Exception {
   final int status;
   Failure(int s){super(s==401?"Сессия истекла":s==403?"Недостаточно прав":s==409?"Состояние изменилось или сервер занят":s==429?"Слишком много запросов":"Ошибка сервера: "+s);status=s;}
@@ -16,6 +22,14 @@ final class Api {
  JSONObject post(String path,String token,JSONObject data)throws Exception{return request(path,token,data);}
  byte[] cameraFrame(String id,String token)throws Exception{
   if(id==null||!id.matches("[a-zA-Z0-9_-]{1,128}")||token==null)throw new IllegalArgumentException("Invalid camera");
+  if(noise!=null){
+   NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1/frigate/cameras/"+id+"/frame",token,null,2*1024*1024);
+   if(r.status!=200)throw new Failure(r.status);
+   if(!r.type.split(";")[0].trim().equalsIgnoreCase("image/jpeg"))throw new IOException("Image type");
+   byte[] data=r.body;
+   if(data.length<4||(data[0]&255)!=255||(data[1]&255)!=216||(data[data.length-2]&255)!=255||(data[data.length-1]&255)!=217)throw new IOException("Image format");
+   return data;
+  }
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1/frigate/cameras/"+id+"/frame").openConnection(Proxy.NO_PROXY);
   try{
    c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(8000);c.setUseCaches(false);
@@ -27,6 +41,12 @@ final class Api {
  }
  private JSONObject request(String path,String token,JSONObject body)throws Exception {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
+  if(noise!=null){
+   NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1"+path,token,body,4*1024*1024);
+   if(r.status!=200)throw new Failure(r.status);
+   if(!r.type.split(";")[0].trim().equalsIgnoreCase("application/json"))throw new IOException("Invalid JSON type");
+   return new JSONObject(new String(r.body,StandardCharsets.UTF_8));
+  }
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
    

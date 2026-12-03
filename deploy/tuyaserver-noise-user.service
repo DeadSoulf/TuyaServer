@@ -1,0 +1,22 @@
+[Unit]
+Description=TuyaServer authenticated Noise XK mobile gateway
+After=network.target tuyaserver.service
+Wants=tuyaserver.service
+
+[Service]
+Type=simple
+Environment=TUYA_NOISE_BACKEND_PORT=8080
+ExecStart=%h/.local/share/tuyaserver-noise/tuyaserver-noise serve 8181
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/tuyaserver-noise
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=2048
+UMask=0077
+
+[Install]
+WantedBy=default.target

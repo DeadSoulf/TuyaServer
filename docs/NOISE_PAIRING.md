@@ -1,52 +1,95 @@
-# Certificate-free encrypted transport: implementation status
+# TuyaServer — зашифрованное подключение Android без TLS-сертификата
 
-## Security invariant
+## Принцип
 
-Never disable HTTPS certificate verification on the existing public
-TuyaServer/Android channel to "make it work". This migration must be
-**fail closed** until a second, authenticated transport is proven end-to-end.
+Клиент Android 0.5.15+ и отдельный серверный процесс tuyaserver_noise
+используют Noise_XK_25519_ChaChaPoly_SHA256. При первом сопряжении Android
+получает публичный ключ сервера из QR-кода, показанного **на доверенной
+консоли самого сервера**. Для каждой сессии вырабатываются новые ключи.
+Зашифрованный канал передаёт мобильные запросы в штатный API TuyaServer
+через внутреннее HTTPS-подключение к 127.0.0.1:8080; права и пароль
+проверяются как прежде. **Android не нуждается в TLS-сертификате.**
 
-Rust already depends on the audited Noise library (\`snow = 0.10.0\`).
-The prototype in \`rust-core/src/noise_pairing.rs\` uses
-\`Noise_XK_25519_ChaChaPoly_SHA256\` with an application-specific prologue.
-The Android client would use the same Noise protocol, with its static private
-identity in Android Keystore-protected storage and the server's public key
-verified via an out-of-band QR pairing step.
+Веб-интерфейс продолжает работать по HTTPS. Удалять его локальный
+сертификат сейчас нельзя: он требуется серверному API и браузеру.
+Для защищённого браузерного доступа без управления сертификатами
+можно использовать WireGuard.
 
-A completed Noise handshake alone is not authorization: the server must
-reject every un-enrolled client public key, THEN enforce existing user login,
-roles, device ACL, request freshness and confirmation. Existing browser
-and Android TLS endpoints must remain functional during migration.
+## Установка (пользователь texnik, не root)
 
-## Remaining production work
+Доступный релиз: https://github.com/DeadSoulf/TuyaServer/releases
 
-1. Build and test a strict length-framed Noise TCP listener and corresponding
-   Android transport, with interop tests from two independent libraries.
-2. Generate/store one server static identity privately (0600). Do not place
-   it in git, releases, logs, or an untrusted first-connect response.
-3. Add authenticated one-use enrollment with administrator approval,
-   QR verification, key revocation and secure key rotation.
-4. Enforce limits on frame sizes, outstanding requests, concurrent handshakes,
-   timeouts, sequence/replay rejection, connection lifetime and audit logging.
-5. Put the legacy authenticated API behind the new encrypted transport,
-   with all normal authorization and command confirmations still enforced.
-6. For the **web browser**, serve trusted application code over HTTPS or
-   have clients use a VPN such as WireGuard. Ordinary HTTP fetched from
-   the Internet cannot authenticate the JavaScript and is not made safe
-   by encrypting payloads within that JavaScript.
-7. Test real Android app compatibility, invalid QR, stolen/expired keys,
-   MITM, replay, network recovery, privacy, backup/restore and fail-closed
-   downgrade protection. Only then consider disabling public TLS exposure.
+Скачайте для своей архитектуры x86_64/aarch64 три файла релиза
+v1.1.18 или новее (они подписаны существующим ключом выпусков):
 
-No production traffic is served over this prototype. The static keys are
-NOT yet generated or published, and this module does not change deployment.
+- tuyaserver-noise-linux-АРХИТЕКТУРА
+- tuyaserver-noise-linux-АРХИТЕКТУРА.sha256
+- tuyaserver-noise-linux-АРХИТЕКТУРА.sig
 
-## Alternatives
+В клоне репозитория выполните:
 
-WireGuard itself uses an established, certificate-free Noise-based protocol
-with X25519 and ChaCha20-Poly1305, handles rekeying/replay protection and
-supports Android QR import. It is the simpler choice for protecting web UI
-traffic too, provided the **endpoint is the TuyaServer machine** and the
-application is accessible only inside that tunnel. In Proxmox LXC,
-setup requires administrative privileges for tunnel interface/network
-configuration and a reachable UDP endpoint.
+    bash deploy/install-noise-gateway-user.sh /путь/к/бинарнику /путь/к/.sha256 /путь/к/.sig
+
+Скрипт проверяет SHA-256, подпись Ed25519, версию и архитектуру,
+устанавливает шлюз в ~/.local/share/tuyaserver-noise и не меняет
+работающую службу TuyaServer.
+
+Затем однократно:
+
+    ~/.local/share/tuyaserver-noise/tuyaserver-noise init
+    ~/.local/share/tuyaserver-noise/tuyaserver-noise show LAN_HOST 8181
+
+Команда show выводит QR-код с публичным ключом, адресом и портом.
+Для доступа из Интернета укажите вместо LAN-адреса публичный домен,
+после чего настройте на роутере перенаправление TCP 8181 на адрес
+контейнера TuyaServer; отдельные сертификаты на домене не нужны.
+
+В приложении Android выберите «Сопрячь сервер по QR», проверьте
+публичный ключ и подтвердите. Сканировать можно камерой, которая
+открывает ссылку в приложении, либо вставить текст QR вручную.
+Приложение выдаст публичный ключ телефона (64 шестнадцатеричных символа).
+
+Разрешите это устройство на **консоли сервера**:
+
+    ~/.local/share/tuyaserver-noise/tuyaserver-noise enroll ПУБЛИЧНЫЙ_КЛЮЧ_ТЕЛЕФОНА
+
+Чтобы запустить постоянный процесс от обычного пользователя:
+
+    mkdir -p ~/.config/systemd/user
+    cp deploy/tuyaserver-noise-user.service ~/.config/systemd/user/tuyaserver-noise.service
+    systemctl --user daemon-reload
+    systemctl --user enable --now tuyaserver-noise
+    systemctl --user status tuyaserver-noise --no-pager
+
+После сопряжения Android показывает адрес noise://HOST:8181. Введите
+обычный логин и пароль TuyaServer, затем при желании установите PIN и
+биометрию. При ошибке нового канала приложение **не переключается**
+на открытый HTTP, не отправляет пароль через незашифрованный сокет.
+
+Для отзыва доступа телефона на сервере:
+
+    ~/.local/share/tuyaserver-noise/tuyaserver-noise revoke ПУБЛИЧНЫЙ_КЛЮЧ_ТЕЛЕФОНА
+
+При потере телефона выполните отзыв на сервере, даже если удалили ключ
+только на телефоне. Для просмотра действующих ключей есть команда list.
+
+## Ограничения и безопасность
+
+- Ключ сервера хранится только в приватной папке пользователя с правами 0700,
+  секретный файл имеет права 0600. Никогда не публикуйте эти ключи.
+- Регистрация телефона допускается только вручную владельцем сервера.
+- Каждый запрос дополнительно проходит проверку логина, роли, прав ACL
+  и подтверждений команд в штатном API.
+- Шлюз принимает только API /api/v1, методы GET и POST, ограниченные размеры
+  запросов, ответов и кадров; нет перенаправлений или открытого HTTP-прокси.
+- Параллельные соединения ограничены, повторные сообщения в одной
+  сессии отклоняются криптографически.
+- Новое приложение и новый шлюз не выключают существующее HTTPS-подключение.
+- Встроенная камера Android не декодирует QR самостоятельно:
+  внешняя камера/сканер должна открыть специальную ссылку, либо
+  можно вставить текст QR вручную.
+- Веб-интерфейс с JavaScript нельзя безопасно загрузить через
+  общедоступный HTTP, даже если сами API-пакеты шифруются отдельно.
+
+Реальный доступ с телефона, перенаправление порта роутера и разрешение
+публичного ключа телефона должны быть подтверждены владельцем.

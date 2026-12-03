@@ -1,0 +1,90 @@
+package org.tuyaserver.mobile;
+
+import com.southernstorm.noise.protocol.CipherStatePair;
+import com.southernstorm.noise.protocol.HandshakeState;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.regex.*;
+
+/** JVM cross-language regression for the opt-in Noise -> TuyaServer API gateway. */
+public final class NoiseGatewayClientTest {
+ private static byte[] serverPrivate=new byte[32],clientPrivate=new byte[32];
+ static {Arrays.fill(serverPrivate,(byte)0x42);Arrays.fill(clientPrivate,(byte)0x57);}
+ static byte[] pub(byte[] secret)throws Exception{
+  HandshakeState h=NoisePairing.accept(secret);
+  byte[] key=new byte[32];h.getLocalKeyPair().getPublicKey(key,0);h.destroy();return key;
+ }
+ static String hex(byte[] bytes){
+  StringBuilder b=new StringBuilder();
+  for(byte v:bytes)b.append(String.format(Locale.ROOT,"%02x",v&255));
+  return b.toString();
+ }
+ static void send(DataOutputStream o,byte[] bytes,int len)throws Exception{
+  if(len<1||len>32768)throw new IOException("frame invalid");
+  o.writeShort(len);o.write(bytes,0,len);o.flush();
+ }
+ static int read(DataInputStream i,byte[] bytes)throws Exception{
+  int len=i.readUnsignedShort();if(len<1||len>32768)throw new IOException("frame invalid");
+  i.readFully(bytes,0,len);return len;
+ }
+ static void encryptedSend(DataOutputStream o,CipherStatePair c,String value)throws Exception{
+  byte[] plain=value.getBytes(StandardCharsets.UTF_8),encrypted=new byte[plain.length+16];
+  int n=c.getSender().encryptWithAd(null,plain,0,encrypted,0,plain.length);
+  send(o,encrypted,n);
+ }
+ static byte[] encryptedRead(DataInputStream i,CipherStatePair c)throws Exception{
+  byte[] encrypted=new byte[32768],plain=new byte[32768];
+  int size=read(i,encrypted),len=c.getReceiver().decryptWithAd(null,encrypted,0,plain,0,size);
+  return Arrays.copyOf(plain,len);
+ }
+ static int numeric(String json,String field){
+  Matcher m=Pattern.compile("\""+field+"\"\\s*:\\s*(\\d+)").matcher(json);
+  if(!m.find())throw new AssertionError("Missing field "+field+" in "+json);
+  return Integer.parseInt(m.group(1));
+ }
+ static void check(String apiPath,boolean expectSuccess,byte[] secret)throws Exception{
+  try(Socket sock=new Socket()){
+   sock.connect(new InetSocketAddress("127.0.0.1",8181),5000);
+   sock.setSoTimeout(8000);
+   DataInputStream in=new DataInputStream(sock.getInputStream());
+   DataOutputStream out=new DataOutputStream(sock.getOutputStream());
+   HandshakeState hs=NoisePairing.initiate(secret,pub(serverPrivate));
+   CipherStatePair transport=null;
+   try {
+    byte[] frame=new byte[32768],plain=new byte[32768],empty=new byte[0];
+    int n=hs.writeMessage(frame,0,empty,0,0);send(out,frame,n);
+    n=read(in,frame);if(hs.readMessage(frame,0,n,plain,0)!=0)throw new AssertionError();
+    n=hs.writeMessage(frame,0,empty,0,0);send(out,frame,n);
+    transport=hs.split();
+    encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\"}");
+    if(!expectSuccess){
+     try{encryptedRead(in,transport);throw new AssertionError("Rejected request was answered");}
+     catch(EOFException expected){}
+     return;
+    }
+    String meta=new String(encryptedRead(in,transport),StandardCharsets.UTF_8);
+    if(numeric(meta,"status")!=200)throw new AssertionError("Gateway status "+meta);
+    int length=numeric(meta,"length");
+    if(length<1||length>4096)throw new AssertionError("Response size invalid");
+    ByteArrayOutputStream data=new ByteArrayOutputStream();
+    while(data.size()<length)data.write(encryptedRead(in,transport));
+    if(data.size()!=length)throw new AssertionError("Response fragmented incorrectly");
+    String body=data.toString("UTF-8");
+    if(!body.contains("\"status\":\"ok\"")||!body.contains("\"api_version\":1"))
+     throw new AssertionError("Unexpected API response "+body);
+   }finally{if(transport!=null)transport.destroy();hs.destroy();}
+  }
+ }
+ public static void main(String[] args)throws Exception{
+  if(args.length==1&&args[0].equals("keys")){
+   System.out.println(hex(serverPrivate));System.out.println(hex(pub(clientPrivate)));System.out.println(hex(pub(serverPrivate)));return;
+  }
+  check("/api/v1/health",true,clientPrivate);
+  check("/not-a-real-api",false,clientPrivate);
+  byte[] unknown=new byte[32];Arrays.fill(unknown,(byte)0x31);
+  check("/api/v1/health",false,unknown);
+  System.out.println("Noise gateway API, path filtering and client authorization PASS");
+ }
+}

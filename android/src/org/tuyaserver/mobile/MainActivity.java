@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
  static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
- Api api;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
+ Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
@@ -34,7 +34,56 @@ public final class MainActivity extends Activity {
  int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);entryScreen("");}
+ @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
+ @Override protected void onNewIntent(android.content.Intent intent){
+  super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
+ }
+ void applyNoiseIntent(android.content.Intent intent){
+  if(intent==null||intent.getData()==null||!"tuya-noise".equals(intent.getData().getScheme()))return;
+  showNoisePairingConfirm(intent.getDataString());
+ }
+ void showNoisePairingEntry(){
+  EditText code=new EditText(this);
+  code.setSingleLine(false);code.setMaxLines(4);code.setTextSize(13);
+  code.setHint("tuya-noise://pair?host=...&port=8181&key=...");
+  code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
+  new AlertDialog.Builder(this).setTitle("Подключение без сертификата")
+    .setMessage("Сканируйте QR-код доверенного TuyaServer и откройте его в приложении. Или вставьте сюда текст из QR. Ключ сервера нужно сверить с экраном собственного сервера.")
+    .setView(code).setNegativeButton("Отмена",null)
+    .setPositiveButton("Проверить", (dialog,which)->showNoisePairingConfirm(code.getText().toString())).show();
+ }
+ void showNoisePairingConfirm(String qr){
+  try{
+   NoiseStore.Pairing p=NoiseStore.parseQr(qr);
+   new AlertDialog.Builder(this).setTitle("Проверка ключа TuyaServer")
+    .setMessage("Сервер: "+p.address+"\n\nПубличный ключ сервера:\n"+p.serverKeyHex+
+      "\n\nСравните этот ключ с ключом на доверенной консоли сервера. " +
+      "При подтверждении заменится прежнее сопряжение и потребуется снова войти.")
+    .setNegativeButton("Отмена",null)
+    .setPositiveButton("Подтверждаю", (dialog,which)->{
+      try{
+       String publicKey=noiseStore.pair(qr);
+       String address=noiseStore.pairedAddress();
+       getPreferences(0).edit().putString("address",address).apply();
+       vault.clear();
+       loginScreen("Защищённый канал настроен. Зарегистрируйте публичный ключ телефона на сервере.");
+       new AlertDialog.Builder(this).setTitle("Зарегистрируйте телефон на сервере")
+        .setMessage("На консоли TuyaServer выполните:\n" +
+          "tuyaserver-noise enroll "+publicKey+
+          "\n\nКлюч телефона публичный, но его регистрация разрешает подключение. После регистрации введите логин и пароль.")
+        .setNeutralButton("Копировать ключ",(di,w)->{
+          android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+          cb.setPrimaryClip(android.content.ClipData.newPlainText("Noise client public key",publicKey));
+        }).setPositiveButton("Понятно",null).show();
+      }catch(Exception e){
+       new AlertDialog.Builder(this).setTitle("Сопряжение не удалось").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
+      }
+    }).show();
+  }catch(Exception e){
+   new AlertDialog.Builder(this).setTitle("Некорректный QR-код").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
+  }
+ }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
@@ -51,7 +100,7 @@ public final class MainActivity extends Activity {
   status=text("",14,MUTED);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
  }
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
- void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"));String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
+ void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
  void pinScreen(String message){generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
  void loginScreen(String message){generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
@@ -68,7 +117,7 @@ public final class MainActivity extends Activity {
    }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
   });
  }
- String error(Exception e){if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к его сертификату. Для локального сервера установите доверенный CA в Android.";return "Нет связи или несовместимый ответ сервера.";}
+ String error(Exception e){if(e instanceof SecurityException)return "Не удалось подтвердить ключ зашифрованного подключения: "+e.getMessage();if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к его сертификату. Для локального сервера установите доверенный CA в Android.";return "Нет связи или несовместимый ответ сервера.";}
  GradientDrawable surface(boolean inset){
   GradientDrawable g=new GradientDrawable();g.setColor(inset?BG:CARD);
   g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
@@ -463,7 +512,14 @@ public final class MainActivity extends Activity {
 
  void renderEvents(){JSONArray a=arr(extra,"events");LinearLayout c=card("Последние события");if(a.length()==0)caption(c,extra==null?"Загрузка…":"Нет событий");for(int i=0;i<a.length();i++){JSONObject e=a.optJSONObject(i);if(e!=null){caption(c,val(e,"ts"));c.addView(text(val(e,"message"),15,TEXT));}}}
  void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");}
- void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
+ void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
+   caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
+   c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
+    .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")
+    .setNegativeButton("Отмена",null).setPositiveButton("Отвязать",(d,w)->{
+      noiseStore.unlink();vault.clear();logoutLocalNoise();
+    }).show()));
+  }caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
  void writeMetadata(String path,JSONObject body,Runnable after){
   if(busy||token==null)return;Api a=api;String t=token;
   request(()->a.post(path,t,body),()->{if(after!=null)after.run();status.setText("Сохранено на сервере");load();},false);
@@ -481,5 +537,6 @@ public final class MainActivity extends Activity {
  void checkUpdate(boolean manual){updateScreen.check(manual);}
  void downloadUpdate(AppUpdate.Release release){updateScreen.download(release);}
  void lockNow(){if(busy||token==null)return;Api a=api;String t=token;entryScreen("");executor.execute(()->{try{a.post("/auth/logout",t,new JSONObject());}catch(Exception ignored){}});}
+ void logoutLocalNoise(){token=null;api=null;loginScreen("Ключ Noise удалён с телефона");}
  void logout(){if(busy)return;Api a=api;String t=token;vault.clear();loginScreen("Выход выполнен на телефоне");executor.execute(()->{try{a.post("/auth/logout",t,new JSONObject());}catch(Exception ignored){}});}
 }
