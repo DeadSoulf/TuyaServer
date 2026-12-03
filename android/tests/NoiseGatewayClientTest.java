@@ -61,7 +61,9 @@ public final class NoiseGatewayClientTest {
     encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\"}");
     if(!expectSuccess){
      try{encryptedRead(in,transport);throw new AssertionError("Rejected request was answered");}
-     catch(EOFException expected){}
+     catch(EOFException | java.net.SocketException expected){
+      // A rejected Noise handshake may close with EOF or TCP reset, depending on OS.
+     }
      return;
     }
     String meta=new String(encryptedRead(in,transport),StandardCharsets.UTF_8);
