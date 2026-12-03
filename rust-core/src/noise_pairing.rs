@@ -19,7 +19,7 @@ pub fn initiator(client_private: &[u8], server_public: &[u8]) -> Result<Handshak
     if client_private.len()!=KEY_SIZE || server_public.len()!=KEY_SIZE {
         bail!("invalid Noise identity length");
     }
-    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(client_private)?.remote_public_key(server_public).build_initiator()?)
+    Ok(Builder::new(PROTOCOL.parse::<NoiseParams>()?).prologue(PROLOGUE)?.local_private_key(client_private)?.remote_public_key(server_public)?.build_initiator()?)
 }
 /// The server identity must be generated only once and protected at rest.
 pub fn responder(server_private: &[u8]) -> Result<HandshakeState> {
@@ -85,7 +85,7 @@ mod tests {
         let (a,b,_c,_s)=handshake()?;
         assert!(complete_authenticated(b,&[]).is_err());
         let mut client=a.into_transport_mode()?;
-        let (a,b,c,_s)=handshake()?;
+        let (_a,b,_c,_s)=handshake()?;
         let allowed=[[0xffu8;KEY_SIZE]];
         assert!(complete_authenticated(b,&allowed).is_err());
         let (a,b,c,_s)=handshake()?;
