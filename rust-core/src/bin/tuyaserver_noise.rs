@@ -2,13 +2,12 @@
 //! Android verifies the server static public key out of band. Existing HTTP ACLs
 //! and authorization stay authoritative. This is NOT a general-purpose proxy.
 use anyhow::{anyhow,bail,Context,Result};
-use reqwest::{blocking::Client,Method,redirect::Policy};
 use serde::{Deserialize,Serialize};
 use snow::TransportState;
 use std::{
     fs::{self,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream},
     os::unix::fs::{OpenOptionsExt,PermissionsExt},
-    path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},Arc},
+    path::{Path,PathBuf},process::{Command,Stdio},sync::{atomic::{AtomicUsize,Ordering},Arc},
     time::Duration,
 };
 use tuyaserver_core::noise_pairing::{self,KEY_SIZE};
@@ -155,32 +154,77 @@ fn valid_call(c:&Call)->Result<()>{
     // No tunneled web cookies, no user-supplied HTTP host, URL, headers or redirects.
     Ok(())
 }
+struct PrivateResponse(PathBuf);
+impl Drop for PrivateResponse {
+    fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}
+}
+fn response_directory()->Result<PrivateResponse>{
+    let mut nonce=[0u8;16];getrandom::getrandom(&mut nonce)?;
+    let dir=std::env::temp_dir().join(format!("tuya-noise-{}",hex::encode(nonce)));
+    fs::create_dir(&dir)?;
+    fs::set_permissions(&dir,fs::Permissions::from_mode(0o700))?;
+    Ok(PrivateResponse(dir))
+}
 fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
     valid_call(&c)?;
-    let _=rustls::crypto::ring::default_provider().install_default();
-    let ca=reqwest::Certificate::from_pem(&fs::read(cert)?)?;
-    let client=Client::builder().https_only(true).no_proxy().redirect(Policy::none())
-        .retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(35)).add_root_certificate(ca).build()?;
+    // Existing TuyaServer uses an older self-signed local CA:TRUE leaf.
+    // Curl's pinned --cacert validation supports that deployment. The
+    // request target is fixed at 127.0.0.1 and never comes from the client.
+    let work=response_directory()?;
+    let headers=work.0.join("headers");
+    let reply=work.0.join("reply");
     let url=format!("https://127.0.0.1:{port}{}",c.path);
-    let method=Method::from_bytes(c.method.as_bytes())?;
-    let mut req=client.request(method,&url);
-    if let Some(token)=c.token{req=req.bearer_auth(token);}
-    if c.method=="POST"{
-        let body=c.body.unwrap_or(serde_json::json!({}));
-        if body.to_string().len()>8192{bail!("Request body too large")}
-        req=req.header("X-Tuya-Request","1").header("Content-Type","application/json").body(body.to_string());
+    let mut cmd=Command::new("/usr/bin/curl");
+    cmd.arg("-q").arg("--silent").arg("--show-error").arg("--globoff")
+        .arg("--noproxy").arg("*").arg("--proxy").arg("")
+        .arg("--proto").arg("=https").arg("--http1.1")
+        .arg("--cacert").arg(cert)
+        .arg("--connect-timeout").arg("3").arg("--max-time").arg("35")
+        .arg("--max-filesize").arg(MAX_RESPONSE.to_string())
+        .arg("--request").arg(&c.method)
+        .arg("--dump-header").arg(&headers)
+        .arg("--output").arg(&reply)
+        .arg("--write-out").arg("%{http_code}");
+    if let Some(token)=c.token {
+        // Never expose bearer tokens in /proc/<pid>/cmdline.
+        let auth_file=work.0.join("auth-header");
+        safe_write_new(&auth_file,&format!("Authorization: Bearer {token}\n"))?;
+        cmd.arg("--header").arg(format!("@{}",auth_file.display()));
     }
-    let mut resp=req.send().context("Cannot reach authenticated local TuyaServer API")?;
-    let status=resp.status().as_u16();
-    let ty=resp.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v|v.to_str().ok()).unwrap_or("application/octet-stream").to_owned();
-    if ty.len()>120{bail!("Invalid content-type")}
-    if resp.content_length().is_some_and(|n|n>MAX_RESPONSE as u64){bail!("API response too large")}
-    let mut output=Vec::new();
-    (&mut resp).take((MAX_RESPONSE+1) as u64).read_to_end(&mut output)?;
-    if output.len()>MAX_RESPONSE{bail!("API response exceeds size limit")}
-    Ok((status,ty,output))
+    let body=if c.method=="POST"{
+        let body=c.body.unwrap_or(serde_json::json!({})).to_string();
+        if body.len()>8192{bail!("Request body too large")}
+        cmd.arg("--header").arg("X-Tuya-Request: 1")
+            .arg("--header").arg("Content-Type: application/json")
+            .arg("--data-binary").arg("@-");
+        Some(body)
+    }else{None};
+    cmd.arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if body.is_some(){Stdio::piped()}else{Stdio::null()});
+    let mut child=cmd.spawn().context("Cannot spawn HTTPS verifier")?;
+    if let Some(bytes)=body {
+        let mut stdin=child.stdin.take().context("Missing verifier input pipe")?;
+        stdin.write_all(bytes.as_bytes())?;
+        drop(stdin);
+    }
+    let result=child.wait_with_output()?;
+    if !result.status.success(){
+        bail!("Cannot reach authenticated local TuyaServer API");
+    }
+    let status: u16=std::str::from_utf8(&result.stdout)?.trim().parse()?;
+    if !(100..=599).contains(&status){bail!("Invalid API status code")}
+    let contents=fs::read(&reply)?;
+    if contents.len()>MAX_RESPONSE{bail!("API response exceeds limit")}
+    let mut ty="application/octet-stream".to_string();
+    for line in String::from_utf8_lossy(&fs::read(&headers)?).lines(){
+        if let Some((name,value))=line.split_once(':'){
+            if name.eq_ignore_ascii_case("content-type"){
+                ty=value.trim().to_string();
+            }
+        }
+    }
+    if ty.len()>120{bail!("Invalid API content type")}
+    Ok((status,ty,contents))
 }
 fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16)->Result<()>{
     sock.set_read_timeout(Some(Duration::from_secs(40)))?;
