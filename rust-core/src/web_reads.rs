@@ -1,0 +1,121 @@
+//! Read-only web API, ACL projection and live-data freshness.
+use super::*;
+#[derive(Clone,Copy)]enum Read{Modules,Cost,Devices,Zigbee,Live,Favorites,Order,Preferences,Events,Users,Diagnostics,Energy,Climate,Yandex,Consumption}
+async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
+    work(app,move|app,db|{
+        // Session, role and resource projection all use a single SQLite read snapshot.
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=principal(app,&tx,&h)?.ok_or_else(unauth)?;
+        let policy=Policy::load(&tx,&u.username).map_err(internal)?;
+        if matches!(which,Read::Events|Read::Users|Read::Diagnostics)&&u.role!="admin"{return Err(denied())}
+        let value=match which{
+            Read::Modules=>crate::modules::catalog(u.role=="admin"),
+            Read::Cost=>mobile::cost_in(&tx,&policy,&u.username,jiff::Timestamp::now().as_second())?,
+            Read::Yandex=>cloud_admin::account(app,&tx,&u,&policy)?,
+            Read::Consumption=>mobile::consumption_in(&tx,&policy,jiff::Timestamp::now().as_second())?,
+            Read::Energy=>inventory::energy(&tx,&policy)?,
+            Read::Climate=>mobile::climate_in(app,&tx,&policy,&u.username)?,
+            Read::Devices=>live_wifi(app,&tx,&policy,&u.username)?,
+            Read::Zigbee=>live_zigbee(app,&tx,&policy,&u.username)?,
+            Read::Live=>json!({"wifi":live_wifi(app,&tx,&policy,&u.username)?,"zigbee":live_zigbee(app,&tx,&policy,&u.username)?}),
+            Read::Favorites=>{
+                let mut q=tx.prepare(if u.owner{"SELECT source FROM device_favorites WHERE ?1='admin' ORDER BY source"}else{"SELECT source FROM user_favorites WHERE username=?1 ORDER BY source"}).map_err(internal)?;
+                let rows=q.query_map([&u.username],|r|r.get::<_,String>(0)).map_err(internal)?;
+                let mut out=Vec::new();for row in rows{let s=row.map_err(internal)?;if policy.can_view(&s){out.push(s)}}
+                json!({"sources":out})
+            },
+            Read::Order=>{
+                let row:Option<(String,i64)>=tx.query_row("SELECT keys_json,revision FROM device_order WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+                let (s,revision)=row.unwrap_or(("[]".into(),0));let mut order:Vec<String>=serde_json::from_str(&s).map_err(internal)?;order.retain(|s|policy.can_view(s));json!({"order":order,"revision":revision})
+            },
+            Read::Preferences=>{
+                let mut q=tx.prepare("SELECT source,hidden_json,revision FROM card_preferences").map_err(internal)?;
+                let rows=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?))).map_err(internal)?;
+                let mut cards=serde_json::Map::new();
+                for row in rows{let(s,h,r)=row.map_err(internal)?;if policy.can_view(&s){let h=match h{Some(h)=>serde_json::to_value(serde_json::from_str::<Vec<String>>(&h).map_err(internal)?).map_err(internal)?,None=>Value::Null};cards.insert(s,json!({"hidden":h,"revision":r}));}}
+                json!({"cards":cards})
+            },
+            Read::Events=>{
+                let mut q=tx.prepare("SELECT ts,message FROM events ORDER BY id DESC LIMIT 100").map_err(internal)?;
+                let rows=q.query_map([],|r|Ok(json!({"ts":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?}))).map_err(internal)?;
+                json!(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?)
+            },
+            Read::Users=>{
+                let mut q=tx.prepare("SELECT username,role,enabled FROM users ORDER BY username").map_err(internal)?;
+                let mut users=vec![json!({"username":"admin","role":"admin","enabled":true,"owner":true})];
+                let rows=q.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"enabled":r.get::<_,i64>(2)?==1,"owner":false}))).map_err(internal)?;
+                users.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?);json!({"users":users})
+            },
+            Read::Diagnostics=>{
+                let check:String=tx.query_row("PRAGMA quick_check(1)",[],|r|r.get(0)).map_err(internal)?;
+                let count:i64=tx.query_row("SELECT count(*) FROM devices",[],|r|r.get(0)).map_err(internal)?;
+                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"devices":count,"tinytuya":"Rust preview","mode":"local","networks":[],"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone())),"manual_read_enabled":app.diagnostics.is_some(),"settings_write_enabled":app.admin_write&&app.writes_allowed()})
+            },
+        };
+        tx.commit().map_err(internal)?;Ok(Json(value))
+    }).await
+}
+macro_rules! handler{($name:ident,$v:ident)=>{pub(super) async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v).await}}}
+handler!(modules,Modules);handler!(cost,Cost);handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);handler!(yandex,Yandex);
+async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let user=principal(app,&tx,&h)?.ok_or_else(unauth)?;
+        let metric=q.metric.as_deref().unwrap_or(match domain{Domain::Energy=>"usage",Domain::Climate=>"temperature"});
+        let outcome=mobile::history_in(app,&tx,&user.username,domain,&q.did,metric,q.period.as_deref().unwrap_or("day")).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        match outcome{Outcome::Found(v)=>Ok(Json(v)),Outcome::Denied=>Err(denied()),Outcome::Invalid(s)=>Err(ApiError(StatusCode::BAD_REQUEST,s))}
+    }).await
+}
+pub(super) async fn energy_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<HistoryQuery>)->ApiResult{history(app,h,q,Domain::Energy).await}
+pub(super) async fn climate_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<HistoryQuery>)->ApiResult{history(app,h,q,Domain::Climate).await}
+// A snapshot never gains freshness merely because its timestamp is recent.
+// Only this process's polling observations can be advertised as current.
+pub(in crate::http) fn fresh(app:&App,c:&Connection,d:&Value,child:bool)->std::result::Result<bool,ApiError>{
+    let Some(start)=app.live_since else{return Ok(false)};
+    let now=jiff::Timestamp::now().as_second();
+    let source=d["source_key"].as_str().unwrap_or("");
+    let ok=if child{
+        let Some((g,n))=source.strip_prefix("zigbee:").and_then(|s|s.split_once('/'))else{return Ok(false)};
+        c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN zigbee_gateways g ON g.gateway_id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND n.online=1 AND n.read_result='ok' AND unixepoch(n.read_at) BETWEEN max(?3,?4-180) AND ?4 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?3,?4-180) AND ?4)",rusqlite::params![g,n,start,now],|r|r.get(0)).map_err(internal)?
+    }else{
+        let Some(id)=source.strip_prefix("wifi:")else{return Ok(false)};
+        c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?3-90) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0)).map_err(internal)?
+    };
+    Ok(ok)
+}
+pub(in crate::http) fn live_wifi(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
+    let mut v=inventory::wifi(c,p)?;
+    for d in v.as_array_mut().expect("array"){
+        let fresh=fresh(app,c,d,false)?;
+        d["profile"]["fresh"]=json!(fresh);
+        if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
+        if fresh&&d["profile"]["kind"]=="smart_meter"{
+            let now=jiff::Timestamp::now().as_second();
+            if let (Some(start),Some(id))=(app.live_since,d["id"].as_str()){
+                if let Some((ts,values))=crate::cache::phase_live(c,id,start,now).map_err(internal)?{
+                    d["profile"]["phase_ts"]=json!(ts);
+                    for ((dp,label,unit),value) in [("6.voltage","Напряжение","V"),("6.current","Ток","A"),("6.power","Мощность","W")].into_iter().zip(values){
+                        let metric=json!({"dp":dp,"label":label,"unit":unit,"value":value,"source_ts":ts});
+                        d["profile"]["metrics"].as_array_mut().expect("metrics").push(metric.clone());
+                        d["profile"]["summary_metrics"].as_array_mut().expect("summary").push(metric);
+                    }
+                }
+            }
+        }
+        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["profile"]["relay"].as_bool(),d["source_key"].as_str()){
+            d["pilot"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
+        }
+    }Ok(v)
+}
+pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
+    let mut v=inventory::zigbee(c,p)?;
+    for d in v["nodes"].as_array_mut().expect("array"){
+        let fresh=fresh(app,c,d,true)?;
+        d["profile"]["fresh"]=json!(fresh);
+        if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
+        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["dps"]["1"].as_bool(),d["source_key"].as_str()){
+            d["relay_control"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
+        }
+    }Ok(v)
+}

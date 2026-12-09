@@ -1,0 +1,126 @@
+//! Shared site plans and geometry validation.
+use super::*;
+use super::personal::prefs_visible;
+/* Shared administrator-only site plans. Geometry is metadata, not control authorization. */
+#[derive(Clone,Debug,serde::Serialize,Deserialize,PartialEq)]
+#[serde(deny_unknown_fields)]
+struct SiteObject{id:String,kind:String,name:String,x:f64,y:f64,w:f64,h:f64,angle:f64,fov:f64,range:f64,device:String,#[serde(default)]room:String}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::http) struct SiteSave{id:Option<i64>,revision:i64,name:String,objects:Vec<SiteObject>}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::http) struct SiteDelete{id:i64,revision:i64}
+fn site_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
+fn site_name(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.chars().count()<=100&&!s.chars().any(char::is_control)}
+fn site_shape(b:&SiteSave)->bool{
+    let mut ids=BTreeSet::new();
+    let rooms=b.objects.iter().filter(|o|o.kind=="room").map(|o|o.id.as_str()).collect::<BTreeSet<_>>();
+    b.revision>=0&&b.id.is_none_or(|v|v>0)&&site_name(&b.name)&&b.objects.len()<=300&&b.objects.iter().all(|o|{
+        site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"device"|"camera")&&
+        (-4000. ..=4000.).contains(&o.x)&&(-4000. ..=4000.).contains(&o.y)&&(20. ..=1000.).contains(&o.w)&&(20. ..=1000.).contains(&o.h)&&
+        (0. ..=359.).contains(&o.angle)&&(10. ..=180.).contains(&o.fov)&&(20. ..=600.).contains(&o.range)&&
+        (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)))&&
+        (o.room.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&rooms.contains(o.room.as_str()))
+    })
+}
+fn site_exists(c:&Connection)->Result<bool>{
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='obsidian_site_plans')",[],|r|r.get(0))?)
+}
+fn site_row(c:&Connection,id:i64)->Result<Option<(String,String,i64)>>{
+    if !site_exists(c)?{return Ok(None)}
+    Ok(c.query_row("SELECT name,objects_json,revision FROM obsidian_site_plans WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
+}
+fn site_store(c:&Connection,b:&SiteSave)->std::result::Result<Value,ApiError>{
+    if !site_shape(b){return Err(bad())}
+    let raw=serde_json::to_string(&b.objects).map_err(internal)?;
+    if raw.len()>240000{return Err(bad())}
+    c.execute_batch("CREATE TABLE IF NOT EXISTS obsidian_site_plans(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,objects_json TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0))").map_err(internal)?;
+    if let Some(id)=b.id{
+        let Some((name,old,rev))=site_row(c,id).map_err(internal)? else{return Err(conflict())};
+        if rev!=b.revision{return Err(conflict())}
+        if name==b.name&&old==raw{return Ok(json!({"id":id,"revision":rev}))}
+        let next=rev.checked_add(1).ok_or_else(bad)?;
+        if c.query_row("SELECT EXISTS(SELECT 1 FROM obsidian_site_plans WHERE name=?1 AND id<>?2)",params![b.name,id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(bad())}
+        c.execute("UPDATE obsidian_site_plans SET name=?2,objects_json=?3,revision=?4 WHERE id=?1 AND revision=?5",params![id,b.name,raw,next,rev]).map_err(internal)?;
+        Ok(json!({"id":id,"revision":next}))
+    }else{
+        if b.revision!=0||c.query_row("SELECT count(*) FROM obsidian_site_plans",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=12||c.query_row("SELECT EXISTS(SELECT 1 FROM obsidian_site_plans WHERE name=?1)",[&b.name],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(bad())}
+        c.execute("INSERT INTO obsidian_site_plans(name,objects_json,revision) VALUES(?1,?2,1)",params![b.name,raw]).map_err(internal)?;
+        Ok(json!({"id":c.last_insert_rowid(),"revision":1}))
+    }
+}
+pub(in crate::http) fn mobile_plans(c:&Connection,u:&PublicAccount)->ApiResult{
+    is_admin(u)?;
+    let mut plans=vec![];
+    if site_exists(c).map_err(internal)?{
+        let mut q=c.prepare("SELECT id,name,revision FROM obsidian_site_plans ORDER BY id").map_err(internal)?;
+        plans=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    }
+    Ok(Json(json!({"plans":plans,"writable":false})))
+}
+pub(in crate::http) fn mobile_plan(app:&App,c:&Connection,u:&PublicAccount,id:i64)->ApiResult{
+    is_admin(u)?;
+    let Some((name,raw,revision))=site_row(c,id).map_err(internal)? else{return Err(ApiError(StatusCode::NOT_FOUND,"План не найден"))};
+    let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
+    let(mut sources,_)=prefs_visible(app,c,u)?;
+    sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+    for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
+    Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
+}
+pub(super) async fn site_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=account(app,&tx,&h)?;
+        let Json(mut data)=mobile_plans(&tx,&u)?;
+        data["writable"]=json!(app.admin_write&&app.writes_allowed());
+        tx.commit().map_err(internal)?;Ok(Json(data))
+    }).await
+}
+pub(super) async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<i64>)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=account(app,&tx,&h)?;
+        let result=mobile_plan(app,&tx,&u,id)?;
+        tx.commit().map_err(internal)?;Ok(result)
+    }).await
+}
+pub(in crate::http) fn site_write(app:&App,c:&Connection,u:&PublicAccount,b:SiteSave)->ApiResult{
+        is_admin(u)?;
+        if !site_shape(&b){return Err(bad())}
+        let(mut sources,_)=prefs_visible(app,c,u)?;
+        sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+        if b.objects.iter().any(|o|!o.device.is_empty()&&!sources.contains(&o.device)){return Err(denied())}
+        Ok(Json(site_store(c,&b)?))
+}
+pub(in crate::http) fn site_delete(c:&Connection,b:SiteDelete)->ApiResult{
+        if !site_exists(c).map_err(internal)?||c.execute("DELETE FROM obsidian_site_plans WHERE id=?1 AND revision=?2",params![b.id,b.revision]).map_err(internal)?!=1{return Err(conflict())}
+        Ok(Json(json!({"ok":true})))
+}
+pub(super) async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|site_write(app,c,u,b)).await
+}
+pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteDelete>)->ApiResult{
+    mutate(app,h,true,move|_,c,_|site_delete(c,b)).await
+}
+
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn site_plan_bounds_rooms_revisions_and_isolation(){
+        let c=Connection::open_in_memory().unwrap();
+        assert!(!site_exists(&c).unwrap());
+        let mut b=SiteSave{id:None,revision:0,name:"Первый этаж".into(),objects:vec![]};
+        let o=SiteObject{id:"r".into(),kind:"room".into(),name:"Кухня".into(),x:10.,y:20.,w:100.,h:100.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new()};
+        let mut d=o.clone();d.id="d".into();d.kind="device".into();d.room="r".into();d.device="wifi:lamp".into();
+        b.objects=vec![o.clone(),d.clone()];assert!(site_shape(&b));
+        let saved=site_store(&c,&b).ok().unwrap();let id=saved["id"].as_i64().unwrap();assert_eq!(saved["revision"],1);
+        b.id=Some(id);b.revision=1;b.name="Дом".into();assert_eq!(site_store(&c,&b).ok().unwrap()["revision"],2);
+        assert!(site_store(&c,&b).is_err());b.revision=2;
+        b.objects.remove(0);assert!(!site_shape(&b));b.objects[0].room.clear();assert!(site_shape(&b));
+        b.objects[0].x=f64::NAN;assert!(!site_shape(&b));b.objects[0].x=0.;
+        b.objects.push(d);assert!(!site_shape(&b));
+        assert_eq!(site_row(&c,id).unwrap().unwrap().0,"Дом");
+        assert!(site_row(&c,id+1).unwrap().is_none());
+    }
+}
