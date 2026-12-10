@@ -84,6 +84,44 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         reset,_=req("/api/device-order",{"order":[],"revision":saved["revision"]},wh)
         assert req("/api/v1/device-order",headers=mh)[0]==reset
         print("SHARED ORDER PASS: both directions, read ACL, admin-only writes, CSRF, invalid keys, revision conflict")
+        # Check the shared personal preferences contract, including a viewer's own
+        # preferences and rejection of devices outside their access grant.
+        personal="/api/personal-preferences"; mobile="/api/v1/personal-preferences"
+        current,_=req(personal,headers=wh)
+        assert req(mobile,headers=mh)[0]==current
+        prefs={"groups":[{"id":"test-group","name":"Room","keys":["wifi:a","wifi:b"]}],"tariff":{"value":4.2,"currency":"RUB"},"limits":{},"widgets":["favoriteHome","obsOverviewMain"]}
+        body={"revision":current["revision"],"prefs":prefs}
+        saved,_=req(mobile,body,mh)
+        assert req(personal,headers=wh)[0]==saved
+        req(personal,body,wh,409)
+        req(mobile,body,wh,401);req(personal,body,mh,401)
+        viewer,_=req(mobile,headers=vh)
+        assert viewer["prefs"]["groups"]==[]
+        req(mobile,{"revision":viewer["revision"],"prefs":prefs},vh,403)
+        vp={**prefs,"groups":[{"id":"viewer-room","name":"Viewer room","keys":["wifi:a"]}]}
+        own,_=req(mobile,{"revision":viewer["revision"],"prefs":vp},vh)
+        assert req(mobile,headers=vh)[0]==own and req(personal,headers=wh)[0]==saved
+        changed={**prefs,"tariff":{"value":5.3,"currency":"RUB"},"widgets":["obsOverviewMain","favoriteHome"]}
+        saved2,_=req(personal,{"revision":saved["revision"],"prefs":changed},wh)
+        assert req(mobile,headers=mh)[0]==saved2 and saved2["prefs"]==changed
+        print("PERSONAL PREFS PASS: Web/mobile roundtrip, per-user isolation, ACL, auth audience and revision")
+        # Evidence in the journal is not an actionable event. No production
+        # equipment, alarm trigger or physical command is used by this fixture.
+        with sqlite3.connect(db) as c:
+            for i,(label,value) in enumerate([("wet",True),("wet",True),("dry",False),("dry",False)],1):
+                meta={"diagnostic_kind":"water","operator_expected":{"event":label,"button":None},"capture_id":i,"report_count":1,"decoded":False}
+                c.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) VALUES('hub_diag','wet',unixepoch(),?,?,'push_report')",(json.dumps({"101":value}),json.dumps(meta)))
+        diag,_=req("/api/zigbee-observations",headers=wh)
+        assert diag["push_events_verified"] is False
+        assert len(diag["candidates"])==1 and len(diag["candidates"][0]["codes"])==2
+        assert all(x["decoded"] is False for x in diag["candidates"][0]["codes"])
+        metrics,_=req("/api/alerts/catalog",headers=wh)
+        assert not any(m.get("source") in ("zigbee:hub_diag/wet","zigbee:hub_diag/smoke") and m.get("metric") in ("alarm","smoke","water_leak","leak") for m in metrics["metrics"])
+        scenarios,_=req("/api/scenario-preview/catalog",headers=wh)
+        assert scenarios["mode"]=="simulation_only"
+        assert all(x["verified_events"] is False for x in scenarios["sources"])
+        print("ZIGBEE EVIDENCE PASS: candidates remain unverified, no alarm mapping or scenario execution")
+
     finally:
         if proc.poll() is None:
             proc.terminate()
