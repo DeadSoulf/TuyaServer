@@ -130,3 +130,26 @@ pub(in crate::http) fn climate(c:&Connection,p:&Policy)->Result<Value>{
     }
     Ok(json!({"devices":devices,"retention_days":400,"local_interval":900}))
 }
+
+#[cfg(test)]mod installed_profile_tests{
+    use super::*;
+    #[test]fn known_installation_models_keep_control_and_unknown_dp_bounded(){
+        for (category,model,product,kind,control) in [
+            ("dlq","TO-Q-SY1-JWT","jdj6ccklup7btq3a","metering_breaker",Some("1")),
+            ("dlq","TO-Q-SYS-JWT","npz3qtdolailwnw3","smart_meter",Some("16")),
+            ("zndb","KWS-306WF","rw34oa0bvgg3arsh","three_phase_meter",None),
+            ("wg2","CYGW-ZG1","ypzcsm4o0j7vbjz4","gateway",None),
+            ("ckmkzq","CKM-T","mm4hdd42e4kd6oh3","gate_candidate",None)]{
+            let(p,public,write)=wifi_profile(category,model,product,&json!({"1":true,"16":true,"999":"private"}));
+            assert_eq!(p["kind"],kind);assert_eq!(write,control);assert!(public.get("999").is_none());
+        }
+        for (category,product,kind,control) in [
+            ("kg","LnAjU2Xj3hTvIHQ1","relay",true),("wsdcg","vtA4pDd6PLUZzXgZ","climate",false),
+            ("sj","rzeSU2h9uoklxEwq","water",false),("ywbj","up3pngle","smoke",false),
+            ("wxkg","tzvbimpq","scene2",false),("wxkg","sj7jbgks","scene3",false)]{
+            let(p,public,write)=zig_profile(category,product,&json!({"1":true,"101":true,"102":false,"103":23,"15":0,"999":"private"}));
+            assert_eq!(p["kind"],kind);assert_eq!(write,control);assert!(public.get("999").is_none());
+            if matches!(kind,"water"|"smoke"){assert_eq!(public,json!({}));assert_eq!(p["metrics"],json!([]));assert_eq!(p["fresh"],false);}
+        }
+    }
+}

@@ -68,13 +68,20 @@ pub(super) async fn energy_history(State(app):State<Shared>,h:HeaderMap,Query(q)
 pub(super) async fn climate_history(State(app):State<Shared>,h:HeaderMap,Query(q):Query<HistoryQuery>)->ApiResult{history(app,h,q,Domain::Climate).await}
 // A snapshot never gains freshness merely because its timestamp is recent.
 // Only this process's polling observations can be advertised as current.
+fn zigbee_read_fresh(c:&Connection,g:&str,n:&str,start:i64,now:i64)->rusqlite::Result<bool>{
+    // Only the exact battery climate profile has a 15-minute polling interval.
+    // The gateway must still be healthy within 180 seconds, and observations must
+    // come from this process. Never extend the freshness of relays or alarms.
+    let climate_age=(crate::poll::CLIMATE_INTERVAL_SECONDS+60) as i64;
+    c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN zigbee_gateways g ON g.gateway_id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND n.online=1 AND n.read_result='ok' AND unixepoch(n.read_at) BETWEEN max(?3,?4-CASE WHEN n.category='wsdcg' AND n.product='vtA4pDd6PLUZzXgZ' THEN ?5 ELSE 180 END) AND ?4 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?3,?4-180) AND ?4)",rusqlite::params![g,n,start,now,climate_age],|r|r.get(0))
+}
 pub(in crate::http) fn fresh(app:&App,c:&Connection,d:&Value,child:bool)->std::result::Result<bool,ApiError>{
     let Some(start)=app.live_since else{return Ok(false)};
     let now=jiff::Timestamp::now().as_second();
     let source=d["source_key"].as_str().unwrap_or("");
     let ok=if child{
         let Some((g,n))=source.strip_prefix("zigbee:").and_then(|s|s.split_once('/'))else{return Ok(false)};
-        c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN zigbee_gateways g ON g.gateway_id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND n.online=1 AND n.read_result='ok' AND unixepoch(n.read_at) BETWEEN max(?3,?4-180) AND ?4 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?3,?4-180) AND ?4)",rusqlite::params![g,n,start,now],|r|r.get(0)).map_err(internal)?
+        zigbee_read_fresh(c,g,n,start,now).map_err(internal)?
     }else{
         let Some(id)=source.strip_prefix("wifi:")else{return Ok(false)};
         c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?3-90) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0)).map_err(internal)?
@@ -115,4 +122,26 @@ pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->
             d["relay_control"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
         }
     }Ok(v)
+}
+
+#[cfg(test)]mod freshness_tests{
+    use super::*;
+    #[test]fn climate_window_matches_polling_without_extending_alarm_or_relay_freshness(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,online INTEGER,read_result TEXT,read_at TEXT,category TEXT,product TEXT);
+            CREATE TABLE zigbee_gateways(gateway_id TEXT, result TEXT, checked_at TEXT);
+            INSERT INTO zigbee_gateways VALUES('g','ok',datetime(9990,'unixepoch'));
+            INSERT INTO zigbee_nodes VALUES('g','climate',1,'ok',datetime(9200,'unixepoch'),'wsdcg','vtA4pDd6PLUZzXgZ'),
+            ('g','other',1,'ok',datetime(9200,'unixepoch'),'wsdcg','unverified'),
+            ('g','relay',1,'ok',datetime(9200,'unixepoch'),'kg','LnAjU2Xj3hTvIHQ1'),
+            ('g','smoke',1,'ok',datetime(9200,'unixepoch'),'ywbj','up3pngle');").unwrap();
+        assert!(zigbee_read_fresh(&c,"g","climate",9000,10000).unwrap());
+        for n in ["other","relay","smoke"]{assert!(!zigbee_read_fresh(&c,"g",n,9000,10000).unwrap());}
+        assert!(!zigbee_read_fresh(&c,"g","climate",9300,10000).unwrap());
+        c.execute("UPDATE zigbee_gateways SET checked_at=datetime(10100,'unixepoch')",[]).unwrap();
+        assert!(!zigbee_read_fresh(&c,"g","climate",9000,10161).unwrap());
+        assert!(zigbee_read_fresh(&c,"g","climate",9000,10160).unwrap());
+        c.execute("UPDATE zigbee_nodes SET online=0",[]).unwrap();
+        assert!(!zigbee_read_fresh(&c,"g","climate",9000,10160).unwrap());
+    }
 }

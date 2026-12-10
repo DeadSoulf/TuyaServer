@@ -168,6 +168,11 @@ def capture(parent):
             copy_tree(NOISE, root / "noise")
         for f in ("github-trusted.key", "trusted.key", "web-update-user.sh", "github-update-fetch.py"):
             copy_file(UPDATE / f, root / "update" / f)
+        automation = HOME / ".local/share/tuyaserver-backup-tools"
+        if automation.exists() or automation.is_symlink():
+            private_dir(automation)
+            for name in ("full-backup-user.py", "daily-backup-user.py"):
+                copy_file(automation / name, root / "automation" / name)
         check_database(root)
         check_credentials(root)
         # SQLite may create sidecars during validation; never archive ephemeral WAL/SHM.
@@ -184,6 +189,7 @@ def capture(parent):
             os.fsync(f.fileno())
         count = verify_files(root)
         print(f"Backup verified: {count} files; {root}")
+        return root
     except BaseException:
         shutil.rmtree(root)
         raise

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Daily, local, verified user-systemd backups; retain seven verified snapshots."""
+import fcntl
+import importlib.util
+import os
+import re
+import shutil
+import stat
+from pathlib import Path
+
+def main():
+    if os.getuid() == 0:
+        raise SystemExit("Use the unprivileged service account")
+    os.umask(0o077)
+    spec = importlib.util.spec_from_file_location("full_backup", Path(__file__).with_name("full-backup-user.py"))
+    backup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backup)
+    parent = Path.home() / ".local/share/tuyaserver-daily-backups"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    backup.private_dir(parent)
+    fd = os.open(parent / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_nlink != 1 or s.st_mode & 0o077:
+            raise ValueError("Unsafe backup lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        root = backup.capture(parent)
+        backup.rehearsal(root, parent)
+        # Only retire snapshots created in this dedicated directory; never prune failed or
+        # unrecognized entries, or the manual pre-upgrade copies elsewhere.
+        snapshots = []
+        for p in parent.iterdir():
+            if not re.fullmatch(r"tuya-full-[a-z0-9_]{8}", p.name) or p.is_symlink() or not p.is_dir():
+                continue
+            try:
+                backup.verify_files(p)
+            except (OSError, ValueError, KeyError):
+                print("Unverified snapshot retained for inspection")
+                continue
+            snapshots.append(p)
+        snapshots.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        if root not in snapshots[:7]:
+            raise ValueError("New snapshot not in retained set")
+        for p in snapshots[7:]:
+            shutil.rmtree(p)
+        print("Daily backup and restore rehearsal PASS; verified snapshots retained:", min(7,len(snapshots)))
+    finally:
+        os.close(fd)
+
+if __name__ == "__main__":
+    main()

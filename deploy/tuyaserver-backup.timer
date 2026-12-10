@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily TuyaServer verified local backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15min
+Unit=tuyaserver-backup.service
+
+[Install]
+WantedBy=timers.target

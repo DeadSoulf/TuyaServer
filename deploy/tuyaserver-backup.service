@@ -1,0 +1,12 @@
+[Unit]
+Description=TuyaServer verified local backup
+After=tuyaserver.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/.local/share/tuyaserver-backup-tools/daily-backup-user.py
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=300

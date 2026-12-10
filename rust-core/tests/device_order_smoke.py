@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Isolated Web/mobile device-order regression; no live database or equipment."""
+import json, os, pathlib, socket, sqlite3, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+
+binary, ui = (pathlib.Path(v).resolve() for v in sys.argv[1:3])
+with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
+    root = pathlib.Path(tmp)
+    data = root / "data"
+    data.mkdir(mode=0o700)
+    password = subprocess.check_output([binary, "init", data], text=True).strip()
+    db = data / "rust-pilot.sqlite"
+    (data / "tuyaserver.sqlite3").rename(db)
+    with sqlite3.connect(db) as c:
+        c.executemany("INSERT INTO devices(id,name,protocol) VALUES(?,?,'3.3')", [("a", "A"), ("b", "B")])
+        c.execute("INSERT INTO users(username,role,enabled,password,revision) SELECT 'viewer_test','viewer',1,password,1 FROM admin")
+        c.execute("INSERT INTO family_access(username,source,level) VALUES('viewer_test','wifi:a','view')")
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",key,"-out",cert],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port = sock.getsockname()[1]
+    env = {k:v for k,v in os.environ.items() if not k.startswith("TUYA_")}
+    env.update(TUYA_PREVIEW_WEB_UI=str(ui), TUYA_PREVIEW_ADMIN_WRITE="1", TUYA_NETWORKS="192.0.2.0/24")
+    proc = subprocess.Popen([binary,"serve-preview",db,str(port),cert,key],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+    try:
+        ctx = ssl.create_default_context(cafile=str(cert))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+        base = f"https://127.0.0.1:{port}"
+        def req(path, body=None, headers=None, status=200):
+            h=dict(headers or {})
+            if body is not None:
+                h.setdefault("Content-Type","application/json")
+                h.setdefault("X-Tuya-Request","1")
+            q=urllib.request.Request(base+path,data=json.dumps(body).encode() if body is not None else None,headers=h)
+            try:
+                r=opener.open(q,timeout=20)
+            except urllib.error.HTTPError as e:
+                r=e
+            with r:
+                assert r.status==status,(path,r.status,status)
+                raw=r.read()
+                return (json.loads(raw) if raw and r.headers.get_content_type()=="application/json" else raw),r.headers
+        for _ in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError(proc.stderr.read())
+            try:
+                req("/api/health")
+                break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("preview not ready")
+        _,h=req("/api/login",{"username":"admin","password":password})
+        wh={"Cookie":h["Set-Cookie"].split(";",1)[0]}
+        m,_=req("/api/v1/auth/login",{"username":"admin","password":password})
+        mh={"Authorization":"Bearer "+m["access_token"]}
+        v,_=req("/api/v1/auth/login",{"username":"viewer_test","password":password})
+        vh={"Authorization":"Bearer "+v["access_token"]}
+        a,_=req("/api/device-order",headers=wh)
+        assert req("/api/v1/device-order",headers=mh)[0]==a
+        req("/api/v1/device-order",headers=wh,status=401)
+        req("/api/device-order",headers=mh,status=401)
+        payload={"order":["wifi:b","wifi:a"],"revision":a["revision"]}
+        req("/api/v1/device-order",payload,vh,403)
+        req("/api/v1/device-order",payload,{**mh,"X-Tuya-Request":"0"},403)
+        req("/api/v1/device-order",{**payload,"order":["wifi:a","wifi:a"]},mh,400)
+        req("/api/v1/device-order",{**payload,"order":["wifi:nonexistent"]},mh,400)
+        saved,_=req("/api/v1/device-order",payload,mh)
+        assert saved["order"]==payload["order"]
+        assert req("/api/device-order",headers=wh)[0]==saved
+        assert req("/api/v1/device-order",headers=vh)[0]["order"]==["wifi:a"]
+        req("/api/v1/device-order",payload,mh,409)
+        reset,_=req("/api/device-order",{"order":[],"revision":saved["revision"]},wh)
+        assert req("/api/v1/device-order",headers=mh)[0]==reset
+        print("SHARED ORDER PASS: both directions, read ACL, admin-only writes, CSRF, invalid keys, revision conflict")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
