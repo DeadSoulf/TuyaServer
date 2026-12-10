@@ -29,7 +29,7 @@ fn prefs_shape(p:&PersonalPrefs)->bool{
            g.name.is_empty()||g.name.trim()!=g.name||g.name.chars().count()>80||g.name.chars().any(char::is_control)||
            !ids.insert(&g.id)||!names.insert(&g.name)||g.keys.len()>1000||
            g.keys.iter().collect::<BTreeSet<_>>().len()!=g.keys.len()||
-           g.keys.iter().any(|s|!mobile::source_valid(s)){return false}
+           g.keys.iter().any(|s|!mobile::source_valid(s)&&!crate::esphome_store::source_valid(s)){return false}
     }
     total<=2000&&p.limits.iter().all(|(id,v)|mobile::source_valid(&format!("wifi:{id}"))&&v.is_finite()&&*v>0.&&*v<=10000000.)&&
        p.widgets.iter().collect::<BTreeSet<_>>().len()==p.widgets.len()&&
@@ -60,6 +60,7 @@ pub(super) fn prefs_visible(app:&App,c:&Connection,u:&PublicAccount)->std::resul
     if let Some(cloud)=mobile::cloud(app,c,&u.username){
         for d in cloud["devices"].as_array().into_iter().flatten(){if let Some(k)=d["id"].as_str(){if mobile::source_valid(k)&&p.can_view(k){sources.insert(k.to_owned());}}}
     }
+    if u.role=="admin"{sources.extend(crate::esphome_store::sources(c).map_err(internal)?);}
     Ok((sources,meters))
 }
 fn prefs_filter(p:&mut PersonalPrefs,sources:&BTreeSet<String>,meters:&BTreeSet<String>){
@@ -115,6 +116,10 @@ pub(super) async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):J
         p.groups.push(PersonalGroup{id:"g-1".into(),name:"Кухня".into(),keys:vec!["wifi:light".into(),"zigbee:hub/relay".into()]});
         p.tariff.value=Some(4.32);p.limits.insert("light".into(),100.);
         p.widgets.push("favoriteHome".into());
+        p.groups[0].keys.push("esphome:aabbccddee01".into());
+        assert!(prefs_shape(&p));
+        assert!(!prefs_authorized(&p,&BTreeSet::from(["wifi:light".into(),"zigbee:hub/relay".into()]),&BTreeSet::from(["light".into()])));
+
         assert!(prefs_shape(&p));
         let sources=BTreeSet::from(["wifi:light".into()]);let meters=BTreeSet::from(["light".into()]);
         assert!(!prefs_authorized(&p,&sources,&meters));

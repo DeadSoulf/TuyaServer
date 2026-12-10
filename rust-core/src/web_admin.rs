@@ -14,6 +14,7 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
         let value=match which.as_str(){
             "scenario-preview"=>a::scenario_listing(&tx).map_err(internal)?,
             "alerts"=>a::alert_listing(&tx).map_err(internal)?,
+            "alert-summary"=>a::alert_summary(&tx).map_err(internal)?,
             "compound-alerts"=>a::compound_listing(&tx).map_err(internal)?,
             "cloud"=>{
                 let(t,k,s,p,last):(i64,i64,i64,i64,Option<String>)=tx.query_row("SELECT count(*),count(local_key),count(cloud_synced),COALESCE(sum(CASE WHEN mapping IS NOT NULL AND mapping!='{}' THEN 1 ELSE 0 END),0),max(cloud_synced) FROM devices",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(internal)?;
@@ -43,7 +44,7 @@ fn invalid(_:impl std::fmt::Display)->ApiError{ApiError(StatusCode::BAD_REQUEST,
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct ScenarioId{scenario_id:i64}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct Test{scenario_id:i64,button:u64,event:String}
+struct Test{scenario_id:i64,button:u64,event:String,request_id:Option<String>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct AlertId{rule_id:i64}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -73,7 +74,7 @@ macro_rules! change{($n:ident,$ty:ty,$body:ident,$expr:expr)=>{
 }}
 change!(scenario_save,a::Scenario,b,|c,b|a::scenario_save(c,b));
 change!(scenario_remove,ScenarioId,b,|c,b:ScenarioId|a::scenario_remove(c,b.scenario_id));
-change!(scenario_test,Test,b,|c,b:Test|a::simulate(c,b.scenario_id,b.button,&b.event,now()));
+change!(scenario_test,Test,b,|c,b:Test|a::simulate_once(c,b.scenario_id,b.button,&b.event,now(),b.request_id.as_deref()));
 async fn compound_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<a::Compound>)->ApiResult{
     super::settings::mutate(app,h,true,move|app,c,_|{
         let catalog=metrics(app,c).map_err(internal)?;
@@ -179,6 +180,7 @@ async fn schedule_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Alert
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/smartlife/start",post(smart_start)).route("/api/smartlife/finish",post(smart_finish)).route("/api/smartlife/cancel",post(smart_cancel)).route("/api/scenario-preview",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("scenario-preview".into()))))
         .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
+        .route("/api/alerts/summary",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alert-summary".into()))))
         .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
         .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))
         .route("/api/compound-alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("compound-alerts".into()))))

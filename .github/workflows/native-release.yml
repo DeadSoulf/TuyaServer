@@ -120,6 +120,7 @@ jobs:
           python3 rust-core/tests/device_order_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           bash deploy/test-backup.sh
           python3 deploy/test-daily-backup.py
+          python3 deploy/test-encrypted-backup.py
           python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)
       - name: Clean systemd VM install and rollback test

@@ -84,6 +84,12 @@ def main():
             backup.verify_files(a.backup)
             # Atomic no-overwrite publication on the same filesystem.
             os.link(temp,a.output,follow_symlinks=False)
+            parent_fd = os.open(a.output.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+
             print("Encrypted archive SHA256:",backup.digest(a.output))
         finally:
             os.unlink(temp)

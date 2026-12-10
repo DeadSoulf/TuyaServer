@@ -33,6 +33,24 @@ public final class MainActivity extends Activity {
 
  int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
+ TextView alertSummaryView;boolean alertPolling=false;
+ // Uses the existing unlocked session, never persists a token or polls after onStop.
+ final Runnable alertPoll=new Runnable(){public void run(){
+  if(visible&&token!=null&&admin()&&!busy&&!alertPolling){
+   final int g=generation;final Api client=api;final String t=token;alertPolling=true;
+   executor.execute(()->{
+    JSONObject summary=null;try{summary=client.get("/alerts/summary",t);}catch(Exception ignored){}
+    final JSONObject result=summary;
+    handler.post(()->{alertPolling=false;if(!visible||g!=generation||!Objects.equals(token,t)||!admin()||alertSummaryView==null)return;
+     alertSummaryView.setVisibility(View.VISIBLE);
+     if(result==null){alertSummaryView.setText("Сводка уведомлений недоступна");return;}
+     int n=result.optInt("enabled_rules"),active=result.optInt("active_rules"),unknown=result.optInt("unknown_or_pending"),unread=result.optInt("unread");
+     alertSummaryView.setText(n==0?"Правила не настроены · "+unread+" непрочитанных":"Последняя сводка: "+active+" активных · "+unknown+" неизвестно/ожидание · "+unread+" непрочитанных");
+    });
+   });
+  }
+  if(visible)handler.postDelayed(this,30000);
+ }};
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
  @Override protected void onNewIntent(android.content.Intent intent){
@@ -84,8 +102,8 @@ public final class MainActivity extends Activity {
    new AlertDialog.Builder(this).setTitle("Некорректный QR-код").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
   }
  }
- @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);updateScreen.onPause();super.onPause();}
+ @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -98,6 +116,7 @@ public final class MainActivity extends Activity {
   setContentView(root);root.requestApplyInsets();
   TextView title=text("TuyaServer",24,TEXT);title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));root.addView(title);
   status=text("",14,MUTED);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
+  alertSummaryView=text("",13,GOLD);alertSummaryView.setVisibility(View.GONE);alertSummaryView.setOnClickListener(v->{if(token!=null&&admin())selectPage(AUTOMATION);});root.addView(alertSummaryView);
  }
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
@@ -519,7 +538,7 @@ public final class MainActivity extends Activity {
  }
 
  void renderEvents(){JSONArray a=arr(extra,"events");LinearLayout c=card("Последние события");if(a.length()==0)caption(c,extra==null?"Загрузка…":"Нет событий");for(int i=0;i<a.length();i++){JSONObject e=a.optJSONObject(i);if(e!=null){caption(c,val(e,"ts"));c.addView(text(val(e,"message"),15,TEXT));}}}
- void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");}
+ void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
  void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
    caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
    c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)

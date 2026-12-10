@@ -29,6 +29,9 @@ async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Conne
 }
 async fn order(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,|_,c,u|w::order_read(c,u)).await}
 async fn prefs(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,w::personal_read).await}
+async fn alert_summary(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    read(app,h,true,|_,c,_|Ok(Json(a::alert_summary(c).map_err(internal)?))).await
+}
 async fn catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     read(app,h,true,|app,c,u|Ok(Json(json!({"metrics":admin::metrics(app,c).map_err(internal)?,"scenarios":a::scenario_catalog(c).map_err(internal)?,"schedule_targets":if u.owner{crate::scheduled::catalog(c).map_err(internal)?}else{vec![]}})))).await
 }
@@ -41,7 +44,7 @@ macro_rules! change{($name:ident,$ty:ty,$is_admin:expr,$f:expr)=>{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Toggle{rule_id:i64,enabled:bool}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Ack{event_id:Option<i64>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ScenarioId{scenario_id:i64}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Test{scenario_id:i64,button:u64,event:String}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Test{scenario_id:i64,button:u64,event:String,request_id:Option<String>}
 change!(order_save,w::Order,true,w::order_write);
 change!(prefs_save,w::PersonalSave,false,w::personal_write);
 change!(site_save,w::SiteSave,true,w::site_write);
@@ -56,7 +59,7 @@ change!(compound_toggle,Toggle,true,|_,c,_,b:Toggle|Ok(Json(a::compound_change(c
 change!(compound_remove,Id,true,|_,c,_,b:Id|Ok(Json(a::compound_change(c,b.rule_id,None).map_err(invalid)?)));
 change!(scenario_save,a::Scenario,true,|_,c,_,b|Ok(Json(a::scenario_save(c,b).map_err(invalid)?)));
 change!(scenario_remove,ScenarioId,true,|_,c,_,b:ScenarioId|Ok(Json(a::scenario_remove(c,b.scenario_id).map_err(invalid)?)));
-change!(scenario_test,Test,true,|_,c,_,b:Test|Ok(Json(a::simulate(c,b.scenario_id,b.button,&b.event,jiff::Timestamp::now().as_second()).map_err(invalid)?)));
+change!(scenario_test,Test,true,|_,c,_,b:Test|Ok(Json(a::simulate_once(c,b.scenario_id,b.button,&b.event,jiff::Timestamp::now().as_second(),b.request_id.as_deref()).map_err(invalid)?)));
 fn schedule_safe(c:&Connection,id:Option<i64>)->std::result::Result<(),ApiError>{
     if let Some(id)=id{
         let v=crate::scheduled::listing(c).map_err(internal)?;
@@ -74,6 +77,7 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024)))
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))
+ .route("/api/v1/alerts/summary",get(alert_summary))
  .route("/api/v1/alerts/save",post(alert_save)).route("/api/v1/alerts/toggle",post(alert_toggle)).route("/api/v1/alerts/remove",post(alert_remove)).route("/api/v1/alerts/ack",post(alert_ack))
  .route("/api/v1/compound-alerts/save",post(compound_save)).route("/api/v1/compound-alerts/toggle",post(compound_toggle)).route("/api/v1/compound-alerts/remove",post(compound_remove))
  .route("/api/v1/scenario-preview/save",post(scenario_save)).route("/api/v1/scenario-preview/remove",post(scenario_remove)).route("/api/v1/scenario-preview/test",post(scenario_test))

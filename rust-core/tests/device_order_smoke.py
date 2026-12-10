@@ -125,6 +125,26 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         assert scenarios["mode"]=="simulation_only"
         assert all(x["verified_events"] is False for x in scenarios["sources"])
         print("ZIGBEE EVIDENCE PASS: candidates remain unverified, no alarm mapping or scenario execution")
+        with sqlite3.connect(db) as c:
+            c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('hub_diag','relay','Fixture relay','kg','LnAjU2Xj3hTvIHQ1')")
+        saved,_=req("/api/scenario-preview/save",{"scenario_id":None,"name":"Simulation fixture","trigger":{"source":"hub_diag/remote","button":1,"event":"click"},"actions":[{"target":"hub_diag/relay","action":"on"}]},wh)
+        body={"scenario_id":saved["id"],"button":1,"event":"click","request_id":"00000000-0000-4000-8000-000000000001"}
+        first,_=req("/api/scenario-preview/test",body,wh)
+        second,_=req("/api/v1/scenario-preview/test",body,mh)
+        assert first==second and first["matched"] is True and first["commands_sent"]==0
+        req("/api/v1/scenario-preview/test",{**body,"event":"double_click"},mh,400)
+        req("/api/v1/scenario-preview/test",body,vh,403)
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT count(*) FROM scenario_tests").fetchone()[0]==1
+            c.execute("INSERT INTO alert_rules(name,kind,source,metric,op,threshold,hold_seconds,enabled,state) VALUES('Fixture alert','threshold','fixture','fixture','gt',0.5,0,1,'unknown')")
+            c.execute("INSERT INTO alert_events(rule_id,ts,kind,message) VALUES(1,unixepoch(),'alert','Fixture alert')")
+        summary,_=req("/api/alerts/summary",headers=wh)
+        assert summary==req("/api/v1/alerts/summary",headers=mh)[0]
+        assert summary["enabled_rules"]==1 and summary["unknown_or_pending"]==1 and summary["unread"]==1 and summary["smoke_water_verified"] is False
+        req("/api/v1/alerts/summary",headers=vh,status=403)
+        req("/api/alerts/summary",headers=mh,status=401)
+        print("SIMULATION IDEMPOTENCY AND ALERT SUMMARY PASS")
+
 
     finally:
         if proc.poll() is None:

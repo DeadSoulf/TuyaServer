@@ -116,7 +116,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
             Read::Diagnostics=>{
                 if u.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
                 let check:String=tx.query_row("PRAGMA quick_check(1)",[],|r|r.get(0)).map_err(internal)?;
-                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"production":app.production,"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone()))})
+                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"production":app.production,"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone())),"subsystems":crate::modules::status(&tx,app.live_since,jiff::Timestamp::now().as_second()).map_err(internal)?})
             },
             Read::Modules=>crate::modules::catalog(u.role=="admin"),
             Read::EspHome=>{

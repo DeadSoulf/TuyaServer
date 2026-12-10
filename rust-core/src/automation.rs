@@ -20,7 +20,7 @@ pub(crate) fn scenario_catalog(c:&Connection)->Result<Value>{
             _=>{}
         }
     }
-    Ok(json!({"sources":sources,"targets":targets,"events":events(),"actions":actions(),"mode":"simulation_only"}))
+    Ok(json!({"sources":sources,"targets":targets,"events":events(),"actions":actions(),"mode":"simulation_only","request_id_supported":true}))
 }
 pub(crate) fn scenario_listing(c:&Connection)->Result<Value>{
     let mut q=c.prepare("SELECT id,name,trigger_json,actions_json FROM scenario_drafts ORDER BY id")?;
@@ -44,7 +44,7 @@ pub(crate) struct Scenario{scenario_id:Option<i64>,name:String,trigger:Trigger,a
 fn validate_scenario(c:&Connection,name:&str,t:&Trigger,a:&[Action])->Result<Value>{
     let cat=scenario_catalog(c)?;
     let src=cat["sources"].as_array().unwrap().iter().find(|v|v["id"]==t.source).ok_or_else(||anyhow::anyhow!("unknown trigger"))?;
-    if name.trim().is_empty()||name.chars().count()>100||t.button<1||t.button>src["buttons"].as_u64().unwrap_or(0)||events().get(&t.event).is_none()||a.is_empty()||a.len()>20{bail!("invalid scenario")}
+    if name.trim().is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||t.button<1||t.button>src["buttons"].as_u64().unwrap_or(0)||events().get(&t.event).is_none()||a.is_empty()||a.len()>20{bail!("invalid scenario")}
     let mut seen=BTreeSet::new();
     for a in a{
         if !seen.insert(&a.target)||actions().get(&a.action).is_none()||!cat["targets"].as_array().unwrap().iter().any(|v|v["id"]==a.target){bail!("invalid target or action")}
@@ -78,6 +78,23 @@ pub(crate) fn simulate(c:&Connection,id:i64,button:u64,event:&str,now:i64)->Resu
     c.execute("DELETE FROM scenario_tests WHERE id<(SELECT MAX(id)-999 FROM scenario_tests)",[])?;
     Ok(result)
 }
+/// Optional idempotency key for explicit simulation requests from either UI.
+/// The caller owns the enclosing immediate transaction. A conflicting reuse is
+/// rejected and the bounded ledger is never silently pruned or reused.
+pub(crate) fn simulate_once(c:&Connection,id:i64,button:u64,event:&str,now:i64,request_id:Option<&str>)->Result<Value>{
+    let Some(key)=request_id else{return simulate(c,id,button,event,now)};
+    if key.len()!=36||!key.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()&& !b.is_ascii_uppercase()}){bail!("invalid simulation request id")}
+    c.execute_batch("CREATE TABLE IF NOT EXISTS scenario_simulation_requests(request_id TEXT PRIMARY KEY,scenario_id INTEGER NOT NULL,button INTEGER NOT NULL,event TEXT NOT NULL,result_json TEXT NOT NULL) WITHOUT ROWID")?;
+    let previous:Option<(i64,i64,String,String)>=c.query_row("SELECT scenario_id,button,event,result_json FROM scenario_simulation_requests WHERE request_id=?1",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    if let Some((prior_id,prior_button,prior_event,result))=previous{
+        if (prior_id,prior_button,prior_event.as_str())!=(id,i64::try_from(button)?,event){bail!("simulation request conflict")}
+        return Ok(serde_json::from_str(&result)?)
+    }
+    if c.query_row("SELECT count(*) FROM scenario_simulation_requests",[],|r|r.get::<_,i64>(0))?>=10000{bail!("simulation request ledger full")}
+    let result=simulate(c,id,button,event,now)?;
+    c.execute("INSERT INTO scenario_simulation_requests VALUES(?1,?2,?3,?4,?5)",params![key,id,i64::try_from(button)?,event,result.to_string()])?;
+    Ok(result)
+}
 pub(crate) fn timezone(c:&Connection)->Result<String>{Ok(c.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"UTC".into()))}
 pub(crate) fn timezone_save(c:&Connection,zone:&str,now:i64)->Result<Value>{
     if zone.len()>128||!(zone=="UTC"||zone.contains('/')&&!zone.starts_with("posix/")&&!zone.starts_with("right/")){bail!("invalid timezone")}
@@ -85,7 +102,7 @@ pub(crate) fn timezone_save(c:&Connection,zone:&str,now:i64)->Result<Value>{
     let ts=jiff::Timestamp::from_second(now)?;
     let day=|z:&str|->Result<String>{Ok(ts.to_zoned_datetime(jiff::tz::TimeZone::get(z)?).date().to_string())};
     let a=day(&old)?;let b=day(zone)?;
-    c.execute("UPDATE alert_rules SET last_day=?1 WHERE kind='daily' AND last_day=?2",params![b,a])?;
+    c.execute("UPDATE alert_rules SET last_day=max(last_day,?1) WHERE kind='daily' AND last_day=?2",params![b,a])?;
     c.execute("INSERT INTO system_timezone VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET name=excluded.name",[zone])?;
     Ok(json!({"timezone":zone}))
 }
@@ -98,6 +115,13 @@ fn rows(c:&Connection,sql:&str)->Result<Vec<Value>>{
         for(i,k)in cols.iter().enumerate(){use rusqlite::types::ValueRef;let v=match r.get_ref(i)?{ValueRef::Null=>Value::Null,ValueRef::Integer(n)=>json!(n),ValueRef::Real(n)=>json!(n),ValueRef::Text(t)=>json!(std::str::from_utf8(t)?),ValueRef::Blob(_)=>bail!("unexpected blob")};obj.insert(k.clone(),v);}
         result.push(Value::Object(obj));
     }Ok(result)
+}
+/// Small shared read-only summary. Missing/stale data is never a normal state.
+pub(crate) fn alert_summary(c:&Connection)->Result<Value>{
+    let (rules,active,unknown):(i64,i64,i64)=c.query_row("SELECT count(*),COALESCE(sum(state='active'),0),COALESCE(sum(state IN ('unknown','waiting','pending')),0) FROM alert_rules WHERE enabled=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let unread:i64=c.query_row("SELECT count(*) FROM alert_events WHERE acknowledged=0",[],|r|r.get(0))?;
+    let (cr,ca,cu):(i64,i64,i64)=if compound_exists(c)?{c.query_row("SELECT count(*),COALESCE(sum(state='active'),0),COALESCE(sum(state IN ('unknown','waiting','pending')),0) FROM compound_alert_rules WHERE enabled=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?}else{(0,0,0)};
+    Ok(json!({"enabled_rules":rules+cr,"active_rules":active+ca,"unknown_or_pending":unknown+cu,"unread":unread,"smoke_water_verified":false}))
 }
 pub(crate) fn alert_listing(c:&Connection)->Result<Value>{
     Ok(json!({"rules":rows(c,"SELECT * FROM alert_rules ORDER BY id")?,"events":rows(c,"SELECT * FROM alert_events ORDER BY id DESC LIMIT 100")?,"unread":c.query_row("SELECT count(*) FROM alert_events WHERE acknowledged=0",[],|r|r.get::<_,i64>(0))?,"interval":INTERVAL,"timezone":timezone(c)?}))
@@ -122,6 +146,11 @@ pub(crate) fn alert_catalog_since(c:&Connection,now:i64,live:bool,since:i64)->Re
         add(&source,&name,"unavailable","Нет свежих локальных данных","",Some(if fresh{0.}else{1.}));
         let dp=raw.and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
         for &(k,label,unit,scale) in spec{add(&source,&name,k,label,unit,if fresh{dp[k].as_i64().filter(|n|*n>=0).map(|n|n as f64/scale)}else{None})}
+    }
+    let mut q=c.prepare("SELECT d.id,d.name,COALESCE(g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?2,?1-180) AND ?1,0) FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.category='wg2'")?;
+    let mut r=q.query([now,since])?;while let Some(row)=r.next()?{
+        let (id,name,ok):(String,String,bool)=(row.get(0)?,row.get(1)?,row.get(2)?);
+        add(&format!("wifi:{id}"),&name,"unavailable","Нет свежего подтверждения шлюза","",Some(if ok{0.}else{1.}));
     }
     let mut q=c.prepare("SELECT n.gateway_id,n.cid,COALESCE(n.name,n.cid),n.category,n.product,n.online=1 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?2,?1-180) AND ?1,n.dps,CASE WHEN n.read_result='ok' THEN unixepoch(n.read_at) END FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.category='wg2'")?;
     let mut r=q.query([now,since])?;
@@ -150,7 +179,7 @@ fn minute(t:&str)->Option<i64>{
     let h=t[..2].parse::<i64>().ok()?;let m=t[3..].parse::<i64>().ok()?;if h<24&&m<60{Some(h*60+m)}else{None}
 }
 pub(crate) fn alert_save(c:&Connection,mut r:Rule,catalog:&[Value])->Result<Value>{
-    if r.name.trim().is_empty()||r.name.chars().count()>100{bail!("invalid rule name")}
+    if r.name.trim().is_empty()||r.name.chars().count()>100||r.name.chars().any(char::is_control){bail!("invalid rule name")}
     if r.kind=="daily"{
         if r.daily_time.as_deref().and_then(minute).is_none(){bail!("invalid time")}
         r.source.clear();r.metric.clear();r.op.clear();r.threshold=None;r.hold_seconds=0;
@@ -188,7 +217,7 @@ pub(crate) fn evaluate(c:&Connection,now:i64,values:&[Value])->Result<usize>{
         let mut pending=r["pending_at"].as_i64();let mut active=r["active"]==1;let mut last_day=r["last_day"].as_str().map(str::to_owned);let mut value=None;
         let mut emit=|kind:&str,msg:&str|->Result<()>{count+=c.execute("INSERT INTO alert_events(rule_id,ts,kind,message) VALUES(?1,?2,?3,?4)",params![id,now,kind,format!("{name}: {msg}")])?;Ok(())};
         let state=if r["kind"]=="daily"{
-            if let Some(at)=r["daily_time"].as_str().and_then(minute){if (0..=2).contains(&(mins-at))&&last_day.as_deref()!=Some(&day){emit("daily","Напоминание по расписанию")?;last_day=Some(day.clone());}}
+            if let Some(at)=r["daily_time"].as_str().and_then(minute){if (0..=2).contains(&(mins-at))&&last_day.as_deref().is_none_or(|d|d<day.as_str()){emit("daily","Напоминание по расписанию")?;last_day=Some(day.clone());}}
             "scheduled"
         }else if r["kind"]=="threshold"{
             let key=(r["source"].as_str().unwrap_or(""),r["metric"].as_str().unwrap_or(""));
@@ -198,8 +227,8 @@ pub(crate) fn evaluate(c:&Connection,now:i64,values:&[Value])->Result<usize>{
                 let hit=match r["op"].as_str(){Some("gt")=>v>t,Some("lt")=>v<t,_=>{continue}};
                 if hit{
                     if !active{
-                        if pending.is_none_or(|p|p>now)||r["evaluated_at"].as_i64().is_none_or(|t|t>now||now-t>90){pending=Some(now)}
-                        if now-pending.unwrap_or(now)>=r["hold_seconds"].as_i64().unwrap_or(i64::MAX){emit("alert",&format!("Показатель: {v}"))?;active=true;pending=None}
+                        if pending.is_none_or(|p|p>now)||r["evaluated_at"].as_i64().is_none_or(|t|t>now||now.saturating_sub(t)>90){pending=Some(now)}
+                        if now.saturating_sub(pending.unwrap_or(now))>=r["hold_seconds"].as_i64().unwrap_or(i64::MAX){emit("alert",&format!("Показатель: {v}"))?;active=true;pending=None}
                     }
                     if active{"active"}else{"pending"}
                 }else{if active{emit("recovery",&format!("Возврат в норму: {v}"))?}active=false;pending=None;"normal"}
@@ -316,12 +345,12 @@ pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<u
         let name=r["name"].as_str().unwrap_or("");
         let mut active=r["active"]==1;
         let mut pending=r["pending_at"].as_i64();
-        if r["evaluated_at"].as_i64().is_none_or(|t|t>now||now-t>90){pending=None;}
+        if r["evaluated_at"].as_i64().is_none_or(|t|t>now||now.saturating_sub(t)>90){pending=None;}
         let state=match compound_hit(&rule,active,values){
             Some(true)=>{
                 if !active{
                     if pending.is_none_or(|t|t>now){pending=Some(now)}
-                    if now-pending.unwrap_or(now)>=rule.hold_seconds{
+                    if now.saturating_sub(pending.unwrap_or(now))>=rule.hold_seconds{
                         count+=c.execute("INSERT INTO compound_alert_events(rule_id,ts,name,kind,message) VALUES(?1,?2,?3,'alert','Условия выполнены')",params![id,now,name])?;
                         active=true;pending=None;
                     }
@@ -342,6 +371,42 @@ pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<u
 #[cfg(test)]mod tests{
     use super::*;
 
+    #[test]fn isolated_device_emulator_buttons_alerts_and_replays(){
+        let c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','emulated hub','3.5','wg2')",[]).unwrap();
+        for (cid,cat,prod) in [("two","wxkg","tzvbimpq"),("three","wxkg","sj7jbgks"),("relay","kg","LnAjU2Xj3hTvIHQ1"),("water","sj","rzeSU2h9uoklxEwq"),("smoke","ywbj","up3pngle")]{
+            c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture',?1,?1,?2,?3)",params![cid,cat,prod]).unwrap();
+        }
+        let mut sequence=0;let mut total=0;
+        for (cid,buttons) in [("two",2),("three",3)]{
+            for button in 1..=buttons{for event in ["click","double_click","long_press"]{
+                let id=scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"emulator","trigger":{"source":format!("fixture/{cid}"),"button":button,"event":event},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap()["id"].as_i64().unwrap();
+                sequence+=1;let key=format!("00000000-0000-4000-8000-{sequence:012x}");
+                let result=simulate_once(&c,id,button,event,1000,Some(&key)).unwrap();
+                assert_eq!(result["matched"],true);assert_eq!(result["commands_sent"],0);
+                assert_eq!(simulate_once(&c,id,button,event,1001,Some(&key)).unwrap(),result);
+                assert!(simulate_once(&c,id,button,"invalid",1002,Some(&key)).is_err());
+                total+=1;
+            }}
+        }
+        assert_eq!(total,15);assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),15);
+        // Only this in-memory emulator defines synthetic alarm values; the
+        // production catalog still has no smoke/water alarm mapping.
+        let real=alert_catalog_since(&c,1000,true,0).unwrap();
+        assert!(!real.iter().any(|m|m["metric"]=="fixture_alarm"));
+        for source in ["fixture:smoke","fixture:water"]{
+            let samples=|v:Option<f64>|vec![json!({"source":source,"metric":"fixture_alarm","value":v})];
+            let rule:Rule=serde_json::from_value(json!({"rule_id":null,"name":source,"kind":"threshold","source":source,"metric":"fixture_alarm","op":"gt","threshold":0.5,"hold_seconds":0,"daily_time":null,"enabled":true})).unwrap();
+            alert_save(&c,rule,&samples(None)).unwrap();
+            assert_eq!(evaluate(&c,1000,&samples(Some(0.))).unwrap(),0);
+            assert_eq!(evaluate(&c,1030,&samples(Some(1.))).unwrap(),1);
+            assert_eq!(evaluate(&c,1060,&samples(Some(1.))).unwrap(),0);
+            assert_eq!(evaluate(&c,1090,&samples(None)).unwrap(),0);
+            assert_eq!(evaluate(&c,1120,&samples(Some(1.))).unwrap(),0);
+            assert_eq!(evaluate(&c,1150,&samples(Some(0.))).unwrap(),1);
+        }
+        assert_eq!(c.query_row("SELECT count(*) FROM alert_events",[],|r|r.get::<_,i64>(0)).unwrap(),4);
+    }
     #[test]fn compound_logic_hold_hysteresis_and_unknown(){
         let c=Connection::open_in_memory().unwrap();
         let clause=|metric:&str|Clause{source:"wifi:m".into(),metric:metric.into(),op:"gt".into(),threshold:10.,hysteresis:2.};
@@ -388,5 +453,6 @@ pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<u
         assert_eq!(evaluate(&c,120,&[json!({"source":"x","metric":"temp","value":19})]).unwrap(),1);
         assert_eq!(evaluate(&c,86400,&[]).unwrap(),1);
         assert_eq!(evaluate(&c,86430,&[]).unwrap(),0);
+        assert_eq!(evaluate(&c,0,&[]).unwrap(),0); // clock rollback cannot replay daily reminder
     }
 }

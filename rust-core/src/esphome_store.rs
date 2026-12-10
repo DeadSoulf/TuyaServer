@@ -125,6 +125,11 @@ pub(crate) fn remove(c:&Connection,id:&str)->Result<bool>{
     Ok(c.execute("DELETE FROM esphome_nodes WHERE id=?1",[id])?==1)
 }
 type Target=(String,String,u16,Vec<u8>);
+fn reconcile_retry(due:&mut BTreeMap<String,(Instant,u64)>,previous:&[Target],next:&[Target]){
+    // A replacement address, port or encrypted credential should be tried
+    // immediately rather than inheriting a disconnected endpoint's backoff.
+    due.retain(|id,_|next.iter().any(|n|&n.0==id&&previous.iter().any(|old|old==n)));
+}
 fn targets(c:&Connection)->Result<Vec<Target>>{
     if !exists(c)?{return Ok(vec![])}
     let mut q=c.prepare("SELECT id,address,port,key_token FROM esphome_nodes ORDER BY id LIMIT 16")?;
@@ -132,10 +137,12 @@ fn targets(c:&Connection)->Result<Vec<Target>>{
 }
 pub(crate) fn run(path:&Path,key:&Path,nets:&[Network],stop:&AtomicBool)->Result<()>{
     let db=Storage::open(path)?;let vault=Vault::open(key)?;
-    let mut cache=Cache::open(path)?;let mut due:BTreeMap<String,(Instant,u64)>=BTreeMap::new();let mut prune=None;
+    let mut cache=Cache::open(path)?;let mut due:BTreeMap<String,(Instant,u64)>=BTreeMap::new();let mut prune=None;let mut previous=vec![];
     while !stop.load(Ordering::Acquire){
         let list=match targets(db.connection()){Ok(v)=>v,Err(_)=>{std::thread::sleep(Duration::from_secs(1));continue}};
-        due.retain(|id,_|list.iter().any(|x|&x.0==id));
+        reconcile_retry(&mut due,&previous,&list);previous=list.clone();
+        if list.is_empty(){std::thread::sleep(Duration::from_secs(2));continue}
+
         let instant=Instant::now();
         if let Some((id,address,port,encrypted))=list.iter().filter(|(id,_,_,_)|due.get(id).is_none_or(|(t,_)|*t<=instant)).min_by_key(|(id,_,_,_)|due.get(id).map(|(t,_)|*t)){
             let Ok(_io)=IO.try_lock()else{std::thread::sleep(Duration::from_millis(250));continue};
@@ -160,6 +167,13 @@ pub(crate) fn run(path:&Path,key:&Path,nets:&[Network],stop:&AtomicBool)->Result
 }
 #[cfg(test)]mod tests{
     use super::*;use crate::esphome_native::Entity;
+    #[test]fn reconnect_backoff_resets_when_endpoint_is_replaced(){
+        let old=vec![("node".into(),"192.0.2.1".into(),6053,vec![1]),("same".into(),"192.0.2.2".into(),6053,vec![2])];
+        let mut due=BTreeMap::from([("node".into(),(Instant::now()+Duration::from_secs(300),300)),("same".into(),(Instant::now(),30))]);
+        let mut next=old.clone();next[0].3=vec![3];reconcile_retry(&mut due,&old,&next);
+        assert!(!due.contains_key("node"));assert!(due.contains_key("same"));
+        reconcile_retry(&mut due,&next,&[]);assert!(due.is_empty());
+    }
     #[test]fn switch_allowlist_requires_exact_node_and_entity(){
         let id="aabbccddee01";
         assert!(allowlisted("aabbccddee01/0-42, aabbccddee02/0-1",id,"0-42"));
