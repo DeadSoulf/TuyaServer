@@ -49,6 +49,23 @@ impl Cache{
         if phase_table(&tx)?{tx.execute("DELETE FROM sys_phase_live WHERE ts<?1 OR device_id NOT IN (SELECT id FROM devices)",[now.saturating_sub(90)])?;}
         tx.commit()?;Ok(())
     }
+    /// Unlabelled push observations only: never update dps, online/freshness,
+    /// alert_events, or scenario tables. Revalidate both gateway and child profile.
+    pub(crate) fn auto_reports(&mut self,id:&Identity<'_>,profiles:&std::collections::BTreeMap<String,(String,String)>,reports:&[(String,Value)])->Result<usize>{
+        if id.category!="wg2"||reports.len()>4{return Ok(0)}
+        let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND category='wg2' AND COALESCE(model,'')=?5 AND COALESCE(product,'')=?6)",params![id.did,id.address,id.version,id.encrypted,id.model,id.product],|r|r.get(0))?;
+        if !matched{return Ok(0)}
+        let mut count=0;
+        for (cid,dp) in reports{
+            let Some((cat,prod))=profiles.get(cid)else{continue};
+            let values=crate::scene_values::bounded(dp);
+            if values.as_object().is_none_or(|v|v.is_empty()){continue}
+            count+=tx.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) SELECT ?1,?2,unixepoch(),?3,'{}','auto_report' WHERE EXISTS(SELECT 1 FROM zigbee_nodes WHERE gateway_id=?1 AND cid=?2 AND category=?4 AND product=?5 AND ((category='wxkg' AND product IN ('tzvbimpq','sj7jbgks')) OR (category='sj' AND product='rzeSU2h9uoklxEwq') OR (category='ywbj' AND product='up3pngle')))",params![id.did,cid,values.to_string(),cat,prod])?;
+        }
+        if count>0{tx.execute("DELETE FROM zigbee_observations WHERE kind='auto_report' AND id<(SELECT id FROM zigbee_observations WHERE kind='auto_report' ORDER BY id DESC LIMIT 1 OFFSET 999)",[])?;}
+        tx.commit()?;Ok(count)
+    }
     pub fn apply(&mut self,id:&Identity<'_>,obs:Observation<'_>)->Result<bool>{
         let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND address=?2 AND version=?3 AND local_key=?4 AND COALESCE(category,'')=?5 AND COALESCE(model,'')=?6 AND COALESCE(product,'')=?7)",params![id.did,id.address,id.version,id.encrypted,id.category,id.model,id.product],|r|r.get(0))?;
@@ -120,6 +137,21 @@ impl Cache{
 }
 #[cfg(test)]mod tests{
     use super::*;use serde_json::json;
+    #[test]fn automatic_reports_are_diagnostic_only_and_identity_bound(){
+        let c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,address,version,local_key,category) VALUES('g','hub','3.5','192.0.2.5','3.5',X'01','wg2')",[]).unwrap();
+        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,category,product,dps,online,read_result) VALUES('g','water','sj','rzeSU2h9uoklxEwq','{}',1,'ok'),('g','unknown','sj','other','{}',1,'ok')",[]).unwrap();
+        let mut cache=Cache(c);let id=Identity{did:"g",address:"192.0.2.5",version:"3.5",encrypted:&[1],category:"wg2",model:"",product:""};
+        let profiles=crate::scene_values::diagnostic_profiles(&cache.0,"g").unwrap();assert_eq!(profiles.len(),1);
+        let reports=[("water".into(),json!({"101":true,"hidden":{"secret":"x"}})),("unknown".into(),json!({"101":true}))];
+        assert_eq!(cache.auto_reports(&id,&profiles,&reports).unwrap(),1);
+        let row:(String,String,String)=cache.0.query_row("SELECT kind,values_json,changes_json FROM zigbee_observations",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(row,("auto_report".into(),r#"{"101":true}"#.into(),"{}".into()));
+        let state:(String,i64,String)=cache.0.query_row("SELECT dps,online,read_result FROM zigbee_nodes WHERE cid='water'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();assert_eq!(state,("{}".into(),1,"ok".into()));
+        assert_eq!(cache.0.query_row("SELECT count(*) FROM alert_events",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        cache.0.execute("UPDATE zigbee_nodes SET product='replaced' WHERE cid='water'",[]).unwrap();assert_eq!(cache.auto_reports(&id,&profiles,&reports).unwrap(),0);
+        cache.0.execute("UPDATE devices SET address='192.0.2.9' WHERE id='g'",[]).unwrap();assert_eq!(cache.auto_reports(&id,&profiles,&reports).unwrap(),0);
+    }
     #[test]fn cache_keeps_last_good_and_rejects_changed_identity(){
         let dir=std::env::temp_dir().join(format!("tuya-cache-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();let path=dir.join("test.sqlite");

@@ -213,7 +213,7 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||(!production&&db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite"))||seconds>86400{anyhow::bail!("explicit isolated combined pilot required")}
     if seconds>3600{
         if std::env::var("TUYA_RUST_SOAK").as_deref()!=Ok("1"){anyhow::bail!("extended duration requires explicit soak opt-in")}
-        for flag in ["TUYA_RUST_CONTROL_PILOT","TUYA_RUST_COMBINED_CONTROL","TUYA_RUST_ALERTS","TUYA_RUST_COMBINED_YANDEX","TUYA_RUST_MANUAL_READ","TUYA_RUST_PASSIVE_DISCOVERY","TUYA_RUST_STATION_DIAGNOSTICS","TUYA_RUST_SCENE_CAPTURE"]{
+        for flag in ["TUYA_RUST_CONTROL_PILOT","TUYA_RUST_COMBINED_CONTROL","TUYA_RUST_ALERTS","TUYA_RUST_COMBINED_YANDEX","TUYA_RUST_MANUAL_READ","TUYA_RUST_PASSIVE_DISCOVERY","TUYA_RUST_STATION_DIAGNOSTICS","TUYA_RUST_SCENE_CAPTURE","TUYA_RUST_ZIGBEE_REPORTS"]{
             if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("extended soak requires read-only local polling")}
         }
     }

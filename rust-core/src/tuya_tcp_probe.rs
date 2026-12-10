@@ -31,6 +31,18 @@ pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<
     if dps.as_object().ok_or("invalid_status_reply")?.is_empty(){return Err("empty_status")}
     Ok(dps)
 }
+/// Gateway/child polling only. Parse the normal reply before returning any
+/// diagnostic reports. A failed read discards its reports conservatively.
+pub(crate) fn read_poll_reports(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>,known:&std::collections::BTreeSet<String>)->Result<(Value,Vec<(String,Value)>)>{
+    let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key)?;
+    let (cmd,payload)=if cid.is_some(){(16,query(cid))}else{(64,json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}}))};
+    let (f,reports)=s.read_with_reports(cmd,&payload,known)?;
+    let data=if cmd==64{serde_json::to_value(parse_gateway(strip_header(v,&f.payload)?)?)?}
+        else{parsed_dps(v,&f.payload,cid)?};
+    if !data.is_object()||cmd==16&&data.as_object().is_some_and(|d|d.is_empty()){bail!("invalid poll reply")}
+    Ok((data,reports))
+}
 /// Read a fresh status followed by an explicit DP6 report request, never CONTROL.
 pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,probe_phase:bool)->std::result::Result<Value,&'static str>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};

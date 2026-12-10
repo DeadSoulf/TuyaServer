@@ -111,8 +111,12 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
             for i,(label,value) in enumerate([("wet",True),("wet",True),("dry",False),("dry",False)],1):
                 meta={"diagnostic_kind":"water","operator_expected":{"event":label,"button":None},"capture_id":i,"report_count":1,"decoded":False}
                 c.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) VALUES('hub_diag','wet',unixepoch(),?,?,'push_report')",(json.dumps({"101":value}),json.dumps(meta)))
+        with sqlite3.connect(db) as c:
+            for _ in range(110):
+                c.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) VALUES('hub_diag','wet',unixepoch(),?,'{}','auto_report')",(json.dumps({"101":True}),))
         diag,_=req("/api/zigbee-observations",headers=wh)
-        assert diag["push_events_verified"] is False
+        assert diag["push_events_verified"] is False and diag["auto_reports_enabled"] is False
+        assert sum(x["kind"]=="auto_report" for x in diag["observations"])==25
         assert len(diag["candidates"])==1 and len(diag["candidates"][0]["codes"])==2
         assert all(x["decoded"] is False for x in diag["candidates"][0]["codes"])
         metrics,_=req("/api/alerts/catalog",headers=wh)

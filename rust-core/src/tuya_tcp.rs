@@ -87,6 +87,26 @@ impl Session {
         }
         bail!("empty response")
     }
+    /// Opportunistic reports on an existing read session. No extra command,
+    /// connection or waiting window; never used by the control path.
+    fn read_with_reports(mut self,cmd:u32,payload:&Value,known:&std::collections::BTreeSet<String>)->Result<(Frame,Vec<(String,Value)>)>{
+        if known.is_empty(){return self.single_read_request(cmd,payload).map(|f|(f,vec![]))}
+        if self.seq!=3||self.last_peer.is_some()||!matches!(cmd,16|64){bail!("probe requires fresh session and read command")}
+        self.send(cmd,&serde_json::to_vec(payload)?,false)?;
+        let deadline=Instant::now()+TIMEOUT;
+        let mut reports=vec![];let mut peer=None;let mut seen=std::collections::BTreeSet::new();
+        for _ in 0..8{
+            let f=receive_until(&mut self.tcp,self.version,&self.key,deadline)?;
+            if self.version==Version::V35&&peer.is_some_and(|p|f.sequence<=p){bail!("replayed response")}
+            peer=Some(f.sequence);
+            if f.command==cmd{if !f.payload.is_empty(){return Ok((f,reports))}continue}
+            if f.command!=8{bail!("unexpected command")}
+            if reports.len()<4&&seen.insert(f.sequence){
+                if let Some(r)=probe::scene_report(self.version,&f.payload,known){reports.push(r);}
+            }
+        }
+        bail!("empty response")
+    }
     // A single CONTROL on a newly authenticated connection, no retransmission.
     // Independent device sequence numbers are safe here only because the fresh
     // session has never sent any other application command. Readback is separate.
@@ -140,7 +160,7 @@ fn parsed_dps(v:Version,bytes:&[u8],cid:Option<&str>)->Result<Value>{
     Ok(dps.clone())
 }
 #[path="tuya_tcp_probe.rs"] mod probe;
-pub(crate) use probe::{probe_read,read_sample,read_sys_sample,capture_scene,read_gateway};
+pub(crate) use probe::{probe_read,read_sample,read_sys_sample,capture_scene,read_gateway,read_poll_reports};
 #[cfg(test)] use probe::{read_sys_session,scene_report,parse_gateway};
 
 /// Fresh authenticated session per operation in the isolated control pilot.

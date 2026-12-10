@@ -81,6 +81,24 @@
         assert_eq!(parse_gateway(strip_header(Version::V35,&f.payload).unwrap()).unwrap()["a"],true);
         server.join().unwrap();
     }
+    #[test]fn poll_reports_share_read_deadline_and_never_send_control(){
+        for v in [Version::V34,Version::V35]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let q=receive_request(&mut s,v,&KEY);assert_eq!(q.command,16);
+                reply(&mut s,v,&KEY,4,8,br#"{"cid":"known","dps":{"10":24}}"#);
+                reply(&mut s,v,&KEY,5,8,br#"{"cid":"unknown","dps":{"10":1}}"#);
+                reply(&mut s,v,&KEY,6,16,br#"{"cid":"relay","dps":{"1":true}}"#);
+                let mut next=[0;1];assert_eq!(s.read(&mut next).unwrap(),0);
+            });
+            let tcp=TcpStream::connect(addr).unwrap();let s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let known=std::collections::BTreeSet::from(["known".into()]);
+            let (reply,reports)=s.read_with_reports(16,&query(Some("relay")),&known).unwrap();
+            assert_eq!(parsed_dps(v,&reply.payload,Some("relay")).unwrap()["1"],true);
+            assert_eq!(reports,vec![("known".into(),json!({"10":24}))]);server.join().unwrap();
+        }
+    }
     #[test]fn fresh_control_sends_once_and_accepts_authenticated_independent_ack(){
         for v in [Version::V34,Version::V35]{
             let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();

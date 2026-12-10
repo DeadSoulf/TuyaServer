@@ -105,6 +105,8 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut stats:BTreeMap<&str,[u64;3]>=BTreeMap::new();
     let mut timing:BTreeMap<&str,Timing>=BTreeMap::new();
     let mut last_report=None;let mut last_log=None;let mut invalid_keys=0u64;
+    let auto_reports=std::env::var("TUYA_RUST_ZIGBEE_REPORTS").as_deref()==Ok("1");
+    let(mut reports_recorded,mut report_errors)=(0u64,0u64);
     let mut phase_reports=0u64;let mut phase_retry=PhaseRetry::default();let(mut phase_probe_cycles,mut phase_status_cycles)=(0u64,0u64);
     let report=|elapsed:u64,ok:u64,failed:u64,stale:u64,invalid_keys:u64,phase_reports:u64,jobs:usize,recovered:u64,alert_events:usize,stats:&BTreeMap<&str,[u64;3]>|{
         serde_json::json!({"status":if ok==0{"waiting_for_confirmed_reads"}else{"running"},"uptime_seconds":elapsed,"successful_cache_updates":ok,"failed_reads_recorded":failed,"skipped_updates":stale,"invalid_key_attempts":invalid_keys,"confirmed_phase_reports":phase_reports,"configured_jobs":jobs,"recovered_addresses":recovered,"alert_events":alert_events,"by_kind_success_failure_skipped":stats})
@@ -115,7 +117,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if seconds>0&&now.duration_since(start)>=Duration::from_secs(seconds){break}
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
-            value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());value["compound_errors"]=serde_json::json!(compound_errors);
+            value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());value["zigbee_auto_reports"]=serde_json::json!(reports_recorded);value["zigbee_report_errors"]=serde_json::json!(report_errors);value["zigbee_auto_reports_enabled"]=serde_json::json!(auto_reports);value["compound_errors"]=serde_json::json!(compound_errors);
             value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
@@ -180,7 +182,32 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             continue
         }
         let began=Instant::now();
+        let profiles=if auto_reports&&matches!(j.kind,Kind::Gateway|Kind::Relay|Kind::Climate){
+            match crate::scene_values::diagnostic_profiles(db.connection(),&e.did){Ok(p)=>p,Err(_)=>{report_errors+=1;Default::default()}}
+        }else{Default::default()};
         let (success,applied)=match (j.kind,vault.local_key(&e.encrypted)){
+            (kind,Ok(key)) if !profiles.is_empty()&&matches!(kind,Kind::Gateway|Kind::Relay|Kind::Climate)=>{
+                let known=profiles.keys().cloned().collect();
+                let cid=e.cid.as_deref();
+                let read=crate::tuya_tcp::read_poll_reports(e.address,&e.version,key,cid,&known);
+                let (success,applied,reports)=match (kind,read){
+                    (Kind::Gateway,Ok((v,reports)))=>{
+                        let nodes: BTreeMap<String,bool>=serde_json::from_value(v)?;
+                        (true,cache.apply(&id,Observation::Gateway(&nodes))?,reports)
+                    },
+                    (Kind::Relay,Ok((dp,reports))) if dp["1"].is_boolean()=>(true,cache.apply(&id,Observation::Relay(cid.unwrap(),&dp))?,reports),
+                    (Kind::Climate,Ok((dp,reports))) if dp["103"].as_i64().is_some_and(|v|(-20..=60).contains(&v))||dp["101"].as_i64().is_some_and(|v|(0..=100).contains(&v))=>(true,cache.apply(&id,Observation::Climate(cid.unwrap(),&dp))?,reports),
+                    (Kind::Gateway,_)=>(false,cache.apply(&id,Observation::GatewayFailed)?,vec![]),
+                    (Kind::Relay,_)=>(false,cache.apply(&id,Observation::RelayFailed(cid.unwrap()))?,vec![]),
+                    (Kind::Climate,_)=>(false,cache.apply(&id,Observation::ClimateFailed(cid.unwrap()))?,vec![]),
+                    _=>unreachable!()
+                };
+                if applied&&!reports.is_empty(){
+                    match cache.auto_reports(&id,&profiles,&reports){Ok(n)=>reports_recorded+=n as u64,Err(_)=>report_errors+=1}
+                }
+                (success,applied)
+            },
+
             (Kind::Gateway,Ok(key))=>match read_gateway(e.address,&e.version,key){
                 Ok(nodes)=>(true,cache.apply(&id,Observation::Gateway(&nodes))?),
                 Err(_)=>(false,cache.apply(&id,Observation::GatewayFailed)?),
@@ -229,7 +256,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     }
     let mut final_report=report(start.elapsed().as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
     final_report["by_kind_timing"]=serde_json::json!(&timing);final_report["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);final_report["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
-    final_report["compound_errors"]=serde_json::json!(compound_errors);
+    final_report["compound_errors"]=serde_json::json!(compound_errors);final_report["zigbee_auto_reports"]=serde_json::json!(reports_recorded);final_report["zigbee_report_errors"]=serde_json::json!(report_errors);final_report["zigbee_auto_reports_enabled"]=serde_json::json!(auto_reports);
     final_report["status"]=serde_json::json!("stopped");final_report["kind"]=serde_json::json!("poll_final");
     if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=final_report.clone()}
     Ok(final_report)

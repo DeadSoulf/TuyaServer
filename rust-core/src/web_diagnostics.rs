@@ -44,7 +44,7 @@ fn record_scene(c:&Connection,gw:&str,cid:&str,dp:&Value)->Result<()>{
     for (k,v) in dp.as_object().into_iter().flatten(){if prior.get(k)!=Some(v){changes.insert(k.clone(),json!({"previous":prior.get(k),"current":v,"previous_known":prior.get(k).is_some()}));}}
     let kind=if old.is_none(){"baseline"}else if changes.is_empty(){"unchanged"}else{"changed"};
     c.execute("INSERT INTO zigbee_observations(gateway_id,cid,ts,values_json,changes_json,kind) VALUES(?1,?2,unixepoch(),?3,?4,?5)",params![gw,cid,dp.to_string(),Value::Object(changes).to_string(),kind])?;
-    c.execute("DELETE FROM zigbee_observations WHERE id<(SELECT max(id)-999 FROM zigbee_observations)",[])?;Ok(())
+    c.execute("DELETE FROM zigbee_observations WHERE kind<>'auto_report' AND id<(SELECT id FROM zigbee_observations WHERE kind<>'auto_report' ORDER BY id DESC LIMIT 1 OFFSET 999)",[])?;Ok(())
 }
 fn scene_update(cache:&mut Cache,id:&Identity,cid:&str,category:&str,product:&str,dp:Option<&Value>)->Result<bool>{
     let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -165,7 +165,7 @@ async fn observations(State(app):State<Shared>,h:HeaderMap)->ApiResult{
         let u=principal(app,&tx,&h)?.ok_or_else(unauth)?;if u.role!="admin"{return Err(denied())}
         let mut q=tx.prepare(&format!("SELECT n.gateway_id,n.cid,COALESCE(NULLIF(l.alias,''),NULLIF(n.name,''),n.cid),n.model,n.read_at,n.read_result,n.dps,n.category,n.product FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN device_labels l ON l.source='zigbee:'||n.gateway_id||'/'||n.cid WHERE d.category='wg2' AND {DIAGNOSTIC_PROFILES} ORDER BY n.category,n.name,n.cid")).map_err(internal)?;
         let nodes=q.query_map([],|r|Ok(json!({"gateway_id":r.get::<_,String>(0)?,"cid":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"model":r.get::<_,Option<String>>(3)?,"read_at":r.get::<_,Option<String>>(4)?,"read_result":r.get::<_,Option<String>>(5)?,"dps":bounded(&serde_json::from_str(&r.get::<_,Option<String>>(6)?.unwrap_or_default()).unwrap_or(Value::Null)),"diagnostic_kind":diagnostic_kind(&r.get::<_,String>(7)?,&r.get::<_,String>(8)?),"product":r.get::<_,String>(8)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;drop(q);
-        let mut q=tx.prepare("SELECT id,ts,gateway_id,cid,kind,values_json,changes_json FROM zigbee_observations ORDER BY id DESC LIMIT 100").map_err(internal)?;
+        let mut q=tx.prepare("SELECT * FROM (SELECT id,ts,gateway_id,cid,kind,values_json,changes_json FROM zigbee_observations WHERE kind<>'auto_report' ORDER BY id DESC LIMIT 75) UNION ALL SELECT * FROM (SELECT id,ts,gateway_id,cid,kind,values_json,changes_json FROM zigbee_observations WHERE kind='auto_report' ORDER BY id DESC LIMIT 25) ORDER BY id DESC").map_err(internal)?;
         let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;drop(q);
         let mut out=vec![];
         let mut samples=std::collections::BTreeMap::<(String,String),Vec<(i64,String,Value)>>::new();
@@ -193,7 +193,7 @@ async fn observations(State(app):State<Shared>,h:HeaderMap)->ApiResult{
             (!values.is_empty()).then(||json!({"name":n["name"],"diagnostic_kind":n["diagnostic_kind"],"codes":values}))
         }).collect::<Vec<_>>();
         tx.commit().map_err(internal)?;
-        Ok(Json(json!({"nodes":nodes,"candidates":candidates,"observations":out,"mode":"read_and_diagnostic_reports","push_events_verified":false,"capture_enabled":app.diagnostics.is_some()&&std::env::var("TUYA_RUST_SCENE_CAPTURE").as_deref()==Ok("1")})))
+        Ok(Json(json!({"nodes":nodes,"candidates":candidates,"observations":out,"mode":"read_and_diagnostic_reports","push_events_verified":false,"capture_enabled":app.diagnostics.is_some()&&std::env::var("TUYA_RUST_SCENE_CAPTURE").as_deref()==Ok("1"),"auto_reports_enabled":app.live_since.is_some()&&std::env::var("TUYA_RUST_ZIGBEE_REPORTS").as_deref()==Ok("1")})))
     }).await
 }
 async fn capture(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):axum::extract::Path<String>,Json(b):Json<CaptureRequest>)->ApiResult{
@@ -232,7 +232,7 @@ async fn capture(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):a
         };
         for r in &reports{insert(r["cid"].as_str().ok_or_else(busy)?,r["ts"].as_i64().ok_or_else(busy)?,&r["values"],"push_report")?;}
         if reports.is_empty(){if let Some(cid)=&b.cid{insert(cid,jiff::Timestamp::now().as_second(),&json!({}),"capture_empty")?;}}
-        tx.execute("DELETE FROM zigbee_observations WHERE id<(SELECT max(id)-999 FROM zigbee_observations)",[]).map_err(internal)?;
+        tx.execute("DELETE FROM zigbee_observations WHERE kind<>'auto_report' AND id<(SELECT id FROM zigbee_observations WHERE kind<>'auto_report' ORDER BY id DESC LIMIT 1 OFFSET 999)",[]).map_err(internal)?;
         tx.commit().map_err(internal)?;
         Ok(Json(json!({"reports":reports,"push_events_verified":false,"commands_sent":0})))
     }).await

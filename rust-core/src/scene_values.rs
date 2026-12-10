@@ -53,3 +53,9 @@ pub(crate) fn candidates(samples:&[(i64,String,Value)])->Vec<Value>{
         assert!(candidates(&[(1,"wet".into(),json!({"101":true})),(2,"wet".into(),json!({"101":1})),(3,"dry".into(),json!({"101":false})),(4,"dry".into(),json!({"101":false}))]).iter().all(|x|x["label"]!="wet"));
     }
 }
+
+pub(crate) fn diagnostic_profiles(c:&rusqlite::Connection,gw:&str)->rusqlite::Result<std::collections::BTreeMap<String,(String,String)>>{
+    let mut q=c.prepare("SELECT cid,category,product FROM zigbee_nodes WHERE gateway_id=?1 AND ((category='wxkg' AND product IN ('tzvbimpq','sj7jbgks')) OR (category='sj' AND product='rzeSU2h9uoklxEwq') OR (category='ywbj' AND product='up3pngle')) ORDER BY cid LIMIT 1001")?;
+    let rows=q.query_map([gw],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,String>(1)?,r.get::<_,String>(2)?))))?.collect::<rusqlite::Result<std::collections::BTreeMap<_,_>>>()?;
+    Ok(if rows.len()>1000{Default::default()}else{rows})
+}
