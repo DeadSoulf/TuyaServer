@@ -45,18 +45,22 @@ point(){
  mv -Tf "$tmp/value" "$link"
  rmdir "$tmp"
 }
-backup(){
- local dir work
- dir=$(mktemp -d "$backuproot/backup.XXXXXXXX")
- work=$(mktemp -d "$state/.backup.XXXXXXXX")
- chown tuyaserver:tuyaserver "$work"
- if ! runuser -u tuyaserver -- "$bin" backup "$data/tuyaserver.sqlite3" "$work/tuyaserver.sqlite3" >&2; then rm -rf -- "$work" "$dir"; return 1; fi
- install -m600 "$work/tuyaserver.sqlite3" "$dir/tuyaserver.sqlite3"
- rm -rf -- "$work"
- install -m600 "$data/master.key" "$dir/master.key"
- install -m600 "$config/server.env" "$dir/server.env"
+backup()(
+ local dir='' work='' complete=no
+ dir=$(mktemp -d "$backuproot/backup.XXXXXXXX") || return 1
+ trap '[[ -z $work ]] || rm -rf -- "$work"; if [[ $complete != yes && -n $dir ]]; then rm -rf -- "$dir"; fi' EXIT
+ work=$(mktemp -d "$state/.backup.XXXXXXXX") || return 1
+ chown tuyaserver:tuyaserver "$work" || return 1
+ runuser -u tuyaserver -- "$bin" backup "$data/tuyaserver.sqlite3" "$work/tuyaserver.sqlite3" >&2 || return 1
+ install -o tuyaserver -g tuyaserver -m600 "$data/master.key" "$work/master.key" || return 1
+ # Verify the copied database against the copied key before reporting success.
+ runuser -u tuyaserver -- "$bin" check-vault "$work/tuyaserver.sqlite3" "$work/master.key" >&2 || return 1
+ install -m600 "$work/tuyaserver.sqlite3" "$dir/tuyaserver.sqlite3" || return 1
+ install -m600 "$work/master.key" "$dir/master.key" || return 1
+ install -m600 "$config/server.env" "$dir/server.env" || return 1
+ complete=yes
  printf '%s\n' "$dir"
-}
+)
 activate(){
  local old=$1 next=$2
  point "$root/current" "$next"

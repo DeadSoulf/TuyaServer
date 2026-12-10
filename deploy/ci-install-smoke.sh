@@ -40,6 +40,14 @@ test -f "$backup/master.key"
 if bash install.sh --bundle "$tmp/test.tar.gz" --pubkey "$tmp/test-public.pem" --host test.local --port 18080 >/dev/null 2>&1; then exit 1;fi
 systemctl is-active --quiet tuyaserver.service
 tuyaserver stop
+# Reject a damaged key before replacing the original data directory.
+bad=$(mktemp -d /var/backups/tuyaserver/backup.XXXXXXXX)
+cp "$backup/tuyaserver.sqlite3" "$bad/tuyaserver.sqlite3"
+printf 'invalid key' > "$bad/master.key"
+original=$(stat -c '%d:%i' /var/lib/tuyaserver/data)
+if tuyaserver restore "$bad" --confirm; then echo 'Invalid backup accepted' >&2; exit 1; fi
+[[ $(stat -c '%d:%i' /var/lib/tuyaserver/data) == "$original" ]]
+[[ $(systemctl show tuyaserver.service -p ActiveState --value) == inactive ]]
 tuyaserver restore "$backup" --confirm
 systemctl is-active --quiet tuyaserver.service
 # Signed malformed candidate simulates a startup failure; old program must return.
