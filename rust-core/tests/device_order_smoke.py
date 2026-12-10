@@ -56,6 +56,17 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         mh={"Authorization":"Bearer "+m["access_token"]}
         v,_=req("/api/v1/auth/login",{"username":"viewer_test","password":password})
         vh={"Authorization":"Bearer "+v["access_token"]}
+        with sqlite3.connect(db) as c:
+            c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('hub_diag','Fixture gateway','3.4','wg2')")
+            for cid,cat,prod in [('wet','sj','rzeSU2h9uoklxEwq'),('smoke','ywbj','up3pngle'),('remote','wxkg','tzvbimpq'),('other','sj','unverified')]:
+                c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product,dps) VALUES('hub_diag',?,?,?,?,?)",(cid,cid,cat,prod,'{"101":false}'))
+        diag,_=req("/api/zigbee-observations",headers=wh)
+        assert {n["diagnostic_kind"] for n in diag["nodes"]}=={"water","smoke","scene2"}
+        assert all(n["cid"]!="other" for n in diag["nodes"])
+        assert diag["push_events_verified"] is False and diag["capture_enabled"] is False and diag["candidates"]==[]
+        req("/api/zigbee/hub_diag/capture-scenes",{"cid":"wet","test":{"event":"wet","button":None}},wh,403)
+        # Mobile bearer must not be accepted by the Web diagnostics route.
+        req("/api/zigbee-observations",headers=mh,status=401)
         a,_=req("/api/device-order",headers=wh)
         assert req("/api/v1/device-order",headers=mh)[0]==a
         req("/api/v1/device-order",headers=wh,status=401)

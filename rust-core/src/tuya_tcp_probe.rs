@@ -69,7 +69,7 @@ pub(super) fn read_sys_session(mut s:Session,probe_phase:bool)->std::result::Res
     }
     Ok(dp)
 }
-/// Diagnostic capture of authenticated scene reports, never sends CONTROL.
+/// Diagnostic capture of authenticated known Zigbee reports, never sends CONTROL.
 /// A report must carry the same explicit known CID in every identity field.
 pub(super) fn scene_report(v:Version,bytes:&[u8],known:&std::collections::BTreeSet<String>)->Option<(String,Value)>{
     let raw:Value=serde_json::from_slice(strip_header(v,bytes).ok()?).ok()?;
@@ -81,7 +81,7 @@ pub(super) fn scene_report(v:Version,bytes:&[u8],known:&std::collections::BTreeS
 }
 pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,did:&str,known:&std::collections::BTreeSet<String>)->Result<Vec<Value>>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
-    if known.is_empty()||known.len()>1000{bail!("invalid scene inventory")}
+    if known.is_empty()||known.len()>1000{bail!("invalid diagnostic inventory")}
     let mut s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key)?;
     s.send(9,&serde_json::to_vec(&json!({"gwId":did,"devId":did}))?,false)?;
     let end=Instant::now()+Duration::from_secs(12);let mut peer=None;let mut reports=vec![];

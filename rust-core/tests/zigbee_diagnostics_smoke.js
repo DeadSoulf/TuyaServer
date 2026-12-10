@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const s=fs.readFileSync(process.argv[2],'utf8'),a=s.indexOf('function diagnosticTests('),b=s.indexOf('async function captureScene(',a);
+assert(a>=0&&b>a);const c=vm.createContext({});vm.runInContext(s.slice(a,b),c);
+assert.equal(c.diagnosticTests('scene2').length,6);assert.equal(c.diagnosticTests('scene3').length,9);
+assert.equal(c.diagnosticTests('water').length,2);assert.equal(c.diagnosticTests('smoke').length,2);
+assert.equal(c.diagnosticTests('unknown').length,0);
+assert.equal(c.candidateLabel('scene2','2:double_click'),'Кнопка 2 — двойное');
+assert.equal(c.candidateLabel('scene2','3:click'),'Без контрольной метки');
+assert.equal(c.candidateLabel('smoke','self_test'),'Штатная кнопка TEST');
+assert.equal(c.candidateLabel('water','wet'),'Проверка протечки по инструкции');
+assert.ok(s.includes("capture-scenes',{cid:n.cid,test:"));
+assert.ok(s.includes('data.capture_enabled===true'));assert.ok(s.includes('Только диагностическая гипотеза, не тревога и не команда.'));
+console.log('ZIGBEE DIAGNOSTICS UI PASS');
