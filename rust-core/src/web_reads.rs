@@ -72,8 +72,11 @@ fn zigbee_read_fresh(c:&Connection,g:&str,n:&str,start:i64,now:i64)->rusqlite::R
     // Only the exact battery climate profile has a 15-minute polling interval.
     // The gateway must still be healthy within 180 seconds, and observations must
     // come from this process. Never extend the freshness of relays or alarms.
-    let climate_age=(crate::poll::CLIMATE_INTERVAL_SECONDS+60) as i64;
+    let climate_age=crate::poll::CLIMATE_FRESH_SECONDS;
     c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes n JOIN zigbee_gateways g ON g.gateway_id=n.gateway_id WHERE n.gateway_id=?1 AND n.cid=?2 AND n.online=1 AND n.read_result='ok' AND unixepoch(n.read_at) BETWEEN max(?3,?4-CASE WHEN n.category='wsdcg' AND n.product='vtA4pDd6PLUZzXgZ' THEN ?5 ELSE 180 END) AND ?4 AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?3,?4-180) AND ?4)",rusqlite::params![g,n,start,now,climate_age],|r|r.get(0))
+}
+fn gateway_read_fresh(c:&Connection,id:&str,start:i64,now:i64)->rusqlite::Result<bool>{
+    c.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN zigbee_gateways g ON g.gateway_id=d.id WHERE d.id=?1 AND d.category='wg2' AND g.result='ok' AND unixepoch(g.checked_at) BETWEEN max(?2,?3-180) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0))
 }
 pub(in crate::http) fn fresh(app:&App,c:&Connection,d:&Value,child:bool)->std::result::Result<bool,ApiError>{
     let Some(start)=app.live_since else{return Ok(false)};
@@ -84,7 +87,8 @@ pub(in crate::http) fn fresh(app:&App,c:&Connection,d:&Value,child:bool)->std::r
         zigbee_read_fresh(c,g,n,start,now).map_err(internal)?
     }else{
         let Some(id)=source.strip_prefix("wifi:")else{return Ok(false)};
-        c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?3-90) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0)).map_err(internal)?
+        if d["profile"]["kind"]=="gateway"{gateway_read_fresh(c,id,start,now).map_err(internal)?}
+        else{c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND connection='online' AND unixepoch(checked_at) BETWEEN max(?2,?3-90) AND ?3)",rusqlite::params![id,start,now],|r|r.get(0)).map_err(internal)?}
     };
     Ok(ok)
 }
@@ -126,6 +130,18 @@ pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->
 
 #[cfg(test)]mod freshness_tests{
     use super::*;
+    #[test]fn gateway_freshness_uses_only_current_authenticated_gateway_reads(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE devices(id TEXT,category TEXT,connection TEXT);CREATE TABLE zigbee_gateways(gateway_id TEXT,result TEXT,checked_at TEXT);
+            INSERT INTO devices VALUES('g','wg2','offline'),('r','dlq','online');
+            INSERT INTO zigbee_gateways VALUES('g','ok',datetime(9900,'unixepoch')),('r','ok',datetime(9900,'unixepoch'));").unwrap();
+        assert!(gateway_read_fresh(&c,"g",9800,10000).unwrap());
+        assert!(!gateway_read_fresh(&c,"g",9950,10000).unwrap());
+        assert!(!gateway_read_fresh(&c,"r",9800,10000).unwrap());
+        assert!(!gateway_read_fresh(&c,"g",9800,10081).unwrap());
+        c.execute("UPDATE zigbee_gateways SET result='error'",[]).unwrap();
+        assert!(!gateway_read_fresh(&c,"g",9800,10000).unwrap());
+    }
     #[test]fn climate_window_matches_polling_without_extending_alarm_or_relay_freshness(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,online INTEGER,read_result TEXT,read_at TEXT,category TEXT,product TEXT);

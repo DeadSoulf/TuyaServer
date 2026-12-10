@@ -17,6 +17,15 @@ public final class TileTemperatureTest {
   check(TileTemperature.display(true,null).equals("— °C"));
   check(TileTemperature.display(true,Double.NaN).equals("— °C"));
   check(TileTemperature.display(true,"23").equals("— °C"));
+  check(TileTemperature.isActualTemperature("esphome","123","","°C","sensor","temperature"));
+  check(!TileTemperature.isActualTemperature("esphome","123","","°C","number","temperature"));
+  check(!TileTemperature.isActualTemperature("esphome","123","","°C","sensor","humidity"));
+  check(TileTemperature.measurementFresh(true,"yandex",1800));
+  check(!TileTemperature.measurementFresh(true,"yandex",1801));
+  check(!TileTemperature.measurementFresh(true,"yandex",null));
+  check(!TileTemperature.measurementFresh(true,"yandex",-1));
+  check(!TileTemperature.measurementFresh(false,"zigbee",0));
+  check(TileTemperature.measurementFresh(true,"zigbee",null));
   System.out.println("TileTemperature PASS");
  }
 }

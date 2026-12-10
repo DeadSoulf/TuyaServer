@@ -182,12 +182,12 @@ final class HomePanel{
   JSONObject temperature=null;JSONArray readings=a.arr(d,"metrics");
   for(int i=0;i<readings.length();i++){
    JSONObject m=readings.optJSONObject(i);if(m==null)continue;
-   if(TileTemperature.isTemperature(d.optString("transport"),m.optString("id"),m.optString("dp"),m.optString("unit"))){temperature=m;break;}
+   if(TileTemperature.isActualTemperature(d.optString("transport"),m.optString("id"),m.optString("dp"),m.optString("unit"),m.optString("kind"),m.optString("class"))){temperature=m;break;}
   }
   String kind=d.optString("kind").toLowerCase(Locale.ROOT);
-  if(temperature!=null||kind.equals("climate")||kind.contains("temperature")){
+  if(temperature!=null||kind.equals("climate")||kind.equals("esphome_climate")||kind.contains("temperature")){
    Object value=temperature==null?null:temperature.opt("value");
-   String reading=TileTemperature.display(online(d),value);
+   String reading=TileTemperature.display(TileTemperature.measurementFresh(online(d),d.optString("transport"),temperature==null?null:temperature.opt("age_seconds")),value);
    TextView degrees=label(reading,26,reading.startsWith("—")?GRAY:WHITE,true);
    degrees.setMaxLines(1);degrees.setEllipsize(TextUtils.TruncateAt.END);degrees.setPadding(0,dp(4),0,dp(2));c.addView(degrees);
    c.setContentDescription(c.getContentDescription()+". Температура: "+reading);
@@ -196,6 +196,7 @@ final class HomePanel{
   LinearLayout bottom=new LinearLayout(a);bottom.setGravity(Gravity.CENTER_VERTICAL);
   TextView location=label(room(d),12,GRAY,false);location.setSingleLine(true);location.setEllipsize(TextUtils.TruncateAt.END);bottom.addView(location,new LinearLayout.LayoutParams(0,-2,1));
   TextView arrow=label(open?"⌃":"⌄",22,GRAY,true);arrow.setGravity(Gravity.CENTER);bottom.addView(arrow,new LinearLayout.LayoutParams(dp(28),dp(30)));c.addView(bottom);
+  if(kind.equals("smoke")||kind.equals("water")){c.addView(label("Состояние тревоги неизвестно",12,GOLD,true));c.setContentDescription(c.getContentDescription()+". Состояние тревоги неизвестно");}
   String state=online(d)?(relay(d)?(d.optBoolean("relay")?"Включено":"Выключено"):"В сети"):"Нет свежих данных";c.addView(label(state,12,online(d)?(relay(d)&&!d.optBoolean("relay")?GRAY:GREEN):GRAY,true));
   return c;
  }
@@ -205,10 +206,11 @@ final class HomePanel{
   LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);ImageView art=DeviceArtwork.view(a,d);art.setBackground(bg(0xff262629,10));LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(56),dp(56));ap.rightMargin=dp(12);title.addView(art,ap);title.addView(label(name,20,WHITE,true),new LinearLayout.LayoutParams(0,-2,1));title.addView(a.button("⌃",()->{expanded="";a.render();}),new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(title);
   c.addView(label((online(d)?"● В сети":"● Нет свежих данных")+" · "+d.optString("transport"),13,online(d)?GREEN:GRAY,false));
   a.caption(c,room(d)+" · "+d.optString("kind",""));a.caption(c,"Обновлено: "+a.val(d,"updated_at"));
+  if("smoke".equals(d.optString("kind"))||"water".equals(d.optString("kind")))a.caption(c,"Состояние тревоги неизвестно: наличие связи не подтверждает отсутствие опасности.");
   JSONArray metrics=a.arr(d,"metrics");
   if(metrics.length()==0)a.caption(c,"Нет доступных измерений.");
   else for(int i=0;i<metrics.length();i+=2){
-   LinearLayout row=new LinearLayout(a);for(int j=i;j<Math.min(i+2,metrics.length());j++){JSONObject m=metrics.optJSONObject(j);if(m==null)continue;LinearLayout cell=a.vertical();cell.setBackground(a.surface(true));cell.setPadding(dp(12),dp(12),dp(12),dp(12));TextView key=label(m.optString("label"),12,GRAY,false);cell.addView(key);cell.addView(label(fresh?a.number(m.opt("value"))+" "+m.optString("unit"):"—",18,WHITE,true));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.setMargins(j==i?0:dp(5),dp(6),j==i?dp(5):0,0);row.addView(cell,cp);}
+   LinearLayout row=new LinearLayout(a);for(int j=i;j<Math.min(i+2,metrics.length());j++){JSONObject m=metrics.optJSONObject(j);if(m==null)continue;LinearLayout cell=a.vertical();cell.setBackground(a.surface(true));cell.setPadding(dp(12),dp(12),dp(12),dp(12));TextView key=label(m.optString("label"),12,GRAY,false);cell.addView(key);cell.addView(label(TileTemperature.measurementFresh(fresh,d.optString("transport"),m.opt("age_seconds"))?a.number(m.opt("value"))+" "+m.optString("unit"):"—",18,WHITE,true));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.setMargins(j==i?0:dp(5),dp(6),j==i?dp(5):0,0);row.addView(cell,cp);}
    if(i+1>=metrics.length())row.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));c.addView(row);
   }
   if(relay(d)){boolean current=d.optBoolean("relay");a.caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(allowed(d))c.addView(a.button(current?"Выключить устройство":"Включить устройство",()->a.confirmSwitch(id,name,current)));else a.caption(c,!a.mobileControl?"Мобильное управление выключено или нет прав":!online(d)?"Нет свежего состояния":"Управление не разрешено для этого устройства");}

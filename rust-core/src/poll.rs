@@ -5,6 +5,7 @@ use std::time::{Duration,Instant};
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Kind{Meter,Local,Gateway,Relay,Climate}
 pub(crate) const CLIMATE_INTERVAL_SECONDS:u64=900;
+pub(crate) const CLIMATE_FRESH_SECONDS:i64=(CLIMATE_INTERVAL_SECONDS+60) as i64;
 impl Kind{fn interval(self)->u64{match self{Self::Meter=>1,Self::Local=>15,Self::Gateway=>90,Self::Relay=>2,Self::Climate=>CLIMATE_INTERVAL_SECONDS}}}
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Job{pub source:String,pub kind:Kind}

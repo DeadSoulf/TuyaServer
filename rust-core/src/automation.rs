@@ -134,7 +134,7 @@ pub(crate) fn alert_catalog_since(c:&Connection,now:i64,live:bool,since:i64)->Re
         let age=stamp.filter(|t|*t<=now&&*t>=since).map(|t|now-t);
         for (key,metric,label,unit,lo,hi) in [("103","temperature","Температура","°C",-20,60),("101","humidity","Влажность","%",0,100)]{
             let v=dp[key].as_i64().filter(|x|(lo..=hi).contains(x));
-            let valid=online==Some(true)&&age.is_some_and(|a|a<=1800)&&v.is_some();
+            let valid=online==Some(true)&&age.is_some_and(|a|a<=crate::poll::CLIMATE_FRESH_SECONDS)&&v.is_some();
             add(&source,&name,metric,label,unit,if valid{v.map(|n|n as f64)}else{None});
             add(&source,&name,&format!("{metric}_age"),"Возраст данных","мин",age.map(|a|a as f64/60.));
             add(&source,&name,&format!("{metric}_unavailable"),"Нет свежих данных","",Some(if valid{0.}else{1.}));
@@ -367,6 +367,18 @@ pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<u
         compound_change(&c,id,None).unwrap();assert_eq!(compound_listing(&c).unwrap()["rules"],json!([]));
     }
 
+    #[test]fn climate_alerts_expire_at_same_boundary_as_ui(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('g','hub','3.4','wg2')",[]).unwrap();
+        c.execute("INSERT INTO zigbee_gateways VALUES('g',datetime(9990,'unixepoch'),'ok')",[]).unwrap();
+        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product,online,read_at,read_result,dps) VALUES('g','n','climate','wsdcg','vtA4pDd6PLUZzXgZ',1,datetime(9040,'unixepoch'),'ok',?1)",[r#"{"103":23,"101":45}"#]).unwrap();
+        let v=alert_catalog_since(&c,10000,true,9000).unwrap();let value=|m:&str|v.iter().find(|x|x["metric"]==m).unwrap()["value"].clone();
+        assert_eq!(value("temperature"),23.0);assert_eq!(value("temperature_unavailable"),0.0);
+        let v=alert_catalog_since(&c,10001,true,9000).unwrap();let value=|m:&str|v.iter().find(|x|x["metric"]==m).unwrap()["value"].clone();
+        assert!(value("temperature").is_null());assert_eq!(value("temperature_unavailable"),1.0);
+        let v=alert_catalog_since(&c,10000,true,9500).unwrap();assert!(v.iter().find(|x|x["metric"]=="temperature").unwrap()["value"].is_null());
+    }
     #[test]fn rules_hold_unknown_recovery_and_daily_dedupe(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE system_timezone(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE alert_rules(id INTEGER PRIMARY KEY,name TEXT,kind TEXT,source TEXT,metric TEXT,op TEXT,threshold REAL,hold_seconds INTEGER,daily_time TEXT,enabled INTEGER,pending_at INTEGER,active INTEGER DEFAULT 0,last_day TEXT,state TEXT,last_value REAL,evaluated_at INTEGER); CREATE TABLE alert_events(id INTEGER PRIMARY KEY,rule_id INTEGER,ts INTEGER,kind TEXT,message TEXT,acknowledged INTEGER DEFAULT 0); INSERT INTO alert_rules VALUES(1,'test','threshold','x','temp','gt',20,30,NULL,1,NULL,0,NULL,'waiting',NULL,NULL); INSERT INTO alert_rules VALUES(2,'daily','daily','','','',NULL,0,'00:00',1,NULL,0,NULL,'waiting',NULL,NULL);").unwrap();
