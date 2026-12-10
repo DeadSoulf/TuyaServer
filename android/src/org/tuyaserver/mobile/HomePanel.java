@@ -145,6 +145,21 @@ final class HomePanel{
   }else{TextView dot=label("●",18,online(d)?GREEN:GRAY,false);top.addView(dot);}
   c.addView(top);c.addView(new View(a),new LinearLayout.LayoutParams(1,dp(8)));
   TextView n=label(name,16,WHITE,true);n.setMaxLines(3);n.setEllipsize(TextUtils.TruncateAt.END);c.addView(n);
+  // Use the same device metrics as the expanded details; never send an extra request.
+  JSONObject temperature=null;JSONArray readings=a.arr(d,"metrics");
+  for(int i=0;i<readings.length();i++){
+   JSONObject m=readings.optJSONObject(i);if(m==null)continue;
+   if(TileTemperature.isTemperature(d.optString("transport"),m.optString("id"),m.optString("dp"),m.optString("unit"))){temperature=m;break;}
+  }
+  String kind=d.optString("kind").toLowerCase(Locale.ROOT);
+  if(temperature!=null||kind.equals("climate")||kind.contains("temperature")){
+   Object value=temperature==null?null:temperature.opt("value");
+   String reading=TileTemperature.display(online(d),value);
+   TextView degrees=label(reading,26,reading.startsWith("—")?GRAY:WHITE,true);
+   degrees.setMaxLines(1);degrees.setEllipsize(TextUtils.TruncateAt.END);degrees.setPadding(0,dp(4),0,dp(2));c.addView(degrees);
+   c.setContentDescription(c.getContentDescription()+". Температура: "+reading);
+  }
+
   LinearLayout bottom=new LinearLayout(a);bottom.setGravity(Gravity.CENTER_VERTICAL);
   TextView location=label(room(d),12,GRAY,false);location.setSingleLine(true);location.setEllipsize(TextUtils.TruncateAt.END);bottom.addView(location,new LinearLayout.LayoutParams(0,-2,1));
   TextView arrow=label(open?"⌃":"⌄",22,GRAY,true);arrow.setGravity(Gravity.CENTER);bottom.addView(arrow,new LinearLayout.LayoutParams(dp(28),dp(30)));c.addView(bottom);
