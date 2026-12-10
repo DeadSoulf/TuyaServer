@@ -115,6 +115,7 @@ jobs:
           node rust-core/tests/update_ui_smoke.js app/index.html
           node rust-core/tests/map_fit_smoke.js app/index.html
           node rust-core/tests/web_connection_smoke.js app/index.html
+          node rust-core/tests/device_artwork_smoke.js .
           bash deploy/test-backup.sh
           python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)

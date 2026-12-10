@@ -8,6 +8,8 @@ import java.util.*;
 final class MapCanvas extends View{
  interface OpenDevice{void open(JSONObject d);}
  final JSONArray objects,devices;final OpenDevice action;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+ final Map<String,Bitmap> artwork=new HashMap<>();
+ final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
  final ScaleGestureDetector zoom;float scale=1,ox=0,oy=0,lastX,lastY,downX,downY;boolean moved=false,multi=false;
  MapCanvas(Context c,JSONArray a,JSONArray d,OpenDevice fn){super(c);objects=a;devices=d;action=fn;setContentDescription("Интерактивная карта дома");zoom=new ScaleGestureDetector(c,new ScaleGestureDetector.SimpleOnScaleGestureListener(){@Override public boolean onScale(ScaleGestureDetector detector){multi=true;float n=Math.max(.025f,Math.min(12f,scale*detector.getScaleFactor()));float x=detector.getFocusX(),y=detector.getFocusY();ox=x-(x-ox)*n/scale;oy=y-(y-oy)*n/scale;scale=n;invalidate();return true;}});}
  boolean rect(JSONObject o){return "building".equals(o.optString("kind"))||"room".equals(o.optString("kind"));}
@@ -20,6 +22,11 @@ final class MapCanvas extends View{
   if(!Float.isFinite(left)){scale=1;ox=getWidth()/2f;oy=getHeight()/2f;}else{scale=Math.max(.025f,Math.min(12f,Math.min((getWidth()-32)/Math.max(1,right-left),(getHeight()-32)/Math.max(1,bottom-top))));ox=getWidth()/2f-(left+right)*scale/2;oy=getHeight()/2f-(top+bottom)*scale/2;}invalidate();
  }
  JSONObject find(String id){if(id.isEmpty())return null;for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&id.equals(d.optString("id")))return d;}return null;}
+ Bitmap picture(String type){
+  Bitmap b=artwork.get(type);if(b!=null)return b;
+  int id=DeviceArtwork.resource(getContext(),type);if(id==0)return null;
+  b=BitmapFactory.decodeResource(getResources(),id);if(b!=null)artwork.put(type,b);return b;
+ }
  @Override protected void onDraw(Canvas c){
   c.drawColor(0xff121214);c.save();c.translate(ox,oy);c.scale(scale,scale);
   for(String kind:new String[]{"building","room","camera","device"})for(int i=0;i<objects.length();i++){JSONObject o=objects.optJSONObject(i);if(o==null||!kind.equals(o.optString("kind")))continue;float x=f(o,"x"),y=f(o,"y");
@@ -28,6 +35,7 @@ final class MapCanvas extends View{
    else{
     if(kind.equals("camera")){float r=f(o,"range");p.setColor(0x448ee3b5);c.drawArc(new RectF(x-r,y-r,x+r,y+r),f(o,"angle")-f(o,"fov")/2,f(o,"fov"),true,p);}
     JSONObject d=find(o.optString("device"));p.setColor(d!=null&&d.optBoolean("online")&&d.optBoolean("fresh")?0xff166534:0xff494348);c.drawCircle(x,y,12,p);p.setStyle(Paint.Style.STROKE);p.setColor(0xffe4bd78);p.setStrokeWidth(1.5f);c.drawCircle(x,y,12,p);p.setStyle(Paint.Style.FILL);
+    Bitmap b=picture(kind.equals("camera")?"camera":DeviceArtwork.type(d));if(b!=null)c.drawBitmap(b,null,new RectF(x-11,y-11,x+11,y+11),imagePaint);
    }p.setTextSize(13);p.setColor(0xfff4f1eb);c.drawText(o.optString("name"),x+(rect(o)?8:16),y+(rect(o)?20:4),p);
   }c.restore();
  }

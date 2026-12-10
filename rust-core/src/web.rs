@@ -30,7 +30,7 @@ impl Web{
         let (_,s)=html.split_once("<script>").ok_or_else(||anyhow::anyhow!("missing script"))?;
         let (script,_)=s.split_once("</script>").ok_or_else(||anyhow::anyhow!("missing script end"))?;
         let hash=Base64::encode_string(&Sha256::digest(script.as_bytes()));
-        let csp=HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"))?;
+        let csp=HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"))?;
         // Fixed notice outside the trusted script: backup reads, not a second active controller.
         let pos=html.find("<body>").ok_or_else(||anyhow::anyhow!("missing body"))?+6;
         let mut html=html;html.insert_str(pos,"<div role=\"status\" style=\"padding:8px;text-align:center;background:#493565;color:white\">Rust: тестовый режим · копия базы · управление оборудованием отключено</div>");

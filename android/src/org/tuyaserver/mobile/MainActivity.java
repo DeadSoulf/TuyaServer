@@ -301,8 +301,14 @@ public final class MainActivity extends Activity {
    visibleDevices.add(d);
   }home.grid(results,visibleDevices,"Нет устройств по выбранному фильтру.");
  }
+ void deviceArt(LinearLayout c,JSONObject d){deviceArt(c,DeviceArtwork.type(d));}
+ void deviceArt(LinearLayout c,String type){
+  ImageView image=new ImageView(this);image.setImageResource(DeviceArtwork.resource(this,type));image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+  c.addView(image,0,new LinearLayout.LayoutParams(dp(56),dp(56)));
+ }
  void deviceCard(LinearLayout parent,JSONObject d){
   String id=d.optString("id");LinearLayout c=cardIn(parent,d.optString("name","Устройство"));boolean fresh=d.optBoolean("fresh"),online=d.optBoolean("online")&&fresh;
+  deviceArt(c,d);
   TextView state=text((online?"●  В сети":"●  Нет свежих данных")+" · "+d.optString("transport"),13,online?0xff8ee3b5:MUTED);c.addView(state);
   String loc=d.optString("location");if(!loc.isEmpty())caption(c,loc);
   JSONArray metrics=arr(d,"metrics");if(fresh)for(int k=0;k<metrics.length();k++){JSONObject m=metrics.optJSONObject(k);if(m!=null)metric(c,m.optString("label"),number(m.opt("value"))+" "+m.optString("unit"));}
@@ -332,7 +338,7 @@ public final class MainActivity extends Activity {
   String id=d.optString("id");StringBuilder b=new StringBuilder(d.optString("transport")+" · "+(d.optBoolean("fresh")?"Свежие данные":"Нет свежих данных"));
   b.append("\n").append(d.optString("location"));b.append("\nТип: ").append(d.optString("kind"));
   if(d.optBoolean("fresh")){JSONArray m=arr(d,"metrics");for(int i=0;i<m.length();i++){JSONObject x=m.optJSONObject(i);if(x!=null)b.append("\n").append(x.optString("label")).append(": ").append(number(x.opt("value"))).append(" ").append(x.optString("unit"));}}
-  AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("name")).setMessage(b.toString()).setPositiveButton("Закрыть",null);
+  AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("name")).setIcon(DeviceArtwork.resource(this,DeviceArtwork.type(d))).setMessage(b.toString()).setPositiveButton("Закрыть",null);
   if("climate".equals(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
   else if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
   dialog.show();
@@ -342,7 +348,7 @@ public final class MainActivity extends Activity {
   LinearLayout c=card("Потребление и стоимость");caption(c,"Текущий тариф: "+rubles(energy.opt("tariff"))+" / кВт·ч. Оценка только учтённых интервалов.");
   if(!"RUB".equals(energy.optString("currency")))caption(c,"Для тарифа в рублях обновите сервер до 1.1.5.");
   JSONArray a=arr(energy,"devices");for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;
-   LinearLayout e=card(d.optString("name")+(d.optString("id").equals(energy.optString("root_id"))?" · основной ввод":""));JSONObject periods=obj(d,"periods");
+   LinearLayout e=card(d.optString("name")+(d.optString("id").equals(energy.optString("root_id"))?" · основной ввод":""));deviceArt(e,d);JSONObject periods=obj(d,"periods");
    String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+rubles(p.opt("estimated_cost"))+" · покрытие "+number(p.opt("coverage_percent"))+"%");}}
   }if(a.length()==0)caption(c,"Нет доступных счётчиков.");
   renderCatalog("energy");
@@ -350,7 +356,7 @@ public final class MainActivity extends Activity {
  void renderCatalog(String domain){
   JSONArray a=arr(catalog,"devices");
   if(a.length()==0){caption(content,catalog==null?"Обновите данные.":"Нет доступных датчиков.");return;}
-  for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;LinearLayout c=card(d.optString("name"));JSONArray ms=arr(d,"metrics");
+  for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;LinearLayout c=card(d.optString("name"));if("climate".equals(domain))deviceArt(c,"climate");else deviceArt(c,d);JSONArray ms=arr(d,"metrics");
    for(int j=0;j<ms.length();j++){JSONObject m=ms.optJSONObject(j);if(m==null)continue;
     if(!m.isNull("current"))metric(c,m.optString("label"),number(m.opt("current"))+" "+m.optString("unit"));
     if(m.optBoolean("has_data"))c.addView(button(m.optString("label")+" · График →",()->choosePeriod(domain,d,m)));else caption(c,m.optString("label")+" · пока нет истории");
@@ -421,7 +427,7 @@ public final class MainActivity extends Activity {
   request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null||g!=generation||!visible||!admin())return;JSONObject d=data[0];String state=d.optString("state"),msg;
    switch(state){case "available":msg="Frigate отвечает";break;case "not_configured":msg="Не подключён";break;case "stats_unavailable":msg="Статистика недоступна";break;case "busy":msg="Проверка уже выполняется";break;case "preview_disabled":msg="Отключено в тестовом режиме";break;case "config_invalid":msg="Ошибка настройки";break;default:msg="Frigate не отвечает";}
    closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));panel.addView(text(msg+(d.isNull("version")?"":" · "+d.optString("version")),16,TEXT));
-   JSONArray cameras=arr(d,"cameras");for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c==null)continue;String id=c.optString("id");if(!id.matches("[a-zA-Z0-9_-]{1,128}"))continue;panel.addView(text(id+" · "+(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS"),14,MUTED));panel.addView(button("Посмотреть кадр",()->{closeCameraDialog();cameraFrame(id);}));}
+   JSONArray cameras=arr(d,"cameras");for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c==null)continue;String id=c.optString("id");if(!id.matches("[a-zA-Z0-9_-]{1,128}"))continue;LinearLayout camera=cardIn(panel,"");deviceArt(camera,"camera");camera.addView(text(id+" · "+(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS"),14,MUTED));camera.addView(button("Посмотреть кадр",()->{closeCameraDialog();cameraFrame(id);}));}
    if(cameras.length()==0&&state.equals("available"))panel.addView(text("Нет настроенных камер",14,MUTED));
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Камеры").setView(scroll).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);
