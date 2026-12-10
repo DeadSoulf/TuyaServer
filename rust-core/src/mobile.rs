@@ -16,7 +16,7 @@ fn descriptor(d:&Value,zig:bool,can:bool)->Value{
     let metrics:Vec<_>=d["profile"]["metrics"].as_array().into_iter().flatten().filter(|m|m["value"].as_f64().is_some_and(f64::is_finite)).map(|m|json!({"id":m["dp"],"label":m["label"],"unit":m["unit"],"value":m["value"]})).collect();
     let relay=if zig&&d["profile"]["kind"]=="relay"{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
     let online=if zig{d["online"].as_i64().map(|v|v==1)}else{Some(d["connection"]=="online")};
-    json!({"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":d["profile"]["fresh"],"updated_at":if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"actions":{"switch":can&&relay.is_some()}})
+    json!({"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"model":d["model"],"category":d["category"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":d["profile"]["fresh"],"updated_at":if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"actions":{"switch":can&&relay.is_some()}})
 }
 fn tz_name(c:&Connection)->Result<String>{Ok(c.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"UTC".into()))}
 pub(in crate::http) fn boundaries(zone:&str,end:i64)->Result<[i64;3]>{

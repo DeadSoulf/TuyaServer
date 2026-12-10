@@ -24,10 +24,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                 let mut out=Vec::new();for row in rows{let s=row.map_err(internal)?;if policy.can_view(&s){out.push(s)}}
                 json!({"sources":out})
             },
-            Read::Order=>{
-                let row:Option<(String,i64)>=tx.query_row("SELECT keys_json,revision FROM device_order WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
-                let (s,revision)=row.unwrap_or(("[]".into(),0));let mut order:Vec<String>=serde_json::from_str(&s).map_err(internal)?;order.retain(|s|policy.can_view(s));json!({"order":order,"revision":revision})
-            },
+            Read::Order=>settings::order_read(&tx,&u)?.0,
             Read::Preferences=>{
                 let mut q=tx.prepare("SELECT source,hidden_json,revision FROM card_preferences").map_err(internal)?;
                 let rows=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?))).map_err(internal)?;

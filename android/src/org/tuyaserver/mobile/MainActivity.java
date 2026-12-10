@@ -186,9 +186,10 @@ public final class MainActivity extends Activity {
  void load(){
   if(home.dragging()||busy||token==null)return;
   final Api a=api;final String t=token;final int selected=tab;
-  final JSONObject[] out=new JSONObject[8];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
+  final JSONObject[] out=new JSONObject[9];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
    out[0]=a.get("/devices",t);out[1]=a.get("/favorites",t);
+   try{out[8]=a.get("/device-order",t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status!=404&&e.status!=501)throw e;}
    if(selected==ENERGY||selected==OVERVIEW||selected==HOME)out[2]=a.get("/energy/cost",t);
    if(selected==HOME){
     String meter=out[2].isNull("root_id")?"":out[2].optString("root_id","");loadedMeter[0]=meter;
@@ -211,7 +212,7 @@ public final class MainActivity extends Activity {
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
   },()->{
-   devices=arr(out[0],"devices");sources=arr(out[1],"sources");
+   devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
    if(selected!=tab){load();return;}
    energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
    if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}

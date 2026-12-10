@@ -16,7 +16,7 @@ final class HomePanel{
  final MainActivity a;String selected="all",expanded="";int tabScroll=0;
  HorizontalScrollView tabs; JSONObject detailHistory;String detailKey="",detailMetric="",detailPeriod="day",detailError="";long detailAt=0;boolean detailLoading=false;
  HomePanel(MainActivity a){this.a=a;}
- void reset(){cancelDrag();selected="all";expanded="";tabScroll=0;clearDetail();}
+ void reset(){cancelDrag();serverOrder=null;pendingOrder=null;selected="all";expanded="";tabScroll=0;clearDetail();}
  void clearDetail(){detailKey="";detailMetric="";detailHistory=null;detailError="";detailPeriod="day";detailLoading=false;detailAt=0;}
  int dp(float x){return a.dp(x);}
  GradientDrawable bg(int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
@@ -61,8 +61,10 @@ final class HomePanel{
    c.setOnClickListener(v->a.selectPage(MainActivity.ENERGY));
   }catch(Exception e){a.caption(c,"История пока недоступна.");}
  }
- // This preference is intentionally local: the server's personal-preferences schema
- // has no device-order field. Scope it to the current server and authenticated user.
+ // Shared Web order for supported sources, local preferences for ESPHome / old servers.
+ JSONObject serverOrder;List<String> pendingOrder;
+ void acceptOrder(JSONObject value){serverOrder=value;}
+ boolean shared(String id){return TileOrder.shared(id);}
  String orderKey(){return "tile_order_v1:"+android.net.Uri.encode(a.api.base)+":"+android.net.Uri.encode(a.user);}
  List<String> ids(List<JSONObject> items){List<String> out=new ArrayList<>();for(JSONObject d:items){String id=d.optString("id");if(!id.isEmpty())out.add(id);}return out;}
  List<String> globalIds(){List<String> out=new ArrayList<>();for(int i=0;i<a.devices.length();i++){JSONObject d=a.devices.optJSONObject(i);if(d!=null&&!d.optString("id").isEmpty())out.add(d.optString("id"));}return out;}
@@ -71,7 +73,38 @@ final class HomePanel{
   if(a.api!=null&&!a.user.isEmpty()){
    try{JSONArray raw=new JSONArray(a.getPreferences(0).getString(orderKey(),"[]"));for(int i=0;i<raw.length();i++)saved.add(raw.optString(i));}catch(Exception ignored){}
   }
-  return TileOrder.merge(saved,globalIds());
+  List<String> current=globalIds();List<String> local=TileOrder.merge(saved,current);
+  if(serverOrder==null)return local;
+  List<String> remote=new ArrayList<>();JSONArray arr=serverOrder.optJSONArray("order");
+  if(arr!=null)for(int i=0;i<arr.length();i++)remote.add(arr.optString(i));
+  return TileOrder.combineRemote(local,current,remote);
+ }
+ void saveOrder(List<String> order){
+  if(a.api==null||a.token==null)return;
+  List<String> current=globalIds(),local=TileOrder.visible(order,current);
+  if(serverOrder!=null&&!a.admin()){a.status.setText("Общий порядок меняет администратор");return;}
+  if(serverOrder==null){
+   a.getPreferences(0).edit().putString(orderKey(),new JSONArray(local).toString()).apply();
+   a.status.setText("Порядок сохранён на телефоне");return;
+  }
+  List<String> shared=TileOrder.sharedOrder(local);
+  JSONArray prev=serverOrder.optJSONArray("order");
+  if(prev!=null)for(int i=0;i<prev.length();i++){String id=prev.optString(i);if(shared(id)&&!shared.contains(id)){a.status.setText("Не все устройства доступны. Общий порядок не изменён.");return;}}
+  final Api api=a.api;final String token=a.token,key=orderKey();final long revision=serverOrder.optLong("revision");final int gen=a.generation;
+  final JSONObject[] result=new JSONObject[1];final String[] failure={""};
+  a.request(()->{
+   try{result[0]=api.post("/device-order",token,new JSONObject().put("order",new JSONArray(shared)).put("revision",revision));}
+   catch(Api.Failure e){if(e.status==401)throw e;failure[0]=e.status==409?"Порядок изменён в Web. Обновите и повторите перенос.":"Общий порядок не сохранён. Проверьте доступ.";result[0]=api.get("/device-order",token);}
+   catch(Exception e){failure[0]="Результат сохранения не подтверждён. Обновите список."; }
+  },()->{
+   if(a.generation!=gen||!key.equals(orderKey()))return;
+   if(result[0]!=null)acceptOrder(result[0]);
+   if(failure[0].isEmpty()){
+    a.getPreferences(0).edit().putString(key,new JSONArray(local).toString()).apply();
+    a.status.setText("Порядок синхронизирован с Web");
+   }else a.status.setText(failure[0]);
+   a.render();
+  },false);
  }
  static final class Move {
   final String source,key;final List<String> shown;final int generation;
@@ -79,10 +112,10 @@ final class HomePanel{
  }
  Move moving;
  boolean dragging(){return moving!=null;}
- void cancelDrag(){moving=null;}
+ void cancelDrag(){moving=null;pendingOrder=null;}
  boolean valid(Move m){return moving==m&&a.token!=null&&a.api!=null&&a.generation==m.generation&&m.key.equals(orderKey());}
  boolean beginDrag(View source,LinearLayout tile,String id,List<String> shown){
-  if(dragging()||a.token==null||a.api==null||a.user.isEmpty()||id.isEmpty()||shown.size()<2)return true;
+  if(dragging()||a.busy||a.token==null||a.api==null||a.user.isEmpty()||id.isEmpty()||shown.size()<2)return true;
   Move m=new Move(id,orderKey(),shown,a.generation);moving=m;
   // No ClipData or global flag: this gesture carries only local UI state.
   if(!source.startDragAndDrop(null,new View.DragShadowBuilder(tile),m,0)){moving=null;return true;}
@@ -90,8 +123,8 @@ final class HomePanel{
  }
  void finishDrag(Move m){
   if(moving!=m)return;
-  moving=null;
-  a.handler.post(()->{if(a.token!=null&&a.generation==m.generation)a.render();});
+  moving=null;List<String> order=pendingOrder;pendingOrder=null;
+  a.handler.post(()->{if(a.token!=null&&a.generation==m.generation){if(order!=null)saveOrder(order);a.render();}});
  }
  void installMove(LinearLayout tile,String id,List<String> shown){
   tile.setOnLongClickListener(v->beginDrag(v,tile,id,shown));
@@ -109,8 +142,8 @@ final class HomePanel{
     case DragEvent.ACTION_DROP:
      if(id.equals(m.source))return true;
      List<String> order=TileOrder.move(globalOrder(),m.shown,m.source,id);
-     a.getPreferences(0).edit().putString(m.key,new JSONArray(order).toString()).apply();
-     expanded="";clearDetail();tile.announceForAccessibility("Порядок плиток сохранён");return true;
+     pendingOrder=order;
+     expanded="";clearDetail();tile.announceForAccessibility("Порядок плиток изменён");return true;
     default:return false;
    }
   });

@@ -41,7 +41,8 @@ pub(crate) fn esphome_nodes(c:&Connection,admin:bool,live_since:Option<i64>,now:
 pub(crate) fn esphome_devices(c:&Connection,admin:bool,live_since:Option<i64>,now:i64)->Result<Vec<Value>>{
     Ok(esphome_nodes(c,admin,live_since,now)?.into_iter().map(|n|{
         let metrics=n["entities"].as_array().into_iter().flatten().filter(|e|e["value"].as_f64().is_some_and(f64::is_finite)).map(|e|json!({"id":e["key"],"label":e["name"],"unit":e["unit"],"value":e["value"]})).collect::<Vec<_>>();
-        json!({"id":n["id"],"name":n["name"],"location":"","kind":"esphome_node","transport":"esphome","online":n["online"],"fresh":n["fresh"],"updated_at":n["updated_at"],"metrics":metrics,"relay":null,"actions":{"switch":false}})
+        let climate=n["entities"].as_array().is_some_and(|a|a.iter().any(|e|e["kind"]=="sensor"&&matches!(e["class"].as_str(),Some("temperature"|"humidity"))));
+        json!({"id":n["id"],"name":n["name"],"location":"","kind":if climate{"esphome_climate"}else{"esphome_node"},"transport":"esphome","online":n["online"],"fresh":n["fresh"],"updated_at":n["updated_at"],"metrics":metrics,"relay":null,"actions":{"switch":false}})
     }).collect())
 }
 #[cfg(test)]mod tests{

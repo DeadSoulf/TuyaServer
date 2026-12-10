@@ -19,6 +19,14 @@ final class TileOrder {
   for(String id:merge(global,current))if(ids.contains(id))result.add(id);
   return result;
  }
+ static boolean shared(String id){return id.startsWith("wifi:")||id.startsWith("zigbee:")||id.startsWith("yandex:");}
+ static List<String> sharedOrder(List<String> order){List<String> out=new ArrayList<>();for(String id:order)if(shared(id))out.add(id);return out;}
+ static List<String> combineRemote(List<String> local,List<String> current,List<String> remote){
+  List<String> visible=visible(local,current),sharedCurrent=sharedOrder(current);
+  List<String> ranked=visible(remote,sharedCurrent);int next=0;
+  for(int i=0;i<visible.size();i++)if(shared(visible.get(i)))visible.set(i,ranked.get(next++));
+  return visible;
+ }
  static List<String> move(List<String> global,List<String> shown,String source,String target){
   List<String> all=merge(global,shown);
   List<String> ordered=visible(all,shown);

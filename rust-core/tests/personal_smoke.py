@@ -215,6 +215,21 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         made2=req("/api/v1/site-plans/save",{"id":None,"revision":0,"name":"Mobile plan","objects":objects},mh)[0]
         assert req(f"/api/site-plans/{made2['id']}",headers=ah)[0]["objects"]==objects
         req("/api/v1/site-plans/remove",made2,mh)
+        # Shared device order: same revision and ACL for Web and mobile, distinct authentication.
+        initial=req("/api/device-order",headers=ah)[0]
+        assert req("/api/v1/device-order",headers=mh)[0]==initial
+        req("/api/v1/device-order",headers=ah,status=401)
+        payload={"order":[allowed],"revision":initial["revision"]}
+        req("/api/v1/device-order",payload,vh,status=403)
+        req("/api/v1/device-order",payload,{**mh,"X-Tuya-Request":"0"},status=403)
+        req("/api/v1/device-order",{**payload,"order":[allowed,allowed]},mh,status=400)
+        req("/api/v1/device-order",{**payload,"order":["wifi:missing_test_device"]},mh,status=400)
+        saved=req("/api/v1/device-order",payload,mh)[0]
+        assert req("/api/device-order",headers=ah)[0]==saved
+        assert req("/api/v1/device-order",headers=vh)[0]["order"]==[allowed]
+        req("/api/v1/device-order",{**payload,"revision":saved["revision"]+1},mh,status=409)
+        reset=req("/api/device-order",{"order":[],"revision":saved["revision"]},ah)[0]
+        assert req("/api/v1/device-order",headers=mh)[0]==reset
         pref=req("/api/v1/personal-preferences",headers=vh)[0]
         pref["prefs"]["tariff"]["value"]=6.25
         changed=req("/api/v1/personal-preferences",{"prefs":pref["prefs"],"revision":pref["revision"]},vh)[0]

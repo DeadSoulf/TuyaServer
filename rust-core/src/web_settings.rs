@@ -4,7 +4,7 @@ use rusqlite::{params,TransactionBehavior};
 use std::collections::{BTreeMap,BTreeSet};
 use crate::auth::PublicAccount;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct Order{order:Vec<String>,revision:i64}
+pub(in crate::http) struct Order{order:Vec<String>,revision:i64}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Card{source:String,hidden:Option<Vec<String>>,revision:i64}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -50,8 +50,15 @@ fn valid_field(s:&str)->bool{
     }}
     s.strip_prefix("cloud:").is_some_and(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b':'|b'-')))
 }
-async fn order_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Order>)->ApiResult{
-    mutate(app,h,true,move|app,c,u|{
+pub(in crate::http) fn order_read(c:&Connection,u:&PublicAccount)->ApiResult{
+    let policy=Policy::load(c,&u.username).map_err(internal)?;
+    let row:Option<(String,i64)>=c.query_row("SELECT keys_json,revision FROM device_order WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+    let (raw,revision)=row.unwrap_or(("[]".into(),0));
+    let mut order:Vec<String>=serde_json::from_str(&raw).map_err(internal)?;
+    order.retain(|s|policy.can_view(s));Ok(Json(json!({"order":order,"revision":revision})))
+}
+pub(in crate::http) fn order_write(app:&App,c:&Connection,u:&PublicAccount,b:Order)->ApiResult{
+    if u.role!="admin"{return Err(denied())}
         if b.revision<0||b.order.len()>2000||b.order.iter().collect::<BTreeSet<_>>().len()!=b.order.len(){return Err(bad())}
         let (raw,rev):(String,i64)=c.query_row("SELECT keys_json,revision FROM device_order WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.unwrap_or(("[]".into(),0));
         if b.revision!=rev{return Err(conflict())}
@@ -62,7 +69,9 @@ async fn order_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Order>)->A
             c.execute("INSERT INTO device_order(id,keys_json,revision) VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET keys_json=excluded.keys_json,revision=excluded.revision",params![serde_json::to_string(&b.order).map_err(internal)?,new]).map_err(internal)?;new
         }else{rev};
         Ok(Json(json!({"order":b.order,"revision":new})))
-    }).await
+}
+async fn order_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Order>)->ApiResult{
+    mutate(app,h,true,move|app,c,u|order_write(app,c,u,b)).await
 }
 async fn card_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Card>)->ApiResult{
     mutate(app,h,true,move|app,c,u|{
