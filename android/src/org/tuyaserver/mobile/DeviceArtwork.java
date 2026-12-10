@@ -8,6 +8,8 @@ final class DeviceArtwork{
  static String type(JSONObject d){
   if(d==null)return "generic";
   String kind=d.optString("kind").toLowerCase(Locale.ROOT),name=d.optString("name").toLowerCase(Locale.ROOT),model=d.optString("model").toUpperCase(Locale.ROOT);
+  String category=d.optString("category").toLowerCase(Locale.ROOT);
+  String exact=ArtworkProfile.match(kind,model,category);if(exact!=null)return exact;
   if(kind.equals("three_phase_meter")||model.equals("KWS-306WF"))return "threephase";
   if(kind.equals("smart_meter")||model.equals("TO-Q-SYS-JWT"))return "meter";
   if(kind.equals("metering_breaker")||model.equals("TO-Q-SY1-JWT"))return "breaker";

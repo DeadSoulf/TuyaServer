@@ -62,9 +62,31 @@ final class UnlockMethods{
   if(a.busy||a.token!=null)return;int g=a.generation,n=serial;a.busy=true;
   a.executor.execute(()->{try{JSONObject saved=a.vault.unlockPattern(code);a.handler.post(()->{if(valid(g,n))a.resumeSaved(saved);});}catch(Exception e){a.handler.post(()->{if(valid(g,n)){a.busy=false;failed();}});}});
  });}
+ void offerBio(JSONObject saved){
+  if(a.token==null||a.busy||!a.visible||!a.vault.exists())return;
+  if(!bioAvailable()){a.load();return;}
+  int g=a.generation;
+  dialog=new AlertDialog.Builder(a).setTitle("Вход по отпечатку пальца").setMessage("Включить быстрый вход с подтверждением отпечатка Android? PIN останется резервным способом входа.").setNegativeButton("Позже",(d,w)->{if(g==a.generation)a.load();}).setPositiveButton("Включить",(d,w)->{if(g==a.generation&&a.token!=null&&!a.busy)enrollBio(saved);}).setOnCancelListener(d->{if(g==a.generation)a.load();}).create();dialog.show();
+ }
+ boolean bioAvailable(){
+  try{
+   if(Build.VERSION.SDK_INT>=30){
+    android.hardware.biometrics.BiometricManager m=a.getSystemService(android.hardware.biometrics.BiometricManager.class);
+    return m!=null&&m.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)==android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
+   }
+   FingerprintManager f=(FingerprintManager)a.getSystemService(Context.FINGERPRINT_SERVICE);return f!=null&&f.isHardwareDetected()&&f.hasEnrolledFingerprints();
+  }catch(Exception e){return false;}
+ }
+ void enableBio(){
+  if(a.token==null||a.busy)return;
+  if(!a.vault.exists()){message("Войдите с логином и паролем и настройте PIN, затем включите отпечаток.");return;}
+  if(!bioAvailable()){message("Добавьте отпечаток пальца и блокировку экрана в настройках Android.");return;}
+  if(a.vault.hasBio()){message("Отпечаток уже включён. Заблокируйте приложение для проверки.");return;}
+  withPin(this::enrollBio);
+ }
  void enrollBio(JSONObject saved){
-  try{Cipher c=a.vault.prepareBioEnroll();authenticate(c,"Включение отпечатка пальца",authenticated->{try{a.vault.finishBioEnroll(authenticated,saved);message("Биометрия включена");a.render();}catch(Exception e){a.vault.removeBio();message("Не удалось сохранить биометрический вход");}});}
-  catch(Exception e){message("Биометрия недоступна. Настройте отпечаток и блокировку экрана в Android.");}
+  try{Cipher c=a.vault.prepareBioEnroll();authenticate(c,"Включение отпечатка пальца",authenticated->{try{a.vault.finishBioEnroll(authenticated,saved);message("Биометрия включена");a.load();}catch(Exception e){a.vault.removeBio();message("Не удалось сохранить биометрический вход");}});}
+  catch(Exception e){message("Биометрия недоступна. Настройте отпечаток и блокировку экрана в Android.");if(a.token!=null)a.load();}
  }
  void biometricUnlock(){
   if(a.busy||a.token!=null)return;
@@ -74,7 +96,7 @@ final class UnlockMethods{
  interface Authenticated{void use(Cipher c);}
  void authenticate(Cipher c,String title,Authenticated success){
   int g=a.generation,n=++serial;CancellationSignal signal=new CancellationSignal();cancellation=signal;a.busy=true;
-  Runnable cancel=()->{if(valid(g,n)){a.busy=false;cancellation=null;serial++;}};
+  Runnable cancel=()->{if(valid(g,n)){a.busy=false;cancellation=null;serial++;if(a.token!=null)a.load();}};
   if(Build.VERSION.SDK_INT>=28){
    try{
     BiometricPrompt.Builder b=new BiometricPrompt.Builder(a).setTitle(title).setSubtitle("Подтвердите биометрию Android").setNegativeButton("Отмена",a::runOnUiThread,(d,w)->cancel.run());

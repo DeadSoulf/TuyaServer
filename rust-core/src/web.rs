@@ -4,7 +4,7 @@ use super::*;
 #[path="web_admin.rs"]pub(super) mod administration;
 #[path="web_settings.rs"]pub(super) mod settings;
 #[path="web_energy.rs"]mod energy_admin;
-#[path="web_registry.rs"]mod registry;
+#[path="web_registry.rs"]pub(super) mod registry;
 #[path="web_esphome.rs"]mod esphome;
 #[path="web_station.rs"]pub(super) mod station;
 #[path="web_diagnostics.rs"]pub(super) mod diagnostics;

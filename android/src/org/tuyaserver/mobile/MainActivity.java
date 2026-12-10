@@ -324,6 +324,11 @@ public final class MainActivity extends Activity {
  }
  void renderDevices(){
   LinearLayout tools=card(tab==FAVORITES?"Избранные устройства":"Устройства и карточки");
+  if(admin()&&tab==DEVICES){
+   tools.addView(button("Поиск устройств в сети",()->scanDevices()));
+   tools.addView(button("+ Добавить устройство",()->addDevice(null)));
+   caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
+  }
   EditText query=new EditText(this);query.setSingleLine(true);query.setTextColor(TEXT);query.setHintTextColor(MUTED);query.setHint("Поиск по имени или помещению");query.setText(search);tools.addView(query);
   Button f=button(filter.isEmpty()?"Все устройства":filter.startsWith("room:")?filter.substring(5):filter,()->{
    String[] labels={"Все устройства","Wi-Fi","Zigbee","Яндекс","ESPHome","В сети","Нет свежих данных"};String[] values={"","wifi","zigbee","yandex","esphome","online","offline"};
@@ -333,6 +338,50 @@ public final class MainActivity extends Activity {
   });tools.addView(f);results=vertical();content.addView(results);
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){search=s.toString();renderDeviceList();}public void afterTextChanged(Editable e){}});
   renderDeviceList();
+ }
+ void scanDevices(){
+  if(!admin()||busy||token==null)return;
+  final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
+  final int g=generation;busy=true;refresh.setEnabled(false);status.setText("Поиск устройств в сети…");
+  executor.execute(()->{try{out[0]=client.post("/devices/scan",t,new JSONObject());handler.post(()->{
+   if(g!=generation)return;busy=false;refresh.setEnabled(true);
+   if(!visible||!admin())return;status.setText("Поиск завершён");
+   JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> found=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
+   for(int i=0;i<rows.length();i++){JSONObject d=rows.optJSONObject(i);if(d==null)continue;
+    found.add(d);labels.add(d.optString("id")+" · "+d.optString("address")+" · Tuya "+d.optString("version"));
+   }
+   if(found.isEmpty()){new AlertDialog.Builder(this).setTitle("Поиск устройств").setMessage("За 8 секунд не получено объявлений Tuya 3.4/3.5. Устройство может быть в другой сети или не передавать объявления.").setPositiveButton("Добавить вручную",(d,w)->addDevice(null)).setNegativeButton("Закрыть",null).show();return;}
+   new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->addDevice(found.get(w))).setNegativeButton("Закрыть",null).show();
+  });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);
+    if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Войдите заново.");return;}
+    String message=e instanceof Api.Failure&&((Api.Failure)e).status==404?"Обновите сервер до Core 1.1.27 для поиска устройств.":e instanceof Api.Failure&&((Api.Failure)e).status==409?"Пассивный поиск занят. Повторите позже.":error(e);
+    status.setText(message);
+   });}});
+ }
+ void addDevice(JSONObject candidate){
+  if(!admin()||busy||token==null)return;
+  final int g=generation;
+  LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(12));
+  EditText id=new EditText(this),name=new EditText(this),address=new EditText(this),key=new EditText(this);
+  EditText[] fields={id,name,address,key};String[] hints={"ID устройства Tuya","Название устройства","IPv4-адрес","Локальный ключ (16 байт, необязательно)"};
+  for(int i=0;i<fields.length;i++){EditText e=fields[i];e.setSingleLine(true);e.setSaveEnabled(false);e.setHint(hints[i]);form.addView(e);}
+  key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  if(candidate!=null){id.setText(candidate.optString("id"));name.setText(candidate.optString("id"));address.setText(candidate.optString("address"));}
+  Spinner version=new Spinner(this);ArrayAdapter<String> versions=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"3.4","3.5"});version.setAdapter(versions);version.setSelection(candidate!=null&&candidate.optString("version").equals("3.5")?1:0);form.addView(version);
+  TextView hint=text("Регистрация не подтверждает связь или профиль и не даёт разрешения на управление. Уже существующие ID и адреса не заменяются.",14,MUTED);form.addView(hint);
+  ScrollView wrap=new ScrollView(this);wrap.addView(form);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить Tuya Wi-Fi").setView(wrap).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+  dialog.setOnDismissListener(d->key.setText(""));
+  dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   if(g!=generation||busy||!admin()||token==null)return;
+   String did=id.getText().toString().trim(),label=name.getText().toString().trim(),ip=address.getText().toString().trim(),secret=key.getText().toString();
+   if(!did.matches("[A-Za-z0-9_-]{1,128}")||label.isEmpty()||label.length()>100||!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!secret.isEmpty()&&secret.getBytes(java.nio.charset.StandardCharsets.UTF_8).length!=16){hint.setText("Проверьте ID, название, IPv4 и длину ключа (16 байт).");return;}
+   try{
+    JSONObject body=new JSONObject().put("id",did).put("name",label).put("address",ip).put("version",version.getSelectedItem().toString()).put("local_key",secret);
+    final Api client=api;final String t=token;key.setText("");dialog.dismiss();
+    request(()->client.post("/devices/add",t,body),()->{status.setText("Устройство зарегистрировано. Связь ещё не подтверждена.");load();},false);
+   }catch(JSONException ex){hint.setText("Некорректные данные.");}
+  }));dialog.show();
  }
  void renderDeviceList(){
   if(results==null||home.dragging())return;results.removeAllViews();ArrayList<JSONObject> visibleDevices=new ArrayList<>();String q=search.toLowerCase(Locale.ROOT).trim();
@@ -571,7 +620,7 @@ public final class MainActivity extends Activity {
     .setNegativeButton("Отмена",null).setPositiveButton("Отвязать",(d,w)->{
       noiseStore.unlink();vault.clear();logoutLocalNoise();
     }).show()));
-  }caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
+  }caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");c.addView(button(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",()->unlockMethods.enableBio()));if(!vault.exists())caption(c,"Для быстрого входа выйдите и авторизуйтесь с включённым запоминанием входа.");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
  void writeMetadata(String path,JSONObject body,Runnable after){
   if(busy||token==null)return;Api a=api;String t=token;
   request(()->a.post(path,t,body),()->{if(after!=null)after.run();status.setText("Сохранено на сервере");load();},false);

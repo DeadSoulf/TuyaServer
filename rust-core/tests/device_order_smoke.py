@@ -199,6 +199,22 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
             assert c.execute("SELECT count(*) FROM scenario_tests").fetchone()[0]==1
             assert c.execute("PRAGMA quick_check(1)").fetchone()[0]=="ok"
         print("PROCESS RESTART PASS: event history, idempotency, SQLite and session revocation")
+        # Mobile registration is create-only; scan in isolated preview is disabled.
+        add={"id":"android_fixture","name":"Android fixture","address":"192.0.2.100","version":"3.5","local_key":""}
+        req("/api/v1/devices/scan",{},fresh,403)
+        req("/api/v1/devices/add",{**add,"address":"127.0.0.1"},fresh,400)
+        req("/api/v1/devices/add",add,fresh)
+        req("/api/v1/devices/add",add,fresh,409)
+        req("/api/v1/devices/add",{**add,"id":"another_fixture"},fresh,409)
+        req("/api/v1/devices/add",add,{"Cookie":wh["Cookie"]},401)
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT name,protocol,local_key,category FROM devices WHERE id='android_fixture'").fetchone()==("Android fixture","wifi",None,None)
+        v,_=req("/api/v1/auth/login",{"username":"viewer_test","password":password})
+        viewer={"Authorization":"Bearer "+v["access_token"]}
+        req("/api/v1/devices/add",{**add,"id":"viewer_fixture","address":"192.0.2.101"},viewer,403)
+        req("/api/v1/devices/scan",{},viewer,403)
+        print("MOBILE REGISTRY PASS: create-only, network allowlist, auth audience, viewer denied")
+
     finally:
         if proc.poll() is None:
             proc.terminate()

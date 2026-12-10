@@ -5,21 +5,25 @@ use rusqlite::params;
 use crate::{control::Network,vault::Vault};
 use std::net::Ipv4Addr;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct Device{id:String,name:String,address:String,version:String,#[serde(default)]local_key:String}
+pub(in crate::http) struct Device{id:String,name:String,address:String,version:String,#[serde(default)]local_key:String}
 fn id(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))}
 pub(super) fn networks()->Result<Vec<Network>>{
     let raw=std::env::var("TUYA_NETWORKS")?;
     let n=raw.split(',').filter(|s|!s.trim().is_empty()).map(|s|Network::parse(s.trim()).ok_or_else(||anyhow::anyhow!("invalid network"))).collect::<Result<Vec<_>>>()?;
     if n.is_empty(){anyhow::bail!("empty network")}Ok(n)
 }
-async fn save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Device>)->ApiResult{
-    mutate(app,h,true,move|app,c,_|{
+async fn save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Device>)->ApiResult{
+    mutate(app,h,true,move|app,c,_|save_device(app,c,b,false)).await
+}
+pub(in crate::http) fn save_device(app:&App,c:&Connection,mut b:Device,new_only:bool)->ApiResult{
         let key=zeroize::Zeroizing::new(std::mem::take(&mut b.local_key));
         let name=b.name.trim();
         if !id(&b.id)||name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!matches!(b.version.as_str(),"3.4"|"3.5")||!key.is_empty()&&key.len()!=16{return Err(bad())}
         let address:Ipv4Addr=b.address.parse().map_err(|_|bad())?;
         if !networks().map_err(|_|bad())?.iter().any(|n|n.contains(address)){return Err(bad())}
         let addr=address.to_string();
+        if new_only&&c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[&b.id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
+
         if c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id!=?1 AND address=?2)",params![b.id,addr],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
         let encrypted=if key.is_empty(){None}else{
             let parent=app.db.parent().ok_or_else(bad)?;
@@ -35,7 +39,6 @@ async fn save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Device>)->Ap
         c.execute("INSERT INTO events(message) VALUES(?1)",[format!("Rust pilot: сохранено устройство {}",b.id)]).map_err(internal)?;
         c.execute("DELETE FROM events WHERE id<(SELECT MAX(id)-1000 FROM events)",[]).map_err(internal)?;
         Ok(Json(json!({"ok":true})))
-    }).await
 }
 async fn remove(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{
     mutate(app,h,true,move|_,c,_|{
@@ -75,7 +78,7 @@ async fn import(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Import>)->
         Ok(Json(json!({"imported":imported,"skipped":skipped})))
     }).await
 }
-fn scan_allowed(production:bool,admin_write:bool,role:&str,isolated:bool,preview_enabled:bool)->bool{
+pub(in crate::http) fn scan_allowed(production:bool,admin_write:bool,role:&str,isolated:bool,preview_enabled:bool)->bool{
     role=="admin"&&admin_write&&(production||isolated&&preview_enabled)
 }
 fn scan_access(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<crate::auth::PublicAccount,ApiError>{
@@ -84,7 +87,7 @@ fn scan_access(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<crate::
         std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()==Ok("1")){return Err(denied())}
     Ok(u)
 }
-fn scan_networks()->std::result::Result<Vec<Network>,ApiError>{
+pub(in crate::http) fn scan_networks()->std::result::Result<Vec<Network>,ApiError>{
     networks().map_err(|_|ApiError(StatusCode::BAD_REQUEST,"Настройте разрешённую локальную сеть (TUYA_NETWORKS)"))
 }
 async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{

@@ -35,6 +35,17 @@ async fn event_feed(State(app):State<Shared>,h:HeaderMap,Query(cursor):Query<cra
         Ok(Json(crate::event_feed::feed(c,&cursor).map_err(internal)?))
     }).await
 }
+async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Empty>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?;
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&t)?;
+        if !web::registry::scan_allowed(app.production,app.admin_write,&u.role,app.preference_lock.is_some()&&app.live_since.is_none(),
+            std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()==Ok("1")){return Err(denied())}
+        let rows=crate::discovery::scan(&web::registry::scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
+        if principal(app,db.connection(),&t)?!=u{return Err(denied())}
+        Ok(Json(json!({"devices":rows,"verified":false})))
+    }).await
+}
 async fn alert_summary(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     read(app,h,true,|_,c,_|Ok(Json(a::alert_summary(c).map_err(internal)?))).await
 }
@@ -51,6 +62,7 @@ macro_rules! change{($name:ident,$ty:ty,$is_admin:expr,$f:expr)=>{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Ack{event_id:Option<i64>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct ScenarioId{scenario_id:i64}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Test{scenario_id:i64,button:u64,event:String,request_id:Option<String>}
+change!(device_add,web::registry::Device,true,|app,c,_,b|web::registry::save_device(app,c,b,true));
 change!(order_save,w::Order,true,w::order_write);
 change!(prefs_save,w::PersonalSave,false,w::personal_write);
 change!(site_save,w::SiteSave,true,w::site_write);
@@ -84,6 +96,7 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))
  .route("/api/v1/alerts/summary",get(alert_summary))
+ .route("/api/v1/devices/scan",post(scan)).route("/api/v1/devices/add",post(device_add))
  .route("/api/v1/event-feed",get(event_feed))
  .route("/api/v1/alerts/save",post(alert_save)).route("/api/v1/alerts/toggle",post(alert_toggle)).route("/api/v1/alerts/remove",post(alert_remove)).route("/api/v1/alerts/ack",post(alert_ack))
  .route("/api/v1/compound-alerts/save",post(compound_save)).route("/api/v1/compound-alerts/toggle",post(compound_toggle)).route("/api/v1/compound-alerts/remove",post(compound_remove))

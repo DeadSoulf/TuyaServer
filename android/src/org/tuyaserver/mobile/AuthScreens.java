@@ -44,7 +44,12 @@ final class AuthScreens{
    Button b=button(key,false,()->{if(a.busy||g!=a.generation)return;if("⌫".equals(key)){if(entered.length()>0)entered.setLength(entered.length()-1);paint.run();}else if("◉".equals(key)){entered.setLength(0);paint.run();a.unlockMethods.biometricUnlock();}else if(!key.isEmpty()&&entered.length()<length){entered.append(key);paint.run();if(entered.length()==length)submit.run();}});
    b.setTextSize(22);b.setContentDescription("◉".equals(key)?"Отпечаток пальца":"⌫".equals(key)?"Удалить цифру":key);if(key.isEmpty())b.setVisibility(View.INVISIBLE);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(58),1);lp.setMargins(dp(4),dp(4),dp(4),dp(4));line.addView(b,lp);
   }panel.addView(line,new LinearLayout.LayoutParams(-1,-2));}
-  if(a.vault.hasBio())link("Войти по отпечатку пальца",()->{if(!a.busy){entered.setLength(0);paint.run();a.unlockMethods.biometricUnlock();}});
+  add(button(a.vault.hasBio()?"Войти по отпечатку пальца":"Настроить вход по отпечатку пальца",false,()->{if(!a.busy){
+   entered.setLength(0);paint.run();
+   if(a.vault.hasBio())a.unlockMethods.biometricUnlock();
+   else new AlertDialog.Builder(a).setTitle("Настройка отпечатка").setMessage("Введите PIN для входа, затем откройте Настройки → Включить отпечаток пальца. Отпечаток Android должен быть зарегистрирован.").setPositiveButton("Понятно",null).show();
+  }}));
+
   if(a.vault.hasPattern())link("Графический ключ",()->{if(!a.busy){entered.setLength(0);paint.run();a.unlockMethods.patternUnlock();}});
   link("Другой аккаунт / забыли PIN",()->{if(!a.busy)new AlertDialog.Builder(a).setTitle("Удалить сохранённый вход?").setMessage("Потребуется логин и пароль. Данные на сервере сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{a.vault.clear();a.loginScreen("");}).show();});
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
@@ -57,6 +62,7 @@ final class AuthScreens{
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   CheckBox remember=new CheckBox(a);remember.setText("Настроить быстрый вход после авторизации");remember.setTextColor(TEXT);remember.setChecked(true);add(remember);
   add(button("Войти",true,()->{if(a.busy)return;try{Api candidate=new Api(address.getText().toString(),a);String login=name.getText().toString().trim(),pass=password.getText().toString();if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}password.setText("");JSONObject data=new JSONObject().put("username",login).put("password",pass);a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);}catch(IllegalArgumentException e){a.status.setText(e.getMessage());}catch(Exception e){a.status.setText("Не удалось подготовить соединение: "+e.getMessage());}}));
+  add(button("Вход по отпечатку пальца",false,()->new AlertDialog.Builder(a).setTitle("Быстрый вход").setMessage("Первый вход требует логин и пароль. Оставьте включённым быстрый вход, создайте PIN и подтвердите отпечаток Android.").setPositiveButton("Понятно",null).show()));
   add(button("Сопрячь сервер по QR · без сертификата",false,()->a.showNoisePairingEntry()));
   center(a.noiseStore.pairedAddress()!=null?"Noise XK · сквозное шифрование":"HTTPS · или защищённое сопряжение Noise",13,MUTED);
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
@@ -73,7 +79,7 @@ final class AuthScreens{
   dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{if(g!=a.generation||a.token==null||a.busy)return;
    String code=first.getText().toString();if(!PinCrypto.valid(code)||!code.equals(second.getText().toString())){hint.setText("Введите одинаковый PIN из 4–8 цифр.");return;}
    a.busy=true;dialog.dismiss();a.executor.execute(()->{boolean ok=false;try{if(replace)a.vault.changePin(code,saved);else a.vault.save(code,saved.getString("address"),saved.getString("username"),saved.getString("password"));ok=true;}catch(Exception e){if(!replace)a.vault.clear();}
-    final boolean success=ok;a.handler.post(()->{if(g!=a.generation)return;a.busy=false;Toast.makeText(a,success?"PIN сохранён":"Не удалось сохранить PIN",Toast.LENGTH_LONG).show();if(replace)a.render();else a.load();});});
+    final boolean success=ok;a.handler.post(()->{if(g!=a.generation)return;a.busy=false;Toast.makeText(a,success?"PIN сохранён":"Не удалось сохранить PIN",Toast.LENGTH_LONG).show();if(replace)a.render();else {if(success&&!a.vault.hasBio())a.unlockMethods.offerBio(saved);else a.load();}});});
   }));dialog.show();
  }
 }
