@@ -16,7 +16,7 @@ jobs:
       signed: ${{ steps.build.outputs.signed }}
       version: ${{ steps.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
@@ -52,7 +52,7 @@ jobs:
             bash android/build.sh
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: TuyaServer-Android-${{ steps.build.outputs.version }}-${{ steps.build.outputs.signed == 'true' && 'release' || 'test' }}
           path: android/build/${{ steps.build.outputs.signed == 'true' && 'TuyaServer.apk' || 'TuyaServer-test.apk' }}
@@ -64,7 +64,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: TuyaServer-Android-${{ needs.build.outputs.version }}-release
           path: apk
