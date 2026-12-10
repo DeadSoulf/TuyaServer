@@ -252,13 +252,13 @@ async fn station_check(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>)
 }
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     let t=token(&h)?;
-    work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
     let production=app.production;
     tokio::task::spawn_blocking(move||Json(crate::frigate::probe(production))).await.map_err(internal)
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
     let t=token(&h)?;
-    work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
     let production=app.production;
     let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&id)).await.map_err(internal)?.map_err(|e|match e{
         crate::frigate::FrameError::Invalid=>ApiError(StatusCode::BAD_REQUEST,"Некорректное имя камеры"),

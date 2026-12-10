@@ -155,12 +155,12 @@ use relay_control::{wifi_switch,zig_switch,bulk_get,bulk_switch};
 
 async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/api/v1/"){ApiError(StatusCode::NOT_FOUND,"Not found")}else{ApiError(StatusCode::NOT_IMPLEMENTED,"Маршрут пока не перенесён в Rust")}}
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
-    work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
     let production=app.production;
     tokio::task::spawn_blocking(move||Json(crate::frigate::probe(production))).await.map_err(internal)
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
-    work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
     let production=app.production;
     let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&id)).await.map_err(internal)?.map_err(|e|match e{
         crate::frigate::FrameError::Invalid=>ApiError(StatusCode::BAD_REQUEST,"Некорректное имя камеры"),

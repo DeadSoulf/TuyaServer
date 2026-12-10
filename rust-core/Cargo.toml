@@ -1,6 +1,6 @@
 [package]
 name = "tuyaserver-core"
-version = "1.1.18"
+version = "1.1.19"
 edition = "2021"
 publish = false
 
@@ -8,7 +8,7 @@ publish = false
 anyhow = "=1.0.105"
 rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 scrypt = "=0.11.0"
 subtle = "=2.6.1"
 hex = "=0.4.3"
@@ -38,7 +38,7 @@ qrcode = { version = "=0.15.0", default-features = false }
 
 httparse = "=1.10.1"
 esphome-client = { version = "=0.2.1", default-features = false, features = ["api-1-16"] }
-snow = "=0.10.0"
+snow = "=0.10.3"
 
 [profile.release]
 lto = "thin"

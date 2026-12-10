@@ -25,7 +25,19 @@ impl PhaseRetry{
     }
     fn retain(&mut self,targets:&BTreeMap<String,Endpoint>){self.next.retain(|s,_|targets.contains_key(s));}
 }
+#[derive(PartialEq,Eq)]
 struct Endpoint{job:Job,did:String,address:Ipv4Addr,version:String,category:String,model:String,product:String,encrypted:Vec<u8>,cid:Option<String>}
+// Source identifiers are stable, but address, protocol, key or profile may change.
+fn reconcile_targets(poll:&mut Poller,phase:&mut PhaseRetry,old:&BTreeMap<String,Endpoint>,new:&BTreeMap<String,Endpoint>,now:Instant){
+    for (source,endpoint) in new{
+        if old.get(source).is_some_and(|previous|previous!=endpoint){
+            poll.invalidate(source);
+            phase.next.remove(source);
+        }
+    }
+    phase.retain(new);
+    poll.reconcile(new.values().map(|e|e.job.clone()),now);
+}
 fn valid(s:&str,child:bool)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')||(child&&b==b':'))}
 fn inventory(db:&Storage,networks:&[Network])->Result<BTreeMap<String,Endpoint>>{
     let mut out=BTreeMap::new();
@@ -143,7 +155,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             if let Some(discovery)=&mut discovery{
                 if discovery.recover(&db,cache.writer(),&vault,networks)?{recovered+=1;}
             }
-            targets=inventory(&db,networks)?;phase_retry.retain(&targets);poll.reconcile(targets.values().map(|e|e.job.clone()),now);refreshed=now;
+            let next_targets=inventory(&db,networks)?;reconcile_targets(&mut poll,&mut phase_retry,&targets,&next_targets,now);targets=next_targets;refreshed=now;
         }
         if serial.take_meter_refresh(){poll.refresh_meters(now)}
         let Some(j)=poll.next(now)else{drop(guard);thread::sleep(Duration::from_millis(100));continue};
@@ -160,7 +172,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         }else{true};
         if !current||!child_current{
             stale+=1;poll.finish(&j,false,Instant::now());
-            targets=inventory(&db,networks)?;poll.reconcile(targets.values().map(|e|e.job.clone()),Instant::now());
+            let next_targets=inventory(&db,networks)?;reconcile_targets(&mut poll,&mut phase_retry,&targets,&next_targets,Instant::now());targets=next_targets;
             continue
         }
         let began=Instant::now();

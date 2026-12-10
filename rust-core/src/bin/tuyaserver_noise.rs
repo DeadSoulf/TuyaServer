@@ -8,7 +8,7 @@ use std::{
     fs::{self,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream},
     os::unix::fs::{OpenOptionsExt,PermissionsExt},
     path::{Path,PathBuf},process::{Command,Stdio},sync::{atomic::{AtomicUsize,Ordering},Arc},
-    time::Duration,
+    time::{Duration,Instant},
 };
 use tuyaserver_core::noise_pairing::{self,KEY_SIZE};
 
@@ -114,28 +114,77 @@ fn show_qr(dir:&Path,host:&str,port:u16)->Result<()>{
     }
     Ok(())
 }
-fn put(stream:&mut TcpStream,data:&[u8])->Result<()>{
-    if data.is_empty()||data.len()>MAX_FRAME{bail!("Frame length invalid")}
-    stream.write_all(&(data.len() as u16).to_be_bytes())?;
-    stream.write_all(data)?;stream.flush()?;Ok(())
+// One monotonic deadline per phase, not a new timeout for every partial read/write.
+fn remaining(deadline:Instant)->Result<Duration>{
+    let left=deadline.saturating_duration_since(Instant::now());
+    if left.is_zero(){bail!("Noise I/O deadline exceeded")}
+    Ok(left)
 }
-fn get(stream:&mut TcpStream)->Result<Vec<u8>>{
-    let mut head=[0u8;2];stream.read_exact(&mut head)?;
+fn read_until(stream:&mut TcpStream,mut bytes:&mut [u8],deadline:Instant)->Result<()>{
+    while !bytes.is_empty(){
+        stream.set_read_timeout(Some(remaining(deadline)?))?;
+        match stream.read(bytes){
+            Ok(0)=>bail!("Noise peer closed connection"),
+            Ok(n)=>bytes=&mut bytes[n..],
+            Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+fn write_until(stream:&mut TcpStream,mut bytes:&[u8],deadline:Instant)->Result<()>{
+    while !bytes.is_empty(){
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        match stream.write(bytes){
+            Ok(0)=>bail!("Noise peer closed connection"),
+            Ok(n)=>bytes=&bytes[n..],
+            Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+fn put(stream:&mut TcpStream,data:&[u8],deadline:Instant)->Result<()>{
+    if data.is_empty()||data.len()>MAX_FRAME{bail!("Frame length invalid")}
+    write_until(stream,&(data.len() as u16).to_be_bytes(),deadline)?;
+    write_until(stream,data,deadline)
+}
+fn get(stream:&mut TcpStream,deadline:Instant)->Result<Vec<u8>>{
+    let mut head=[0u8;2];read_until(stream,&mut head,deadline)?;
     let n=u16::from_be_bytes(head) as usize;
     if n==0||n>MAX_FRAME{bail!("Invalid frame size")}
-    let mut result=vec![0;n];stream.read_exact(&mut result)?;Ok(result)
+    let mut result=vec![0;n];read_until(stream,&mut result,deadline)?;Ok(result)
 }
-fn send_encrypted(sock:&mut TcpStream,noise:&mut TransportState,data:&[u8])->Result<()>{
+fn send_encrypted(sock:&mut TcpStream,noise:&mut TransportState,data:&[u8],deadline:Instant)->Result<()>{
     if data.len()>CHUNK{bail!("Too much encrypted data")}
     let mut ciphertext=vec![0u8;data.len()+16];
     let n=noise.write_message(data,&mut ciphertext)?;
-    put(sock,&ciphertext[..n])
+    put(sock,&ciphertext[..n],deadline)
 }
-fn receive_encrypted(sock:&mut TcpStream,noise:&mut TransportState)->Result<Vec<u8>>{
-    let frame=get(sock)?;
+fn receive_encrypted(sock:&mut TcpStream,noise:&mut TransportState,deadline:Instant)->Result<Vec<u8>>{
+    let frame=get(sock,deadline)?;
     let mut decoded=vec![0u8;frame.len()];
     let n=noise.read_message(&frame,&mut decoded)?;
     decoded.truncate(n);Ok(decoded)
+}
+#[cfg(test)]
+mod io_tests{
+    use super::*;
+    #[test]
+    fn bounded_frame_io_and_expired_deadline()->Result<()>{
+        let listener=TcpListener::bind("127.0.0.1:0")?;
+        let mut peer=TcpStream::connect(listener.local_addr()?)?;
+        let (mut server,_)=listener.accept()?;
+        let deadline=Instant::now()+Duration::from_secs(2);
+        put(&mut peer,b"valid",deadline)?;
+        assert_eq!(get(&mut server,deadline)?,b"valid");
+        peer.write_all(&[0,4,1])?;
+        let short=Instant::now()+Duration::from_millis(100);
+        assert!(get(&mut server,short).is_err());
+        assert!(get(&mut server,Instant::now()).is_err());
+        assert!(put(&mut peer,b"x",Instant::now()).is_err());
+        Ok(())
+    }
 }
 fn valid_call(c:&Call)->Result<()>{
     if c.method!="GET"&&c.method!="POST"{bail!("Unsupported method")}
@@ -227,23 +276,23 @@ fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
     Ok((status,ty,contents))
 }
 fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16)->Result<()>{
-    sock.set_read_timeout(Some(Duration::from_secs(40)))?;
-    sock.set_write_timeout(Some(Duration::from_secs(40)))?;
+    let handshake_deadline=Instant::now()+Duration::from_secs(40);
     let mut hs=noise_pairing::responder(secret)?;
     let mut plain=vec![0u8;MAX_FRAME];
-    let msg=get(&mut sock)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
+    let msg=get(&mut sock,handshake_deadline)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
     let mut ciphertext=vec![0u8;MAX_FRAME];
     let n=hs.write_message(&[],&mut ciphertext)?;
-    put(&mut sock,&ciphertext[..n])?;
-    let msg=get(&mut sock)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
+    put(&mut sock,&ciphertext[..n],handshake_deadline)?;
+    let msg=get(&mut sock,handshake_deadline)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
     let mut transport=noise_pairing::complete_authenticated(hs,clients)?;
-    let request=receive_encrypted(&mut sock,&mut transport)?;
+    let request=receive_encrypted(&mut sock,&mut transport,Instant::now()+Duration::from_secs(40))?;
     if request.len()>8192{bail!("Request exceeds limit")}
     let c:Call=serde_json::from_slice(&request)?;
     let (status,content_type,body)=execute(c,cert,backend)?;
     let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len()})?;
-    send_encrypted(&mut sock,&mut transport,&header)?;
-    for bytes in body.chunks(CHUNK){send_encrypted(&mut sock,&mut transport,bytes)?;}
+    let response_deadline=Instant::now()+Duration::from_secs(40);
+    send_encrypted(&mut sock,&mut transport,&header,response_deadline)?;
+    for bytes in body.chunks(CHUNK){send_encrypted(&mut sock,&mut transport,bytes,response_deadline)?;}
     Ok(())
 }
 fn serve(dir:&Path,port:u16,backend:u16,cert:&Path)->Result<()>{

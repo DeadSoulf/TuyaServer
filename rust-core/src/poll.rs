@@ -24,6 +24,11 @@ impl Poller{
             self.inflight_valid&=self.entries.get(&j.source).is_some_and(|e|e.kind==j.kind);
         }
     }
+    /// Discard the timing and freshness of a replaced endpoint, even if its source/kind are unchanged.
+    pub(crate) fn invalidate(&mut self,source:&str){
+        self.entries.remove(source);
+        if self.inflight.as_ref().is_some_and(|j|j.source==source){self.inflight_valid=false;}
+    }
     /// After a confirmed switch, bring forward healthy meter reads once.
     /// Preserve failure backoff and unrelated jobs; never schedule a write.
     pub(crate) fn refresh_meters(&mut self,now:Instant){
@@ -72,6 +77,18 @@ impl Poller{
         p.reconcile([],now);p.reconcile([j.clone()],now);
         assert!(p.finish(&j,true,now));assert!(p.age("same",now).is_none());
         assert_eq!(p.next(now),Some(j));
+    }
+    #[test]fn endpoint_replacement_resets_backoff_and_does_not_apply_old_completion(){
+        let now=Instant::now();let mut p=Poller::default();let a=job("a",Kind::Meter);let b=job("b",Kind::Relay);
+        p.reconcile([a.clone(),b.clone()],now);
+        assert_eq!(p.next(now),Some(a.clone()));assert!(p.finish(&a,false,now));
+        assert_eq!(p.failures("a"),Some(1));
+        p.invalidate("a");p.reconcile([a.clone(),b.clone()],now);
+        assert_eq!(p.failures("a"),Some(0));assert!(p.age("a",now).is_none());
+        assert_eq!(p.next(now),Some(a.clone()));
+        p.invalidate("a");p.reconcile([a.clone(),b.clone()],now);
+        assert!(p.finish(&a,true,now));assert!(p.age("a",now).is_none());
+        assert_eq!(p.next(now),Some(a));
     }
     #[test]fn expedited_meter_read_preserves_backoff_and_unrelated_jobs(){
         let now=Instant::now();let mut p=Poller::default();
