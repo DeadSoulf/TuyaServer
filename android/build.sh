@@ -8,7 +8,7 @@ test -f "$jar"
 rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
 noise_src=$(find vendor/noise-java/src/main/java -name '*.java')
-javac --release 8 -encoding UTF-8 -d build/test $noise_src src/org/tuyaserver/mobile/NoisePairing.java tests/NoisePairingTest.java src/org/tuyaserver/mobile/NoiseFrameReader.java tests/NoiseFrameReaderTest.java src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java
+javac --release 8 -encoding UTF-8 -d build/test $noise_src src/org/tuyaserver/mobile/NoisePairing.java tests/NoisePairingTest.java src/org/tuyaserver/mobile/NoiseFrameReader.java tests/NoiseFrameReaderTest.java src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java src/org/tuyaserver/mobile/TileOrder.java tests/TileOrderTest.java
 java -cp build/test org.tuyaserver.mobile.NoisePairingTest
 java -cp build/test org.tuyaserver.mobile.NoiseFrameReaderTest
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
@@ -17,6 +17,7 @@ java -cp build/test org.tuyaserver.mobile.PinCryptoTest
 java -cp build/test org.tuyaserver.mobile.WeekUsageTest
 java -cp build/test org.tuyaserver.mobile.PatternCodeTest
 java -cp build/test org.tuyaserver.mobile.UiLayoutTest
+java -cp build/test org.tuyaserver.mobile.TileOrderTest
 fixture=$(mktemp -d)
 pid=""
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$fixture"' EXIT

@@ -16,7 +16,7 @@ final class HomePanel{
  final MainActivity a;String selected="all",expanded="";int tabScroll=0;
  HorizontalScrollView tabs; JSONObject detailHistory;String detailKey="",detailMetric="",detailPeriod="day",detailError="";long detailAt=0;boolean detailLoading=false;
  HomePanel(MainActivity a){this.a=a;}
- void reset(){selected="all";expanded="";tabScroll=0;clearDetail();}
+ void reset(){cancelDrag();selected="all";expanded="";tabScroll=0;clearDetail();}
  void clearDetail(){detailKey="";detailMetric="";detailHistory=null;detailError="";detailPeriod="day";detailLoading=false;detailAt=0;}
  int dp(float x){return a.dp(x);}
  GradientDrawable bg(int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
@@ -42,7 +42,7 @@ final class HomePanel{
  }
  void addTab(LinearLayout row,String title,String key){
   TextView t=label(title,14,selected.equals(key)?GOLD:GRAY,selected.equals(key));t.setSelected(selected.equals(key));if(selected.equals(key))t.setBackground(bg(0xff30291f,10));t.setGravity(Gravity.CENTER);t.setPadding(dp(12),0,dp(12),0);t.setSingleLine(true);t.setMinHeight(dp(48));
-  t.setOnClickListener(v->{tabScroll=tabs.getScrollX();selected=key;expanded="";clearDetail();a.render();});row.addView(t,new LinearLayout.LayoutParams(-2,-2));
+  t.setOnClickListener(v->{if(dragging())return;tabScroll=tabs.getScrollX();selected=key;expanded="";clearDetail();a.render();});row.addView(t,new LinearLayout.LayoutParams(-2,-2));
  }
  void energy(){
   LinearLayout c=a.vertical();c.setBackground(a.surface(false));c.setPadding(dp(16),dp(16),dp(16),dp(16));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.bottomMargin=dp(12);a.content.addView(c,cp);
@@ -61,29 +61,87 @@ final class HomePanel{
    c.setOnClickListener(v->a.selectPage(MainActivity.ENERGY));
   }catch(Exception e){a.caption(c,"История пока недоступна.");}
  }
+ // This preference is intentionally local: the server's personal-preferences schema
+ // has no device-order field. Scope it to the current server and authenticated user.
+ String orderKey(){return "tile_order_v1:"+android.net.Uri.encode(a.api.base)+":"+android.net.Uri.encode(a.user);}
+ List<String> ids(List<JSONObject> items){List<String> out=new ArrayList<>();for(JSONObject d:items){String id=d.optString("id");if(!id.isEmpty())out.add(id);}return out;}
+ List<String> globalIds(){List<String> out=new ArrayList<>();for(int i=0;i<a.devices.length();i++){JSONObject d=a.devices.optJSONObject(i);if(d!=null&&!d.optString("id").isEmpty())out.add(d.optString("id"));}return out;}
+ List<String> globalOrder(){
+  List<String> saved=new ArrayList<>();
+  if(a.api!=null&&!a.user.isEmpty()){
+   try{JSONArray raw=new JSONArray(a.getPreferences(0).getString(orderKey(),"[]"));for(int i=0;i<raw.length();i++)saved.add(raw.optString(i));}catch(Exception ignored){}
+  }
+  return TileOrder.merge(saved,globalIds());
+ }
+ static final class Move {
+  final String source,key;final List<String> shown;final int generation;
+  Move(String source,String key,List<String> shown,int generation){this.source=source;this.key=key;this.shown=new ArrayList<>(shown);this.generation=generation;}
+ }
+ Move moving;
+ boolean dragging(){return moving!=null;}
+ void cancelDrag(){moving=null;}
+ boolean valid(Move m){return moving==m&&a.token!=null&&a.api!=null&&a.generation==m.generation&&m.key.equals(orderKey());}
+ boolean beginDrag(View source,LinearLayout tile,String id,List<String> shown){
+  if(dragging()||a.token==null||a.api==null||a.user.isEmpty()||id.isEmpty()||shown.size()<2)return true;
+  Move m=new Move(id,orderKey(),shown,a.generation);moving=m;
+  // No ClipData or global flag: this gesture carries only local UI state.
+  if(!source.startDragAndDrop(null,new View.DragShadowBuilder(tile),m,0)){moving=null;return true;}
+  tile.setAlpha(.45f);tile.announceForAccessibility("Перемещение плитки");return true;
+ }
+ void finishDrag(Move m){
+  if(moving!=m)return;
+  moving=null;
+  a.handler.post(()->{if(a.token!=null&&a.generation==m.generation)a.render();});
+ }
+ void installMove(LinearLayout tile,String id,List<String> shown){
+  tile.setOnLongClickListener(v->beginDrag(v,tile,id,shown));
+  tile.setOnDragListener((v,event)->{
+   Object state=event.getLocalState();if(!(state instanceof Move))return false;Move m=(Move)state;
+   if(event.getAction()==DragEvent.ACTION_DRAG_ENDED){if(moving==m)finishDrag(m);return true;}
+   if(!valid(m)||!m.shown.contains(id)||!shown.equals(m.shown))return false;
+   switch(event.getAction()){
+    case DragEvent.ACTION_DRAG_STARTED:return true;
+    case DragEvent.ACTION_DRAG_ENTERED:
+     if(!id.equals(m.source)){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(2),GOLD);tile.setBackground(b);tile.setAlpha(.85f);}return true;
+    case DragEvent.ACTION_DRAG_LOCATION:return true;
+    case DragEvent.ACTION_DRAG_EXITED:
+     if(!id.equals(m.source)){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(1),expanded.equals(id)?GOLD:0xff353538);tile.setBackground(b);tile.setAlpha(1f);}return true;
+    case DragEvent.ACTION_DROP:
+     if(id.equals(m.source))return true;
+     List<String> order=TileOrder.move(globalOrder(),m.shown,m.source,id);
+     a.getPreferences(0).edit().putString(m.key,new JSONArray(order).toString()).apply();
+     expanded="";clearDetail();tile.announceForAccessibility("Порядок плиток сохранён");return true;
+    default:return false;
+   }
+  });
+ }
  void grid(LinearLayout parent,List<JSONObject> devices,String empty){
   if(devices.isEmpty()){a.caption(parent,empty);return;}
-  // A detail card spans both columns directly below its original row.
+  List<String> shown=TileOrder.visible(globalOrder(),ids(devices));
+  Map<String,JSONObject> byId=new LinkedHashMap<>();for(JSONObject d:devices)byId.put(d.optString("id"),d);
+  List<JSONObject> ordered=new ArrayList<>();for(String id:shown)if(byId.containsKey(id))ordered.add(byId.get(id));
+  // Keep details directly below the row of the expanded device.
   int columns=UiLayout.columns(a.getResources().getConfiguration().screenWidthDp,a.getResources().getConfiguration().fontScale);
-  for(int i=0;i<devices.size();i+=columns){
+  for(int i=0;i<ordered.size();i+=columns){
    LinearLayout row=new LinearLayout(a);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.TOP);JSONObject detail=null;
-   for(int j=i;j<Math.min(i+columns,devices.size());j++){
-    JSONObject d=devices.get(j);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(j==i?0:dp(6),0,j==i?dp(6):0,dp(12));row.addView(tile(d),p);if(expanded.equals(d.optString("id")))detail=d;
+   for(int j=i;j<Math.min(i+columns,ordered.size());j++){
+    JSONObject d=ordered.get(j);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(j==i?0:dp(6),0,j==i?dp(6):0,dp(12));row.addView(tile(d,shown),p);if(expanded.equals(d.optString("id")))detail=d;
    }
-   for(int k=Math.min(columns,devices.size()-i);k<columns;k++)row.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));
+   for(int k=Math.min(columns,ordered.size()-i);k<columns;k++)row.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));
    parent.addView(row);if(detail!=null)details(parent,detail);
   }
  }
- LinearLayout tile(JSONObject d){
+ LinearLayout tile(JSONObject d,List<String> shown){
   String id=d.optString("id"),name=d.optString("name","Устройство");boolean open=expanded.equals(id);
   LinearLayout c=a.vertical();GradientDrawable surface=bg(PANEL,16);surface.setStroke(dp(1),open?GOLD:0xff353538);c.setMinimumHeight(dp(168));c.setBackground(surface);c.setPadding(dp(12),dp(12),dp(12),dp(12));
-  c.setContentDescription(name+". "+(online(d)?"В сети":"Нет свежих данных")+". "+(open?"Свернуть":"Развернуть"));
-  c.setOnClickListener(v->{expanded=open?"":id;clearDetail();tabScroll=tabs==null?tabScroll:tabs.getScrollX();a.render();ensureDetail();});
+  c.setContentDescription(name+". "+(online(d)?"В сети":"Нет свежих данных")+". "+(open?"Свернуть":"Развернуть")+". Долгое нажатие — перемещение");
+  c.setOnClickListener(v->{if(dragging())return;expanded=open?"":id;clearDetail();tabScroll=tabs==null?tabScroll:tabs.getScrollX();a.render();ensureDetail();});
+  installMove(c,id,shown);
   LinearLayout top=new LinearLayout(a);top.setGravity(Gravity.CENTER_VERTICAL);
   ImageView icon=DeviceArtwork.view(a,d);icon.setBackground(bg(0xff262629,10));icon.setPadding(dp(4),dp(4),dp(4),dp(4));top.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));
   top.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));
   if(relay(d)){
-   boolean current=d.optBoolean("relay"),live=online(d);Power power=new Power(a,current,live,allowed(d));power.setContentDescription((current?"Выключить ":"Включить ")+name+(allowed(d)?"":". Управление недоступно"));power.setEnabled(allowed(d));power.setOnClickListener(v->{if(allowed(d))a.confirmSwitch(id,name,current);});top.addView(power,new LinearLayout.LayoutParams(dp(48),dp(48)));
+   boolean current=d.optBoolean("relay"),live=online(d);Power power=new Power(a,current,live,allowed(d));power.setContentDescription((current?"Выключить ":"Включить ")+name+(allowed(d)?"":". Управление недоступно"));power.setEnabled(allowed(d));power.setOnClickListener(v->{if(!dragging()&&allowed(d))a.confirmSwitch(id,name,current);});power.setOnLongClickListener(v->beginDrag(v,c,id,shown));top.addView(power,new LinearLayout.LayoutParams(dp(48),dp(48)));
   }else{TextView dot=label("●",18,online(d)?GREEN:GRAY,false);top.addView(dot);}
   c.addView(top);c.addView(new View(a),new LinearLayout.LayoutParams(1,dp(8)));
   TextView n=label(name,16,WHITE,true);n.setMaxLines(3);n.setEllipsize(TextUtils.TruncateAt.END);c.addView(n);
@@ -139,7 +197,7 @@ final class HomePanel{
   else a.caption(c,"Загрузка истории…");
  }
  void ensureDetail(){
-  if(a.token==null||a.busy||detailLoading||expanded.isEmpty()||!(a.tab==MainActivity.HOME||a.tab==MainActivity.DEVICES||a.tab==MainActivity.FAVORITES||a.tab==MainActivity.YANDEX))return;
+  if(dragging()||a.token==null||a.busy||detailLoading||expanded.isEmpty()||!(a.tab==MainActivity.HOME||a.tab==MainActivity.DEVICES||a.tab==MainActivity.FAVORITES||a.tab==MainActivity.YANDEX))return;
   JSONObject d=expandedDevice();if(d==null)return;String domain=historyDomain(d);if(domain==null)return;
   if(detailMetric.isEmpty())detailMetric=defaultMetric(d);
   String source=d.optString("id"),key=source+"|"+detailMetric+"|"+detailPeriod;

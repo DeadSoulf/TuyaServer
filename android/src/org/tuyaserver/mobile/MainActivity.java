@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
 
  int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
- final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
+ final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
  @Override protected void onNewIntent(android.content.Intent intent){
   super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);updateScreen.onPause();super.onPause();}
- @Override protected void onStop(){super.onStop();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
+ @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
@@ -103,7 +103,7 @@ public final class MainActivity extends Activity {
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
  void pinScreen(String message){generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void loginScreen(String message){home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
@@ -166,6 +166,7 @@ public final class MainActivity extends Activity {
   new AlertDialog.Builder(this).setTitle("Разделы").setItems(names.toArray(new String[0]),(d,w)->showSection(sections[w])).show();
  }
  void selectPage(int page){
+  if(home.dragging())return;
   if(adminPage(page)&&!admin())return;
   if(tab!=page){tab=page;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;optionalError="";dashboard();}
   if(!busy)load();
@@ -183,7 +184,7 @@ public final class MainActivity extends Activity {
   try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите TuyaServer для поддержки этого раздела.";return null;}throw e;}
  }
  void load(){
-  if(busy||token==null)return;
+  if(home.dragging()||busy||token==null)return;
   final Api a=api;final String t=token;final int selected=tab;
   final JSONObject[] out=new JSONObject[8];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
@@ -238,7 +239,7 @@ public final class MainActivity extends Activity {
   tile.addView(text(label,12,MUTED));TextView v=text(value,22,TEXT);v.setTypeface(null,Typeface.BOLD);tile.addView(v);
  }
  void render(){
-  if(content==null||token==null)return;
+  if(content==null||token==null||home.dragging())return;
   int y=scroll==null?0:scroll.getScrollY();sectionTitle.setText(PAGES[tab]);sectionTitle.setVisibility(tab==HOME?View.GONE:View.VISIBLE);content.removeAllViews();
   if(!optionalError.isEmpty())caption(card("Раздел пока недоступен"),optionalError);
   else switch(tab){
@@ -290,7 +291,7 @@ public final class MainActivity extends Activity {
   renderDeviceList();
  }
  void renderDeviceList(){
-  if(results==null)return;results.removeAllViews();ArrayList<JSONObject> visibleDevices=new ArrayList<>();String q=search.toLowerCase(Locale.ROOT).trim();
+  if(results==null||home.dragging())return;results.removeAllViews();ArrayList<JSONObject> visibleDevices=new ArrayList<>();String q=search.toLowerCase(Locale.ROOT).trim();
   for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d==null)continue;
    String id=d.optString("id"),name=d.optString("name"),room=d.optString("location"),transport=d.optString("transport");if(room.isEmpty())room="Без помещения";
    boolean online=d.optBoolean("fresh")&&d.optBoolean("online");
