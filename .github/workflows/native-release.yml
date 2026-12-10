@@ -114,6 +114,7 @@ jobs:
           for script in install.sh deploy/tuyaserverctl deploy/package.sh deploy/native-maintenance.sh deploy/ci-install-smoke.sh deploy/web-update-user.sh deploy/web-update-system.sh deploy/install-noise-gateway-user.sh rust-core/tests/noise_gateway_ci.sh; do bash -n "$script"; done
           node rust-core/tests/update_ui_smoke.js app/index.html
           node rust-core/tests/map_fit_smoke.js app/index.html
+          node rust-core/tests/web_connection_smoke.js app/index.html
           bash deploy/test-backup.sh
           python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)

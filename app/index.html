@@ -742,7 +742,15 @@ $('cancelUser').onclick=resetUserForm;
 $('ownPasswordForm').onsubmit=async e=>{e.preventDefault();if(!activeUser)return;const form=$('ownPasswordForm'),button=$('ownPasswordSave'),status=$('ownPasswordStatus');if(button.disabled)return;if(!secretAllowed||location.protocol!=='https:'){status.textContent='Для смены пароля требуется HTTPS.';form.reset();return}if($('ownNewPassword').value!==$('ownRepeatPassword').value){status.textContent='Новые пароли не совпадают.';return}button.disabled=true;status.textContent='Сохранение…';try{await api('account/password',{current_password:$('ownCurrentPassword').value,new_password:$('ownNewPassword').value});form.reset();showLogin()}catch(err){status.textContent=err.message}finally{form.reset();button.disabled=false}};
 $('userForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin())return;if(!secretAllowed&&(!userEditing||$('newPassword').value)){ $('userMessage').textContent='Для новых паролей нужен HTTPS или SSH-туннель.';$('newPassword').value='';return}const b=$('saveUser');b.disabled=true;try{await api('users',{username:$('newUsername').value,role:$('newRole').value,enabled:$('newEnabled').checked,password:$('newPassword').value,create:!userEditing});resetUserForm();await loadUsers();$('userMessage').textContent='Сохранено.'}catch(err){$('userMessage').textContent=err.message}finally{$('newPassword').value='';b.disabled=false}};
 resetUserForm();
-async function api(path,body){const opt=body===undefined?{cache:'no-store'}:{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Tuya-Request':'1'},body:JSON.stringify(body)};let r;try{r=await fetch('/api/'+path,opt)}catch(e){mobileConnection(false);throw Error('Нет связи с сервером. Команда не повторяется автоматически.')}mobileConnection(true);const d=await r.json();if(!r.ok){if(r.status===401&&path!=='login') showLogin();throw Error(typeof d.detail==='string'?d.detail:'Ошибка запроса')}return d}
+async function api(path,body){
+ const opt=body===undefined?{cache:'no-store'}:{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Tuya-Request':'1'},body:JSON.stringify(body)};
+ let r;try{r=await fetch('/api/'+path,opt)}catch(e){mobileConnection(false);throw Error('Нет связи с сервером. Команда не повторяется автоматически.')}
+ if(r.status===401&&path!=='login')showLogin();
+ let d;try{d=await r.json()}catch(e){mobileConnection(false);throw Error('Сервер вернул некорректный ответ. Команда не повторяется автоматически.')}
+ mobileConnection(true);
+ if(!r.ok)throw Error(d&&typeof d.detail==='string'?d.detail:'Ошибка запроса');
+ return d;
+}
 function mobileConnection(ok){const n=$('mobileConnection');n.hidden=ok;n.textContent=ok?'':'Нет связи с сервером. Показания могут быть устаревшими. Команды не ставятся в очередь.'}
 let mobileInstallPrompt=null;
 function mobileInstallState(){

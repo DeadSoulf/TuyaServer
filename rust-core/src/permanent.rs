@@ -17,11 +17,15 @@ impl Timing{
 // Optional phase queries that repeatedly yield no DP6 must not consume every
 // normal status cycle. A direct phase report is always accepted, even in cooldown.
 #[derive(Default)]
-struct PhaseRetry{next:BTreeMap<String,Instant>}
+struct PhaseRetry{next:BTreeMap<String,(Instant,u32)>}
 impl PhaseRetry{
-    fn due(&self,source:&str,now:Instant)->bool{self.next.get(source).is_none_or(|t|now>=*t)}
+    fn due(&self,source:&str,now:Instant)->bool{self.next.get(source).is_none_or(|(t,_)|now>=*t)}
     fn observe(&mut self,source:&str,probe:bool,has_phase:bool,now:Instant){
-        if has_phase{self.next.remove(source);}else if probe{self.next.insert(source.to_owned(),now+Duration::from_secs(15));}
+        if has_phase{self.next.remove(source);}else if probe{
+            let misses=self.next.get(source).map_or(0,|(_,n)|*n).saturating_add(1);
+            let secs=(15u64<<misses.saturating_sub(1).min(5)).min(300);
+            self.next.insert(source.to_owned(),(now+Duration::from_secs(secs),misses));
+        }
     }
     fn retain(&mut self,targets:&BTreeMap<String,Endpoint>){self.next.retain(|s,_|targets.contains_key(s));}
 }
@@ -245,6 +249,18 @@ mod tests {
         p.observe(s,true,false,now+Duration::from_secs(15));
         p.observe(s,false,true,now+Duration::from_secs(16));
         assert!(p.due(s,now+Duration::from_secs(16)));
+    }
+    #[test]
+    fn phase_probe_backoff_is_bounded_and_resets_on_direct_report(){
+        let mut p=PhaseRetry::default();let mut now=Instant::now();let s="wifi:sys";
+        for delay in [15,30,60,120,240,300,300]{
+            assert!(p.due(s,now));p.observe(s,true,false,now);
+            p.observe(s,false,false,now+Duration::from_secs(1));
+            assert!(!p.due(s,now+Duration::from_secs(delay-1)));now+=Duration::from_secs(delay);
+        }
+        p.observe(s,true,false,now);p.observe(s,false,true,now+Duration::from_secs(1));
+        now+=Duration::from_secs(1);assert!(p.due(s,now));p.observe(s,true,false,now);
+        assert!(p.due(s,now+Duration::from_secs(15)));
     }
     #[test]
     fn timing_counts_success_gaps_separately(){
