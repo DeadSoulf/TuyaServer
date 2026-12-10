@@ -41,6 +41,8 @@ pub mod yandex;
 pub mod cloud_import;
 
 mod automation;
+mod event_feed;
+mod host_metrics;
 mod scheduled;
 
 pub mod maintenance;

@@ -111,6 +111,43 @@ pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizin
     }
     Ok(reports)
 }
+/// Experimental persistent diagnostic session. Not attached to the live
+/// scheduler: parallel session support on physical hubs is unverified.
+/// A timeout after frame start or any protocol error closes the session.
+#[cfg(test)]
+pub(super) fn listen_window(s:&mut Session,did:&str,known:&std::collections::BTreeSet<String>,end:Instant,heartbeat:Duration,mut emit:impl FnMut(String,Value))->Result<()>{
+    if heartbeat.is_zero()||known.is_empty()||known.len()>1000{bail!("invalid diagnostic session")}
+    let mut due=Instant::now();let mut peer=None;let mut seen=std::collections::BTreeSet::new();
+    let mut frames=0usize;
+    loop{
+        let now=Instant::now();
+        if now>=end{return Ok(())}
+        if frames>=256{bail!("diagnostic frame budget")}
+        if now>=due{
+            s.send(9,&serde_json::to_vec(&json!({"gwId":did,"devId":did}))?,false)?;
+            due=Instant::now()+heartbeat;
+        }
+        let remaining=end.min(due).saturating_duration_since(Instant::now());
+        if remaining.is_zero(){continue}
+        s.tcp.set_read_timeout(Some(remaining))?;
+        let mut byte=[0;1];
+        match s.tcp.peek(&mut byte){
+            Ok(0)=>bail!("connection closed"),
+            Ok(_)=>{},
+            Err(e) if matches!(e.kind(),std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock)=>continue,
+            Err(e)=>return Err(e.into())
+        }
+        let f=receive_until(&mut s.tcp,s.version,&s.key,end.min(Instant::now()+TIMEOUT))?;
+        frames+=1;
+        if s.version==Version::V35&&peer.is_some_and(|p|f.sequence<=p){bail!("replayed scene frame")}
+        peer=Some(f.sequence);
+        match f.command{
+            9=>{},
+            8=>{if seen.insert(f.sequence){if let Some((cid,dp))=scene_report(s.version,&f.payload,known){emit(cid,dp)}}},
+            _=>bail!("unexpected diagnostic command")
+        }
+    }
+}
 pub(super) fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<String,bool>>{
     let val:Value=serde_json::from_slice(bytes)?;
     if !matches!(val.get("reqType").and_then(Value::as_str),Some("subdev_online_stat_query"|"subdev_online_stat_report")){bail!("invalid gateway response")}

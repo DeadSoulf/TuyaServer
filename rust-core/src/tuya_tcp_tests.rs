@@ -99,6 +99,26 @@
             assert_eq!(reports,vec![("known".into(),json!({"10":24}))]);server.join().unwrap();
         }
     }
+    #[test]fn persistent_diagnostic_prototype_receives_between_heartbeats_and_closes_on_loss(){
+        for v in [Version::V34,Version::V35]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let q=receive_request(&mut s,v,&KEY);assert_eq!(q.command,9);
+                reply(&mut s,v,&KEY,4,9,b"");
+                reply(&mut s,v,&KEY,5,8,br#"{"cid":"known","dps":{"10":24}}"#);
+                let q=receive_request(&mut s,v,&KEY);assert_eq!(q.command,9);
+                reply(&mut s,v,&KEY,6,9,b"");
+                reply(&mut s,v,&KEY,7,8,br#"{"cid":"known","dps":{"10":25}}"#);
+                // Drop only this emulated connection; there is no physical command.
+            });
+            let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let known=std::collections::BTreeSet::from(["known".into()]);let mut reports=vec![];
+            assert!(probe::listen_window(&mut s,"fixture",&known,Instant::now()+Duration::from_secs(2),Duration::from_millis(100),|c,v|reports.push((c,v))).is_err());
+            assert_eq!(reports,vec![("known".into(),json!({"10":24})),("known".into(),json!({"10":25}))]);
+            server.join().unwrap();
+        }
+    }
     #[test]fn fresh_control_sends_once_and_accepts_authenticated_independent_ack(){
         for v in [Version::V34,Version::V35]{
             let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();

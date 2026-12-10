@@ -25,6 +25,14 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
         tx.commit().map_err(internal)?;Ok(Json(value))
     }).await
 }
+async fn event_feed(State(app):State<Shared>,h:HeaderMap,Query(cursor):Query<crate::event_feed::Cursor>)->ApiResult{
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        admin(app,&tx,&h)?;
+        if !cursor.valid(){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный курсор"))}
+        let v=crate::event_feed::feed(&tx,&cursor).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(v))
+    }).await
+}
 async fn scenario_catalog(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{let tx=db.connection().unchecked_transaction().map_err(internal)?;admin(app,&tx,&h)?;let v=a::scenario_catalog(&tx).map_err(internal)?;tx.commit().map_err(internal)?;Ok(Json(v))}).await
 }
@@ -180,6 +188,7 @@ async fn schedule_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Alert
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/smartlife/start",post(smart_start)).route("/api/smartlife/finish",post(smart_finish)).route("/api/smartlife/cancel",post(smart_cancel)).route("/api/scenario-preview",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("scenario-preview".into()))))
         .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
+        .route("/api/event-feed",get(event_feed))
         .route("/api/alerts/summary",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alert-summary".into()))))
         .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
         .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))

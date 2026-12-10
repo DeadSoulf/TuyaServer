@@ -6,7 +6,7 @@ use serde::{Deserialize,Serialize};
 use snow::TransportState;
 use std::{
     fs::{self,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream},
-    os::unix::fs::{OpenOptionsExt,PermissionsExt},
+    os::unix::fs::{DirBuilderExt,OpenOptionsExt,PermissionsExt},
     path::{Path,PathBuf},process::{Command,Stdio},sync::{atomic::{AtomicUsize,Ordering},Arc},
     time::{Duration,Instant},
 };
@@ -171,6 +171,15 @@ fn receive_encrypted(sock:&mut TcpStream,noise:&mut TransportState,deadline:Inst
 mod io_tests{
     use super::*;
     #[test]
+    fn noise_path_limits_and_private_response_directory()->Result<()>{
+        let call=|path:&str|Call{method:"GET".into(),path:path.into(),token:None,body:None};
+        for path in ["/api/v1/event-feed?alert=0&compound=1&zigbee=2","/api/v1/climate/history?id=zigbee%3Agateway%2Fchild","/api/v1/site-plans/42"]{assert!(valid_call(&call(path)).is_ok(),"{path}");}
+        for path in ["/api/v1/%2e%2e/devices","/api/v1/%252e%252e/devices","/api/v1/../devices","/api/v1//devices","/api/v1/devices?x=%0","/api/v1/devices?x=%zz","/api/v1/devices?x=#foo","/api/login","https://example.test/api/v1/devices"]{assert!(valid_call(&call(path)).is_err(),"{path}");}
+        let mut bad=call("/api/v1/devices");bad.body=Some(serde_json::json!({}));assert!(valid_call(&bad).is_err());
+        let p=response_directory()?;assert_eq!(fs::metadata(&p.0)?.permissions().mode()&0o777,0o700);
+        Ok(())
+    }
+    #[test]
     fn bounded_frame_io_and_expired_deadline()->Result<()>{
         let listener=TcpListener::bind("127.0.0.1:0")?;
         let mut peer=TcpStream::connect(listener.local_addr()?)?;
@@ -188,11 +197,18 @@ mod io_tests{
 }
 fn valid_call(c:&Call)->Result<()>{
     if c.method!="GET"&&c.method!="POST"{bail!("Unsupported method")}
-    if c.path.len()>2048||!c.path.starts_with("/api/v1/")||c.path.contains("..")||
-        c.path.contains("//")||c.path.contains('\\')||c.path.contains('#')||c.path.contains('@')||
-        c.path.to_ascii_lowercase().contains("%2f")||c.path.to_ascii_lowercase().contains("%2e")||
-        !c.path.bytes().all(|b|b.is_ascii_alphanumeric()||b"/?=&_%:.-+".contains(&b)){
+    let (path,query)=c.path.split_once('?').unwrap_or((&c.path,""));
+    // Route components are plain slugs/decimal IDs. Encoded separators are
+    // allowed only in query values, where the authenticated backend validates
+    // them (e.g. climate history's zigbee:gateway/child source).
+    if c.path.len()>2048||!path.starts_with("/api/v1/")||path.ends_with('/')||
+        path.contains("//")||!path.bytes().all(|b|b.is_ascii_alphanumeric()||b"/_-".contains(&b))||
+        !query.bytes().all(|b|b.is_ascii_alphanumeric()||b"=&_%:.-+".contains(&b)){
         bail!("Invalid API path")
+    }
+    let b=query.as_bytes();
+    for (i,x) in b.iter().enumerate(){
+        if *x==b'%'&&!b.get(i+1..i+3).is_some_and(|h|h.iter().all(u8::is_ascii_hexdigit)){bail!("Invalid query escape")}
     }
     if c.method=="GET"&&c.body.is_some(){bail!("Unexpected GET body")}
     if let Some(t)=&c.token{
@@ -210,8 +226,7 @@ impl Drop for PrivateResponse {
 fn response_directory()->Result<PrivateResponse>{
     let mut nonce=[0u8;16];getrandom::getrandom(&mut nonce)?;
     let dir=std::env::temp_dir().join(format!("tuya-noise-{}",hex::encode(nonce)));
-    fs::create_dir(&dir)?;
-    fs::set_permissions(&dir,fs::Permissions::from_mode(0o700))?;
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
     Ok(PrivateResponse(dir))
 }
 fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{

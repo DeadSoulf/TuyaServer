@@ -144,8 +144,61 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         req("/api/v1/alerts/summary",headers=vh,status=403)
         req("/api/alerts/summary",headers=mh,status=401)
         print("SIMULATION IDEMPOTENCY AND ALERT SUMMARY PASS")
+        q="/event-feed?alert=0&compound=0&zigbee=0"
+        history,_=req("/api"+q,headers=wh)
+        assert history==req("/api/v1"+q,headers=mh)[0]
+        assert history["physical_commands"] is False and history["alert"]["items"][0]["message"]=="Fixture alert"
+        assert history["zigbee"]["more"] is True and len(history["zigbee"]["items"])==50
+        assert all(e["diagnostic_only"] and not e["actionable"] for e in history["zigbee"]["items"])
+        req("/api/v1"+q,headers=vh,status=403)
+        req("/api"+q,headers=mh,status=401)
+        req("/api/v1/event-feed?alert=-1",headers=mh,status=400)
+        next_page,_=req("/api/v1/event-feed?alert=%d&compound=%d&zigbee=%d"%(history["alert"]["next"],history["compound"]["next"],history["zigbee"]["next"]),headers=mh)
+        assert not next_page["alert"]["items"]
+        assert next_page["zigbee"]["items"][0]["id"]>history["zigbee"]["items"][-1]["id"]
+        d,_=req("/api/diagnostics",headers=wh)
+        assert d["host"]["network_scope"]=="host_non_loopback_cumulative"
+        assert "filesystem_available_bytes" in d["host"]
+        # Bounded load test with synthetic data, no production credentials/devices.
+        import concurrent.futures,statistics
+        def reads(_):
+            t=time.monotonic()
+            try:
+                req("/api/v1"+q,headers=mh)
+                return (time.monotonic()-t)*1000,True
+            except AssertionError as ex:
+                if ex.args[0][1]!=429:raise
+                return (time.monotonic()-t)*1000,False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            load=list(pool.map(reads,range(80)))
+        ok=[ms for ms,success in load if success]
+        assert ok and len(load)==80
+        print("EVENT FEED PASS; isolated 80-request burst",json.dumps({"ok":len(ok),"rate_limited":80-len(ok),"median_ms":round(statistics.median(ok),2),"p95_ms":round(sorted(ok)[int(.95*(len(ok)-1))],2)}))
 
 
+
+        # Abrupt process death, not a physical power interruption. No live
+        # service is touched. Retained events remain, old bearer is invalid.
+        proc.kill()
+        proc.wait(timeout=5)
+        proc=subprocess.Popen([binary,"serve-preview",db,str(port),cert,key],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+        for _ in range(100):
+            if proc.poll() is not None:raise RuntimeError(proc.stderr.read())
+            try:
+                req("/api/health");break
+            except OSError:time.sleep(.1)
+        else:raise RuntimeError("preview restart not ready")
+        req("/api/v1"+q,headers=mh,status=401)
+        auth,_=req("/api/v1/auth/login",{"username":"admin","password":password})
+        fresh={"Authorization":"Bearer "+auth["access_token"]}
+        recovered,_=req("/api/v1"+q,headers=fresh)
+        assert recovered==history
+        repeated,_=req("/api/v1/scenario-preview/test",body,fresh)
+        assert repeated==first
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT count(*) FROM scenario_tests").fetchone()[0]==1
+            assert c.execute("PRAGMA quick_check(1)").fetchone()[0]=="ok"
+        print("PROCESS RESTART PASS: event history, idempotency, SQLite and session revocation")
     finally:
         if proc.poll() is None:
             proc.terminate()

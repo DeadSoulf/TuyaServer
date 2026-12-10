@@ -29,6 +29,12 @@ async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Conne
 }
 async fn order(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,|_,c,u|w::order_read(c,u)).await}
 async fn prefs(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,w::personal_read).await}
+async fn event_feed(State(app):State<Shared>,h:HeaderMap,Query(cursor):Query<crate::event_feed::Cursor>)->ApiResult{
+    read(app,h,true,move|_,c,_|{
+        if !cursor.valid(){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный курсор"))}
+        Ok(Json(crate::event_feed::feed(c,&cursor).map_err(internal)?))
+    }).await
+}
 async fn alert_summary(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     read(app,h,true,|_,c,_|Ok(Json(a::alert_summary(c).map_err(internal)?))).await
 }
@@ -78,6 +84,7 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))
  .route("/api/v1/alerts/summary",get(alert_summary))
+ .route("/api/v1/event-feed",get(event_feed))
  .route("/api/v1/alerts/save",post(alert_save)).route("/api/v1/alerts/toggle",post(alert_toggle)).route("/api/v1/alerts/remove",post(alert_remove)).route("/api/v1/alerts/ack",post(alert_ack))
  .route("/api/v1/compound-alerts/save",post(compound_save)).route("/api/v1/compound-alerts/toggle",post(compound_toggle)).route("/api/v1/compound-alerts/remove",post(compound_remove))
  .route("/api/v1/scenario-preview/save",post(scenario_save)).route("/api/v1/scenario-preview/remove",post(scenario_remove)).route("/api/v1/scenario-preview/test",post(scenario_test))
