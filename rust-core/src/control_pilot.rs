@@ -40,6 +40,9 @@ impl Pilot{
         Ok(control::authorize_in(db,user,&self.cfg,&Command{source:source.into(),expected,value:!expected})?.is_ok())
     }
     pub fn switch(&self,db:&Storage,path:&Path,user:&str,cmd:&Command,expected_dp:Option<&str>,valid_session:impl Fn()->Result<bool>)->Result<std::result::Result<bool,Failure>>{
+        // Hold the same controller gate as registry/ACL writes and discovery
+        // through authorization, authenticated read, final recheck, one write and
+        // readback. Revocation cannot undo a device command already accepted.
         let Some(_guard)=self.serial.command(std::time::Duration::from_secs(8)) else{return Ok(Err(Failure::Busy))};
         if !valid_session()?{return Ok(Err(Failure::Denied))}
         let auth=match control::authorize(db,user,&self.cfg,cmd)?{Ok(a)=>a,Err(e)=>return Ok(Err(e))};

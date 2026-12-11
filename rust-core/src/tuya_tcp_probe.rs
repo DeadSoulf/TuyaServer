@@ -25,7 +25,7 @@ pub(crate) fn probe_read(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[
 }
 pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>)->std::result::Result<Value,&'static str>{
     let version=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
-    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),version,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,super::TUYA_TCP_PORT)),version,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
     let r=s.single_probe(cid).map_err(|e|probe_error(&e,"query_failed"))?;
     let dps=parsed_dps(version,&r.payload,cid).map_err(|_|"invalid_status_reply")?;
     if dps.as_object().ok_or("invalid_status_reply")?.is_empty(){return Err("empty_status")}
@@ -35,7 +35,7 @@ pub(crate) fn read_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<
 /// diagnostic reports. A failed read discards its reports conservatively.
 pub(crate) fn read_poll_reports(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,cid:Option<&str>,known:&std::collections::BTreeSet<String>)->Result<(Value,Vec<(String,Value)>)>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
-    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key)?;
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,super::TUYA_TCP_PORT)),v,key)?;
     let (cmd,payload)=if cid.is_some(){(16,query(cid))}else{(64,json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}}))};
     let (f,reports)=s.read_with_reports(cmd,&payload,known)?;
     let data=if cmd==64{serde_json::to_value(parse_gateway(strip_header(v,&f.payload)?)?)?}
@@ -46,7 +46,7 @@ pub(crate) fn read_poll_reports(address:std::net::Ipv4Addr,version:&str,key:Zero
 /// Read a fresh status followed by an explicit DP6 report request, never CONTROL.
 pub(crate) fn read_sys_sample(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,probe_phase:bool)->std::result::Result<Value,&'static str>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
-    let addr=SocketAddr::V4(SocketAddrV4::new(address,6668));
+    let addr=SocketAddr::V4(SocketAddrV4::new(address,super::TUYA_TCP_PORT));
     let s=Session::connect(addr,v,key).map_err(|_|"connection_or_handshake_failed")?;
     read_sys_session(s,probe_phase)
 }
@@ -94,7 +94,7 @@ pub(super) fn scene_report(v:Version,bytes:&[u8],known:&std::collections::BTreeS
 pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>,did:&str,known:&std::collections::BTreeSet<String>)->Result<Vec<Value>>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
     if known.is_empty()||known.len()>1000{bail!("invalid diagnostic inventory")}
-    let mut s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key)?;
+    let mut s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,super::TUYA_TCP_PORT)),v,key)?;
     s.send(9,&serde_json::to_vec(&json!({"gwId":did,"devId":did}))?,false)?;
     let end=Instant::now()+Duration::from_secs(12);let mut peer=None;let mut reports=vec![];
     for _ in 0..256{
@@ -181,7 +181,7 @@ pub(super) fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<Stri
 }
 pub(crate) fn read_gateway(address:std::net::Ipv4Addr,version:&str,key:Zeroizing<[u8;16]>)->std::result::Result<std::collections::BTreeMap<String,bool>,&'static str>{
     let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>return Err("unsupported_version")};
-    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,6668)),v,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
+    let s=Session::connect(SocketAddr::V4(SocketAddrV4::new(address,super::TUYA_TCP_PORT)),v,key).map_err(|e|probe_error(&e,"connection_or_handshake_failed"))?;
     let frame=s.single_read_request(64,&json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}})).map_err(|e|probe_error(&e,"gateway_query_failed"))?;
     let body=strip_header(v,&frame.payload).map_err(|_|"invalid_gateway_header")?;
     parse_gateway(body).map_err(|e|match e.to_string().as_str(){

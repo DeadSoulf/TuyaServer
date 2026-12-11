@@ -2,15 +2,17 @@
 use anyhow::{bail,Result};
 use fernet::Fernet;
 use std::{fs::File,io::Read,path::Path,os::unix::fs::MetadataExt};
-use rustix::{fs::{open,Mode,OFlags},process::getuid};
+use rustix::{fs::{open,openat,renameat,statat,unlinkat,AtFlags,Mode,OFlags},process::getuid};
 use zeroize::Zeroizing;
+// Reject oversized key files while bounding memory allocation.
+const MASTER_KEY_READ_LIMIT:u64=129;
 pub struct Vault(Fernet);
 impl Vault {
     pub fn open(path:&Path)->Result<Self>{
         let fd=open(path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty())?;
         let file=File::from(fd);let m=file.metadata()?;
         if !m.is_file()||m.nlink()!=1||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe master key file")}
-        let mut bytes=Zeroizing::new(Vec::new());file.take(129).read_to_end(&mut bytes)?;
+        let mut bytes=Zeroizing::new(Vec::new());file.take(MASTER_KEY_READ_LIMIT).read_to_end(&mut bytes)?;
         let key=std::str::from_utf8(&bytes)?;
         if key.len()!=44{bail!("invalid master key")}
         Ok(Self(Fernet::new(key).ok_or_else(||anyhow::anyhow!("invalid master key"))?))
@@ -46,23 +48,29 @@ impl Vault {
         Ok(raw)
     }
     pub(crate) fn write_json(&self,path:&Path,value:&impl serde::Serialize)->Result<()>{
-        use std::{io::Write,os::unix::fs::OpenOptionsExt};
+        use std::io::Write;
         let parent=path.parent().ok_or_else(||anyhow::anyhow!("missing private directory"))?;
-        let m=std::fs::symlink_metadata(parent)?;
+        let name=path.file_name().ok_or_else(||anyhow::anyhow!("missing secret filename"))?;
+        // Pin the checked directory inode; subsequent operations never resolve its path again.
+        let dir=File::from(open(parent,OFlags::RDONLY|OFlags::DIRECTORY|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::empty())?);
+        let m=dir.metadata()?;
         if !m.is_dir()||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe secret directory")}
-        if let Ok(m)=std::fs::symlink_metadata(path){
-            if !m.is_file()||m.nlink()!=1||m.uid()!=getuid().as_raw()||m.mode()&0o077!=0{bail!("unsafe destination")}
+        match statat(&dir,name,AtFlags::SYMLINK_NOFOLLOW){
+            Ok(m) if m.st_mode&0o170000!=0o100000||m.st_nlink!=1||m.st_uid!=getuid().as_raw()||m.st_mode&0o077!=0=>bail!("unsafe destination"),
+            Ok(_)=>{},
+            Err(rustix::io::Errno::NOENT)=>{},
+            Err(e)=>return Err(e.into()),
         }
         let raw=Zeroizing::new(serde_json::to_vec(value)?);
         if raw.len()>5*1024*1024{bail!("secret payload too large")}
         let encrypted=self.0.encrypt(&raw);
         let mut random=[0;16];getrandom::getrandom(&mut random).map_err(|_|anyhow::anyhow!("random source failed"))?;
-        let tmp=parent.join(format!(".yandex-{}",hex::encode(random)));
-        let result=(||->Result<()>{
-            let mut f=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-            f.write_all(encrypted.as_bytes())?;f.sync_all()?;std::fs::rename(&tmp,path)?;File::open(parent)?.sync_all()?;Ok(())
-        })();
-        let _=std::fs::remove_file(tmp);result
+        let tmp=format!(".yandex-{}",hex::encode(random));
+        // Cleanup only after we actually created this exclusive temporary file.
+        let mut f=File::from(openat(&dir,tmp.as_str(),OFlags::WRONLY|OFlags::CREATE|OFlags::EXCL|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::RUSR|Mode::WUSR)?);
+        let result=(||->Result<()>{f.write_all(encrypted.as_bytes())?;f.sync_all()?;renameat(&dir,tmp.as_str(),&dir,name)?;dir.sync_all()?;Ok(())})();
+        if result.is_err(){let _=unlinkat(&dir,tmp.as_str(),AtFlags::empty());}
+        result
     }
     pub(crate) fn encrypt_esphome(&self,raw:&[u8])->Result<Vec<u8>>{
         if raw.len()!=32{bail!("invalid ESPHome key length")}
@@ -104,6 +112,14 @@ mod tests{
         let mut bad=token.to_vec();bad[30]=if bad[30]==b'A'{b'B'}else{b'A'};assert!(v.local_key(&bad).is_err());
         fs::set_permissions(&path,fs::Permissions::from_mode(0o644)).unwrap();assert!(Vault::open(&path).is_err());
         fs::set_permissions(&path,fs::Permissions::from_mode(0o600)).unwrap();symlink(&path,dir.join("link")).unwrap();assert!(Vault::open(&dir.join("link")).is_err());
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let cache=dir.join("cache.enc");let value=serde_json::json!({"synthetic":true});
+        v.write_json(&cache,&value).unwrap();assert_eq!(v.read_json(&cache).unwrap(),value);
+        let changed=serde_json::json!({"synthetic":false});
+        v.write_json(&cache,&changed).unwrap();assert_eq!(v.read_json(&cache).unwrap(),changed);
+        symlink(&cache,dir.join("cache-link")).unwrap();
+        assert!(v.write_json(&dir.join("cache-link"),&value).is_err());
+        assert_eq!(v.read_json(&cache).unwrap(),changed);
         fs::remove_dir_all(dir).unwrap();
     }
 }

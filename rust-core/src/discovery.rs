@@ -9,8 +9,15 @@ const UDP_KEY:[u8;16]=[0x6c,0x1e,0xc8,0xe2,0xbb,0x9b,0xb5,0x9a,0xb5,0x0b,0x0d,0x
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Candidate{id:String,address:Ipv4Addr,version:String,product:String}
 fn word(v:&[u8])->Result<u32>{Ok(u32::from_be_bytes(v.try_into()?))}
+// IEEE CRC-32: a compile-time table avoids eight bit steps per incoming byte.
+const fn crc32_table()->[u32;256]{
+    let mut table=[0u32;256];let mut i=0;
+    while i<256{let mut crc=i as u32;let mut j=0;while j<8{crc=(crc>>1)^(0xedb88320u32&0u32.wrapping_sub(crc&1));j+=1;}table[i]=crc;i+=1;}
+    table
+}
+const CRC32_TABLE:[u32;256]=crc32_table();
 fn crc32(bytes:&[u8])->u32{
-    let mut crc=!0u32;for &b in bytes{crc^=b as u32;for _ in 0..8{crc=(crc>>1)^(0xedb88320u32&0u32.wrapping_sub(crc&1));}}!crc
+    let mut crc=!0u32;for &b in bytes{crc=(crc>>8)^CRC32_TABLE[((crc^b as u32)&255) as usize];}!crc
 }
 fn parse(data:&[u8],sender:Ipv4Addr,networks:&[Network])->Result<Candidate>{
     if data.len()<4||data.len()>1500||!networks.iter().any(|n|n.contains(sender)){bail!("invalid advertisement")}

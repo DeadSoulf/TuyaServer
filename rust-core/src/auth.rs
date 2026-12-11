@@ -54,10 +54,16 @@ fn verify_record(db: &Connection, username: &str, password: &str) -> Result<Opti
         return Ok(None);
     }
     let original = account(db, &username)?;
-    // Same scrypt work for unknown usernames as for the current hash format.
-    let dummy = format!("scrypt-v2:{}:{}", "0".repeat(32), "0".repeat(128));
-    let stored = original.as_ref().map_or(dummy.as_str(), |r| r.password.as_str());
-    let valid = verify_password(password, stored);
+    // Run both supported work factors for every well-formed login, including
+    // absent accounts. Legacy/current hashes must not reveal account existence.
+    let dummy_legacy = format!("{}:{}", "0".repeat(32), "0".repeat(128));
+    let dummy_current = format!("scrypt-v2:{}", dummy_legacy);
+    let stored = original.as_ref().map(|r|r.password.as_str());
+    let is_current=stored.is_some_and(|s|valid_hash_format(s,true));
+    let is_legacy=stored.is_some_and(|s|valid_hash_format(s,false));
+    let current=verify_password(password,if is_current{stored.unwrap()}else{&dummy_current});
+    let legacy=verify_password(password,if is_legacy{stored.unwrap()}else{&dummy_legacy});
+    let valid=(is_current&&current)||(is_legacy&&legacy);
     let Some(original) = original else { return Ok(None); };
     if !valid || !original.public.enabled ||
         !matches!(original.public.role.as_str(), "admin" | "operator" | "viewer") {
@@ -75,6 +81,8 @@ pub(crate) fn verify_account(db: &Connection, username: &str, password: &str) ->
     Ok(verify_record(db, username, password)?.map(|r| r.public))
 }
 
+// Unpadded base64url encoding of a 32-byte session token.
+pub(crate) const SESSION_TOKEN_LEN:usize=43;
 use std::{collections::{HashMap, VecDeque}, sync::{Mutex, MutexGuard}, time::{Duration, Instant}};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use sha2::{Digest, Sha256};
@@ -131,11 +139,11 @@ impl Sessions {
     pub(crate) fn login_for(&self,db:&Connection,username:&str,password:&str,audience:Audience)->Result<LoginResult>{
         if !self.permit_login()? { return Ok(LoginResult::Limited); }
         let Some(record) = verify_record(db, username, password)? else { return Ok(LoginResult::Invalid); };
+        let mut random = [0u8; 32];
+        getrandom::getrandom(&mut random).map_err(|_| anyhow::anyhow!("Random generator unavailable"))?;
         let mut state = self.state()?;
         let now = Instant::now();
         state.sessions.retain(|_, s| s.expires > now);
-        let mut random = [0u8; 32];
-        getrandom::getrandom(&mut random).map_err(|_| anyhow::anyhow!("Random generator unavailable"))?;
         let token = Base64UrlUnpadded::encode_string(&random);
         let digest = fingerprint(&token);
         if state.sessions.contains_key(&digest) { anyhow::bail!("Token collision"); }
@@ -156,7 +164,7 @@ impl Sessions {
         self.principal_for(db,token,Audience::Mobile)
     }
     pub(crate) fn principal_for(&self,db:&Connection,token:&str,audience:Audience)->Result<Option<PublicAccount>>{
-        if token.len() != 43 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if token.len() != SESSION_TOKEN_LEN || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Ok(None);
         }
         let key = fingerprint(token);
@@ -198,6 +206,10 @@ pub(crate) fn hash_password(password:&str)->Result<String>{
     let mut hash=zeroize::Zeroizing::new([0u8;64]);
     scrypt(password.as_bytes(),&salt,&params,&mut *hash).map_err(|_|anyhow::anyhow!("password hashing failed"))?;
     Ok(format!("scrypt-v2:{}:{}",hex::encode(salt),hex::encode(&*hash)))
+}
+fn valid_hash_format(stored:&str,current:bool)->bool{
+    let raw=if current{match stored.strip_prefix("scrypt-v2:"){Some(s)=>s,None=>return false}}else{stored};
+    raw.split_once(':').is_some_and(|(salt,hash)|salt.len()==32&&hash.len()==128&&salt.bytes().chain(hash.bytes()).all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
 pub fn verify_password(password: &str, stored: &str) -> bool {
     if password.chars().count() > 256 || stored.len() > 200 {

@@ -5,6 +5,7 @@ use anyhow::{bail,Result};
 use serde_json::{json,Value};
 use std::{io::{Read,Write},net::{SocketAddr,SocketAddrV4,TcpStream},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use zeroize::Zeroizing;
+pub(crate) const TUYA_TCP_PORT:u16=6668;
 const TIMEOUT:Duration=Duration::from_secs(3);
 const LIMIT:usize=1440;
 struct Session {
@@ -175,7 +176,7 @@ impl TcpTransport {
     pub(crate) fn from_encrypted(vault:&Vault,target:&Target,encrypted:&[u8])->Result<Self>{
         let key=vault.local_key(encrypted)?;
         let version=match target.version(){"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
-        Ok(Self{key,version,target:target.clone(),last:None,address:SocketAddr::V4(SocketAddrV4::new(target.address(),6668))})
+        Ok(Self{key,version,target:target.clone(),last:None,address:SocketAddr::V4(SocketAddrV4::new(target.address(),TUYA_TCP_PORT))})
     }
     fn session(&self)->Result<Session>{
         Session::connect(self.address,self.version,Zeroizing::new(*self.key))

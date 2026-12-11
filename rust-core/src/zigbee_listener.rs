@@ -42,7 +42,7 @@ impl Listener{
         let worker=thread::Builder::new().name("zigbee-diagnostic-listener".into()).spawn(move||{
             let known:BTreeSet<_>=endpoint.profiles.keys().cloned().collect();
             supervise(&flag,&counters,||crate::tuya_tcp::listen_gateway_window(
-                SocketAddr::V4(SocketAddrV4::new(endpoint.address,6668)),&endpoint.version,key.clone(),&endpoint.did,&known,
+                SocketAddr::V4(SocketAddrV4::new(endpoint.address,crate::tuya_tcp::TUYA_TCP_PORT)),&endpoint.version,key.clone(),&endpoint.did,&known,
                 ||flag.load(Ordering::Acquire),
                 |cid,v|{if sender.try_send((Instant::now(),cid,v)).is_err(){counters.dropped.fetch_add(1,Ordering::Relaxed);}}
             ),|d|wait(&flag,d));

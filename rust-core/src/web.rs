@@ -44,7 +44,7 @@ fn cookie(h:&HeaderMap)->Option<String>{
         for pair in v.to_str().ok()?.split(';'){
             if let Some((k,v))=pair.trim().split_once('='){
                 if k==COOKIE{
-                    if token.is_some()||v.len()!=43||!v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return None}
+                    if token.is_some()||v.len()!=crate::auth::SESSION_TOKEN_LEN||!v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return None}
                     token=Some(v.to_owned());
                 }
             }

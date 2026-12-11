@@ -33,7 +33,7 @@ fn token(h: &HeaderMap) -> std::result::Result<String, ApiError> {
     if h.get_all(header::AUTHORIZATION).iter().count()!=1{return Err(unauthorized())}
     let value = h.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).ok_or_else(unauthorized)?;
     let (scheme, token) = value.split_once(' ').ok_or_else(unauthorized)?;
-    if !scheme.eq_ignore_ascii_case("Bearer") || token.len() != 43 ||
+    if !scheme.eq_ignore_ascii_case("Bearer") || token.len() != crate::auth::SESSION_TOKEN_LEN ||
         !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err(unauthorized()); }
     Ok(token.to_owned())
 }
@@ -207,9 +207,8 @@ pub async fn serve_production(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
        db.parent().map(|p|p.join("master.key")).as_ref()!=Some(&vault){anyhow::bail!("production data paths invalid")}
     serve_combined_inner(db,port,cert,key,vault,0,true).await
 }
-async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf,seconds:u64,production:bool)->Result<()>{
-
-    use std::sync::atomic::{AtomicBool,Ordering};
+// Validate mode/opt-ins before acquiring resources or contacting devices.
+fn validate_combined_mode(db:&std::path::Path,seconds:u64,production:bool)->Result<bool>{
     if std::env::var("TUYA_RUST_COMBINED").as_deref()!=Ok("1")||(!production&&db.file_name().and_then(|s|s.to_str())!=Some("rust-pilot.sqlite"))||seconds>86400{anyhow::bail!("explicit isolated combined pilot required")}
     if seconds>3600{
         if std::env::var("TUYA_RUST_SOAK").as_deref()!=Ok("1"){anyhow::bail!("extended duration requires explicit soak opt-in")}
@@ -226,6 +225,12 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
     if (requested_writes&&!writes)||writes&&seconds>3600||!production&&std::env::var("TUYA_RUST_YANDEX_REFRESH").as_deref()==Ok("1"){
         anyhow::bail!("combined writes require explicit opt-in and are excluded from extended soak; OAuth refresh disabled")
     }
+    Ok(writes)
+}
+async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault:PathBuf,seconds:u64,production:bool)->Result<()>{
+
+    use std::sync::atomic::{AtomicBool,Ordering};
+    let writes=validate_combined_mode(&db,seconds,production)?;
     let parent=db.parent().ok_or_else(||anyhow::anyhow!("missing pilot directory"))?;
     if production{
         if std::env::var_os("TUYA_PREVIEW_WEB_UI").is_none(){anyhow::bail!("production UI required")}

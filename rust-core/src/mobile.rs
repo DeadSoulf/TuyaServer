@@ -35,12 +35,22 @@ pub(super) fn consumption_in(c:&Connection,p:&Policy,end:i64)->std::result::Resu
     let zone=tz_name(c).map_err(internal)?;
     let starts=boundaries(&zone,end).map_err(internal)?;
     let catalog=web::inventory::energy(c,p)?;
+    let devices=catalog["devices"].as_array().expect("catalog");
+    let ids=json!(devices.iter().filter_map(|d|d["id"].as_str()).collect::<Vec<_>>()).to_string();
+    // Only ACL-approved meter IDs reach the SQL query. Fixed number of queries
+    // independent of the number of meters, preserving exact interval semantics.
+    let mut totals=std::collections::BTreeMap::new();
+    let mut q=c.prepare("SELECT e.device_id,SUM(e.value),COALESCE(SUM(e.span_s),0),COUNT(*) FROM json_each(?1) a JOIN energy_samples e ON e.device_id=a.value WHERE e.metric='usage' AND e.ts>=?2 AND e.ts<=?3 AND e.span_s>=0 AND e.ts-e.span_s>=?2 GROUP BY e.device_id").map_err(internal)?;
+    for (i,start) in starts.iter().enumerate(){
+        let rows=q.query_map(params![ids,start,end],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<f64>>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).map_err(internal)?;
+        for row in rows{let(id,sum,seconds,count)=row.map_err(internal)?;totals.insert((id,i),(sum,seconds,count));}
+    }
     let mut out=vec![];
-    for d in catalog["devices"].as_array().expect("catalog"){
+    for d in devices{
         let id=d["id"].as_str().unwrap_or("");
         let mut periods=json!({});
-        for (k,start) in ["today","month","year"].into_iter().zip(starts){
-            let (sum,seconds,count):(Option<f64>,i64,i64)=c.query_row("SELECT SUM(value),COALESCE(SUM(span_s),0),COUNT(*) FROM energy_samples WHERE device_id=?1 AND metric='usage' AND ts>=?2 AND ts<=?3 AND span_s>=0 AND ts-span_s>=?2",params![id,start,end],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(internal)?;
+        for (i,(k,start)) in ["today","month","year"].into_iter().zip(starts).enumerate(){
+            let (sum,seconds,count)=totals.get(&(id.to_owned(),i)).copied().unwrap_or((None,0,0));
             periods[k]=json!({"kwh":sum,"covered_seconds":seconds,"count":count,"elapsed_seconds":end-start});
         }
         out.push(json!({"id":id,"name":d["name"],"kind":d["kind"],"method":d["method"],"periods":periods}));
@@ -58,21 +68,23 @@ pub(super) fn cost_in(c:&Connection,p:&Policy,user:&str,end:i64)->std::result::R
     let zone=data["timezone"].as_str().unwrap_or("UTC");
     let starts=boundaries(zone,end).map_err(internal)?;
     let schedule=config.dual.as_ref().map(|d|crate::tariff::Schedule::new(zone,d,starts[2],end)).transpose().map_err(internal)?;
-    for d in data["devices"].as_array_mut().expect("catalog"){
-        let mut day=[0.;3];let mut night=[0.;3];let mut valid=[true;3];
-        if let Some(schedule)=&schedule{
-            let id=d["id"].as_str().unwrap_or("");
-            let mut q=c.prepare("SELECT ts,value,span_s FROM energy_samples WHERE device_id=?1 AND metric='usage' AND ts>=?2 AND ts<=?3 AND span_s>=0 AND ts-span_s>=?2 ORDER BY ts").map_err(internal)?;
-            let mut rows=q.query(params![id,starts[2],end]).map_err(internal)?;
-            while let Some(r)=rows.next().map_err(internal)?{
-                let ts:i64=r.get(0).map_err(internal)?;let value:f64=r.get(1).map_err(internal)?;let span:i64=r.get(2).map_err(internal)?;
-                let from=ts.saturating_sub(span);
-                let split=if (1..=900).contains(&span)&&value.is_finite()&&value>=0.{schedule.day_seconds(from,ts).map(|n|value*n as f64/span as f64)}else{None};
-                for i in 0..3{if from>=starts[i]{
-                    if let Some(v)=split{day[i]+=v;night[i]+=value-v;}else{valid[i]=false;}
-                }}
-            }
+    let mut splits=std::collections::BTreeMap::<String,([f64;3],[f64;3],[bool;3])>::new();
+    if let Some(schedule)=&schedule{
+        let ids=json!(data["devices"].as_array().expect("catalog").iter().filter_map(|d|d["id"].as_str()).collect::<Vec<_>>()).to_string();
+        let mut q=c.prepare("SELECT e.device_id,e.ts,e.value,e.span_s FROM json_each(?1) a JOIN energy_samples e ON e.device_id=a.value WHERE e.metric='usage' AND e.ts>=?2 AND e.ts<=?3 AND e.span_s>=0 AND e.ts-e.span_s>=?2 ORDER BY e.device_id,e.ts").map_err(internal)?;
+        let mut rows=q.query(params![ids,starts[2],end]).map_err(internal)?;
+        while let Some(r)=rows.next().map_err(internal)?{
+            let id:String=r.get(0).map_err(internal)?;let ts:i64=r.get(1).map_err(internal)?;let value:f64=r.get(2).map_err(internal)?;let span:i64=r.get(3).map_err(internal)?;
+            let (day,night,valid)=splits.entry(id).or_insert(([0.;3],[0.;3],[true;3]));
+            let from=ts.saturating_sub(span);
+            let split=if (1..=900).contains(&span)&&value.is_finite()&&value>=0.{schedule.day_seconds(from,ts).map(|n|value*n as f64/span as f64)}else{None};
+            for i in 0..3{if from>=starts[i]{
+                if let Some(v)=split{day[i]+=v;night[i]+=value-v;}else{valid[i]=false;}
+            }}
         }
+    }
+    for d in data["devices"].as_array_mut().expect("catalog"){
+        let (day,night,valid)=splits.remove(d["id"].as_str().unwrap_or("")).unwrap_or(([0.;3],[0.;3],[true;3]));
         for (i,k) in ["today","month","year"].into_iter().enumerate(){
             let period=&mut d["periods"][k];
             let kwh=period["kwh"].as_f64().filter(|x|x.is_finite()&&*x>=0.&&period["count"].as_i64().unwrap_or(0)>0);
@@ -341,6 +353,27 @@ pub(super) fn routes()->Router<Shared>{
         c.execute("INSERT INTO energy_samples VALUES('meter','usage',?1,1,0)",[t("2026-12-10T23:10:00Z")]).unwrap();
         let v=cost_in(&c,&policy,"admin",end).ok().unwrap();
         assert!(v["devices"][0]["periods"]["today"]["estimated_cost"].is_null());
+    }
+    #[test]fn grouped_consumption_preserves_acl_and_empty_periods(){
+        let c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO users VALUES('viewer','viewer',1,'fixture',1)",[]).unwrap();
+        for id in ["allowed","hidden","empty"]{
+            c.execute("INSERT INTO devices(id,name,protocol,model,product) VALUES(?1,?1,'3.5','TO-Q-SYS-JWT','npz3qtdolailwnw3')",[id]).unwrap();
+        }
+        for id in ["allowed","empty"]{
+            c.execute("INSERT INTO family_access VALUES('viewer',?1,'view')",[format!("wifi:{id}")]).unwrap();
+        }
+        let end="2026-12-10T12:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        c.execute("INSERT INTO energy_samples VALUES('allowed','usage',?1,2,60),('hidden','usage',?1,999,60)",[end-60]).unwrap();
+        let policy=Policy::load(&c,"viewer").unwrap();
+        let result=consumption_in(&c,&policy,end).ok().unwrap();
+        let rows=result["devices"].as_array().unwrap();assert_eq!(rows.len(),2);
+        assert!(rows.iter().all(|d|d["id"]!="hidden"));
+        let allowed=rows.iter().find(|d|d["id"]=="allowed").unwrap();
+        let empty=rows.iter().find(|d|d["id"]=="empty").unwrap();
+        assert_eq!(allowed["periods"]["today"]["kwh"],2.);
+        assert!(empty["periods"]["today"]["kwh"].is_null());
+        assert_eq!(empty["periods"]["today"]["count"],0);
     }
     #[test]fn calendar_day_dst(){
         let end:jiff::Timestamp="2026-03-29T22:00:00Z".parse().unwrap();
