@@ -86,6 +86,16 @@ fn rtsp(raw:&str,ip:Ipv4Addr)->Option<(u16,String)>{
  let path=if let Some(q)=u.query(){format!("{}?{}",u.path(),q)}else{u.path().to_owned()};
  super::path_ok(&path).then_some((port,path))
 }
+fn device_info(raw:&str)->Option<Value>{
+ let d=parse(raw).ok()?;let n=body(&d,DEV,"GetDeviceInformationResponse")?;
+ let value=|tag|{
+  let mut nodes=n.children().filter(|c|c.has_tag_name((DEV,tag)));
+  let Some(node)=nodes.next()else{return String::new()};
+  if nodes.next().is_some()||node.children().any(|c|c.is_element()){return String::new()}
+  node.text().map(str::trim).filter(|v|v.len()<=128&&!v.chars().any(char::is_control)).unwrap_or("").to_owned()
+ };
+ Some(json!({"manufacturer":value("Manufacturer"),"model":value("Model"),"firmware":value("FirmwareVersion")}))
+}
 fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build()?;
@@ -102,11 +112,7 @@ fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let describe=|pr:&Profile|json!({"width":pr.width,"height":pr.height,"bitrate":pr.bitrate,"fps":pr.fps,"codec":pr.codec});
  let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
  let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
- let info=soap(&c,&device,DEV,"GetDeviceInformation","",p,end).ok().and_then(|raw|{
-  let d=parse(&raw).ok()?;let n=body(&d,DEV,"GetDeviceInformationResponse")?;
-  let value=|tag|text_of(n,DEV,tag).filter(|v|v.len()<=128&&!v.chars().any(char::is_control)).unwrap_or("").to_owned();
-  Some(json!({"manufacturer":value("Manufacturer"),"model":value("Model"),"firmware":value("FirmwareVersion")}))
- }).unwrap_or(Value::Null);
+ let info=soap(&c,&device,DEV,"GetDeviceInformation","",p,end).ok().and_then(|raw|device_info(&raw)).unwrap_or(Value::Null);
  Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true,"device":info}))
 }
 pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
@@ -124,6 +130,14 @@ pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::resu
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn device_info_minimal_projection(){
+  let f=|content:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:d="{DEV}"><s:Body><d:GetDeviceInformationResponse>{content}</d:GetDeviceInformationResponse></s:Body></s:Envelope>"#);
+  let raw=f("<d:Manufacturer> Hikvision </d:Manufacturer><d:Model>Fixture-1</d:Model><d:FirmwareVersion>1.0</d:FirmwareVersion><d:SerialNumber>private</d:SerialNumber>");
+  assert_eq!(device_info(&raw),Some(json!({"manufacturer":"Hikvision","model":"Fixture-1","firmware":"1.0"})));
+  let raw=f("<d:Manufacturer>Dahua</d:Manufacturer><d:Model>A</d:Model><d:Model>B</d:Model><d:FirmwareVersion><d:Nested>x</d:Nested></d:FirmwareVersion>");
+  assert_eq!(device_info(&raw),Some(json!({"manufacturer":"Dahua","model":"","firmware":""})));
+  assert!(device_info("<not-soap/>").is_none());
+ }
  #[test]fn stream_uri_policy(){let ip="192.168.1.2".parse().unwrap();let fixture=|u:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetStreamUriResponse><m:MediaUri><t:Uri>{}</t:Uri></m:MediaUri></m:GetStreamUriResponse></s:Body></s:Envelope>"#,esc(u));assert_eq!(rtsp(&fixture("rtsp://192.168.1.2:554/Streaming/Channels/101"),ip),Some((554,"/Streaming/Channels/101".into())));for u in ["rtsp://127.0.0.1/x","http://192.168.1.2/x","rtsp://a:b@192.168.1.2/x"]{assert!(rtsp(&fixture(u),ip).is_none())}}
  #[test]fn ranked_profiles(){let p=|token:&str,w:u32,h:u32|format!(r#"<m:Profiles token="{token}"><t:VideoSourceConfiguration><t:SourceToken>sensor1</t:SourceToken></t:VideoSourceConfiguration><t:VideoEncoderConfiguration><t:Resolution><t:Width>{w}</t:Width><t:Height>{h}</t:Height></t:Resolution><t:Encoding>H264</t:Encoding></t:VideoEncoderConfiguration></m:Profiles>"#);let f=format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetProfilesResponse>{}{}</m:GetProfilesResponse></s:Body></s:Envelope>"#,p("sub",640,360),p("main",1920,1080));let a=profiles(&f).unwrap();assert_eq!(a[0].token,"main");assert_eq!(a[1].token,"sub");}
 }

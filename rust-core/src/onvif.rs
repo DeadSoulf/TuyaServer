@@ -1,5 +1,6 @@
 //! Bounded, read-only ONVIF WS-Discovery. Advertisements are never trusted as
 //! endpoints: only the source IPv4 is returned and no follow-up is automatic.
+#[path="onvif_mdns.rs"]mod mdns;
 use crate::control::Network;
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,net::{Ipv4Addr,SocketAddr,UdpSocket},sync::Mutex,time::{Duration,Instant}};
@@ -88,11 +89,14 @@ fn scan_impl(production:bool,multi:bool)->Result<Value,ScanError>{
     let res=if multi{
         std::thread::scope(|scope|{
             let ssdp=scope.spawn(||discover_ssdp(&nets));
+            let dns=scope.spawn(||mdns::discover(&nets));
             let onvif=discover(&nets);
             let extra=ssdp.join().ok().and_then(Result::ok);
-            if onvif.is_err()&&extra.is_none(){return Err(ScanError::Unavailable)}
+            let advertised=dns.join().ok().and_then(Result::ok);
+            if onvif.is_err()&&extra.is_none()&&advertised.is_none(){return Err(ScanError::Unavailable)}
             let mut result=onvif.unwrap_or_default();
             for x in extra.unwrap_or_default(){if result.len()>=128{break}if let Some(v)=result.iter_mut().find(|v|v["address"]==x["address"]){v["ssdp"]=json!(true);v["http_port"]=x["http_port"].clone()}else{result.push(x)}}
+            for x in advertised.unwrap_or_default(){if let Some(v)=result.iter_mut().find(|v|v["address"]==x["address"]){v["mdns"]=json!(true)}else if result.len()<128{result.push(x)}}
             Ok(result)
         })
     }else{discover(&nets).map_err(|_|ScanError::Unavailable)};
