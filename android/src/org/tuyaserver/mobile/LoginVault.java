@@ -95,20 +95,20 @@ final class LoginVault {
    .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
    .setRandomizedEncryptionRequired(true).setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(true);
   if(Build.VERSION.SDK_INT>=30)b.setUserAuthenticationParameters(0,KeyProperties.AUTH_BIOMETRIC_STRONG);else b.setUserAuthenticationValidityDurationSeconds(-1);
-  g.init(b.build());Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,g.generateKey());c.updateAAD(PinCrypto.AAD);return c;
+  g.init(b.build());Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,g.generateKey());return c;
  }
  synchronized void finishBioEnroll(Cipher c,JSONObject saved)throws Exception{
   if(!exists())throw new GeneralSecurityException("No saved login");byte[] data=encode(saved);
-  try{if(!prefs.edit().putString(BIO,pack(c,data)).commit())throw new GeneralSecurityException("Storage");}finally{Arrays.fill(data,(byte)0);}
+  try{c.updateAAD(PinCrypto.AAD);if(!prefs.edit().putString(BIO,pack(c,data)).commit())throw new GeneralSecurityException("Storage");}finally{Arrays.fill(data,(byte)0);}
  }
  synchronized Cipher prepareBioUnlock()throws Exception{
   if(!hasBio()||remaining()==0)throw new GeneralSecurityException("Unavailable");
   byte[] all=blob(BIO,29,4124);Key k=store().getKey(BIO_ALIAS,null);if(k==null)throw new GeneralSecurityException("Missing key");
-  Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,k,new GCMParameterSpec(128,Arrays.copyOf(all,12)));c.updateAAD(PinCrypto.AAD);return c;
+  Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,k,new GCMParameterSpec(128,Arrays.copyOf(all,12)));return c;
  }
  synchronized JSONObject finishBioUnlock(Cipher c)throws Exception{
   if(!hasBio()||remaining()==0)throw new GeneralSecurityException("Unavailable");byte[] all=blob(BIO,29,4124),plain=null;
-  try{plain=c.doFinal(all,12,all.length-12);JSONObject saved=new JSONObject(new String(plain,StandardCharsets.UTF_8));if(!prefs.edit().putInt(TRIES,0).commit())throw new GeneralSecurityException("Storage");return saved;}
+  try{c.updateAAD(PinCrypto.AAD);plain=c.doFinal(all,12,all.length-12);JSONObject saved=new JSONObject(new String(plain,StandardCharsets.UTF_8));if(!prefs.edit().putInt(TRIES,0).commit())throw new GeneralSecurityException("Storage");return saved;}
   finally{if(plain!=null)Arrays.fill(plain,(byte)0);}
  }
  synchronized void clear(){try{store().deleteEntry(ALIAS);store().deleteEntry(BIO_ALIAS);}catch(Exception ignored){}prefs.edit().clear().commit();}

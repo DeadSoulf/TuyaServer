@@ -29,7 +29,13 @@ final class AuthScreens{
  EditText field(String hint,String value,int type){EditText e=new EditText(a);e.setSingleLine(true);e.setInputType(type);e.setHint(hint);e.setText(value);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setTextSize(16);e.setPadding(dp(16),dp(12),dp(16),dp(12));e.setMinHeight(dp(54));e.setBackground(bg(CARD,0xff353538,14));add(e);return e;}
  Button button(String title,boolean primary,Runnable action){Button b=a.button(title,action);b.setTextColor(primary?BG:TEXT);b.setBackgroundTintList(null);b.setBackground(bg(primary?GOLD:CARD,primary?0:0xff353538,14));b.setMinHeight(dp(52));return b;}
  void link(String label,Runnable action){TextView t=a.text(label,14,GOLD);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(48));t.setOnClickListener(v->action.run());add(t);}
- void onResume(){if(!autoBio)return;autoBio=false;int g=a.generation;a.handler.postDelayed(()->{if(g==a.generation&&a.visible&&a.token==null&&!a.busy&&a.vault.hasBio())a.unlockMethods.biometricUnlock();},250);}
+ void onResume(){if(!autoBio)return;autoBio=false;autoPrompt(a.generation,0);}
+ void autoPrompt(int g,int attempts){a.handler.postDelayed(()->{
+  if(g!=a.generation||!a.visible||a.token!=null||a.busy||!a.vault.hasBio())return;
+  if(!a.hasWindowFocus()){if(attempts<12)autoPrompt(g,attempts+1);return;}
+  a.unlockMethods.biometricUnlock();
+ },200);}
+
  void pin(String message){
   screen("С возвращением","Введите PIN-код",message);
   final int length=a.vault.pinLength(),g=a.generation;StringBuilder entered=new StringBuilder();

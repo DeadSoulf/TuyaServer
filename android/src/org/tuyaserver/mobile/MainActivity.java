@@ -169,7 +169,7 @@ public final class MainActivity extends Activity {
   super.onConfigurationChanged(config);
   if(token!=null&&content!=null)render();
  }
- @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}

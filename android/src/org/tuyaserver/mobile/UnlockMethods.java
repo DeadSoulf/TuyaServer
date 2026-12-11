@@ -13,11 +13,11 @@ import java.util.concurrent.Executor;
 
 /** Alternate unlock methods require a valid existing PIN for enrollment. */
 final class UnlockMethods{
- final MainActivity a;CancellationSignal cancellation;AlertDialog dialog;int serial=0;
+ final MainActivity a;CancellationSignal cancellation;AlertDialog dialog;int serial=0;final BiometricAttempt bioAttempt=new BiometricAttempt();
  UnlockMethods(MainActivity a){this.a=a;}
  boolean valid(int g,int n){return a.generation==g&&serial==n&&!a.isFinishing()&&!a.isDestroyed()&&a.visible;}
- void cancel(){serial++;if(cancellation!=null){cancellation.cancel();cancellation=null;}if(dialog!=null){dialog.dismiss();dialog=null;}}
- void message(String s){a.status.setText(s);Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
+ void cancel(){serial++;bioAttempt.cancel();if(cancellation!=null){cancellation.cancel();cancellation=null;}if(dialog!=null){dialog.dismiss();dialog=null;}}
+ void message(String s){if(a.status!=null)a.status.setText(s);Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
  void addButtons(LinearLayout root){
   if(a.vault.hasBio())root.addView(a.button("Войти по отпечатку пальца",()->biometricUnlock()));
   if(a.vault.hasPattern())root.addView(a.button("Войти по графическому ключу",()->patternUnlock()));
@@ -85,36 +85,60 @@ final class UnlockMethods{
   withPin(this::enrollBio);
  }
  void enrollBio(JSONObject saved){
+  if(!bioAvailable()){message("Настройте сильную биометрию и блокировку экрана в Android. PIN остаётся доступен.");if(a.token!=null)a.load();return;}
   try{Cipher c=a.vault.prepareBioEnroll();authenticate(c,"Включение отпечатка пальца",authenticated->{try{a.vault.finishBioEnroll(authenticated,saved);message("Биометрия включена");a.load();}catch(Exception e){a.vault.removeBio();message("Не удалось сохранить биометрический вход");}});}
   catch(Exception e){message("Биометрия недоступна. Настройте отпечаток и блокировку экрана в Android.");if(a.token!=null)a.load();}
  }
  void biometricUnlock(){
   if(a.busy||a.token!=null)return;
+  if(!bioAvailable()){message("Биометрия сейчас недоступна. Войдите по PIN.");return;}
   try{Cipher c=a.vault.prepareBioUnlock();authenticate(c,"Вход в TuyaServer",authenticated->{try{a.resumeSaved(a.vault.finishBioUnlock(authenticated));}catch(Exception e){message("Биометрический ключ недоступен. Войдите по PIN.");}});}
   catch(Exception e){message("Биометрия недоступна или изменена. Войдите по PIN и настройте её повторно.");}
  }
+ // System BiometricPrompt can transiently pause the Activity. A terminal
+ // callback belongs to the current request even during that pause, but
+ // credentials must not be used until the same Activity resumes.
  interface Authenticated{void use(Cipher c);}
+ boolean bioCurrent(int g,int n){return a.generation==g&&serial==n&&!a.isFinishing()&&!a.isDestroyed();}
+ void onResume(){bioAttempt.resume(a.generation,serial);}
+ void terminal(int g,int n,Runnable action){
+  if(!bioCurrent(g,n))return;
+  bioAttempt.complete(g,n,a.visible,()->{
+   if(!bioCurrent(g,n)||!a.visible)return;
+   a.busy=false;cancellation=null;serial++;
+   if(dialog!=null){AlertDialog old=dialog;dialog=null;old.dismiss();}
+   action.run();
+  });
+ }
  void authenticate(Cipher c,String title,Authenticated success){
-  int g=a.generation,n=++serial;CancellationSignal signal=new CancellationSignal();cancellation=signal;a.busy=true;
-  Runnable cancel=()->{if(valid(g,n)){a.busy=false;cancellation=null;serial++;if(a.token!=null)a.load();}};
+  if(!a.visible||a.isFinishing()||a.isDestroyed())return;
+  int g=a.generation,n=++serial;CancellationSignal signal=new CancellationSignal();cancellation=signal;a.busy=true;bioAttempt.begin(g,n);
+  Runnable cancelled=()->terminal(g,n,()->{if(a.token!=null)a.load();});
+  java.util.function.Consumer<String> error=detail->terminal(g,n,()->{message(detail);if(a.token!=null)a.load();});
+  java.util.function.Consumer<Cipher> authenticated=actual->terminal(g,n,()->{
+   // Use precisely the Cipher authenticated by Android. No fallback to
+   // unauthenticated decryption and no login based on a boolean alone.
+   if(actual==c)success.use(actual);
+   else{message("Биометрический ключ не подтверждён. Используйте PIN.");if(a.token!=null)a.load();}
+  });
   if(Build.VERSION.SDK_INT>=28){
    try{
-    BiometricPrompt.Builder b=new BiometricPrompt.Builder(a).setTitle(title).setSubtitle("Подтвердите биометрию Android").setNegativeButton("Отмена",a::runOnUiThread,(d,w)->cancel.run());
+    BiometricPrompt.Builder b=new BiometricPrompt.Builder(a).setTitle(title).setSubtitle("Подтвердите биометрию Android").setNegativeButton("Отмена",a::runOnUiThread,(d,w)->cancelled.run());
     if(Build.VERSION.SDK_INT>=30)b.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG);
     b.build().authenticate(new BiometricPrompt.CryptoObject(c),signal,a::runOnUiThread,new BiometricPrompt.AuthenticationCallback(){
-     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){if(!valid(g,n))return;Cipher actual=r.getCryptoObject()==null?null:r.getCryptoObject().getCipher();a.busy=false;cancellation=null;serial++;if(actual==c)success.use(actual);else message("Биометрический ключ не подтверждён");}
-     @Override public void onAuthenticationError(int code,CharSequence error){if(valid(g,n)){cancel.run();message("Биометрия: "+error);}}
+     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){authenticated.accept(r.getCryptoObject()==null?null:r.getCryptoObject().getCipher());}
+     @Override public void onAuthenticationError(int code,CharSequence reason){error.accept("Биометрия: "+reason);}
     });return;
-   }catch(Exception e){cancel.run();message("Биометрия недоступна");return;}
+   }catch(Exception e){error.accept("Не удалось запустить биометрический диалог. Используйте PIN.");return;}
   }
   FingerprintManager manager=(FingerprintManager)a.getSystemService(Context.FINGERPRINT_SERVICE);
   try{
-   if(manager==null||!manager.isHardwareDetected()||!manager.hasEnrolledFingerprints()){cancel.run();message("Настройте отпечаток в Android");return;}
-   dialog=new AlertDialog.Builder(a).setTitle(title).setMessage("Приложите палец к датчику").setNegativeButton("Отмена",(d,w)->{signal.cancel();cancel.run();}).setOnCancelListener(d->{signal.cancel();cancel.run();}).create();dialog.show();
+   if(manager==null||!manager.isHardwareDetected()||!manager.hasEnrolledFingerprints()){error.accept("Настройте отпечаток в Android");return;}
+   dialog=new AlertDialog.Builder(a).setTitle(title).setMessage("Приложите палец к датчику").setNegativeButton("Отмена",(d,w)->{cancelled.run();signal.cancel();}).setOnCancelListener(d->{cancelled.run();signal.cancel();}).create();dialog.show();
    manager.authenticate(new FingerprintManager.CryptoObject(c),signal,0,new FingerprintManager.AuthenticationCallback(){
-    @Override public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult r){if(!valid(g,n))return;Cipher actual=r.getCryptoObject()==null?null:r.getCryptoObject().getCipher();a.busy=false;cancellation=null;serial++;if(dialog!=null)dialog.dismiss();if(actual==c)success.use(actual);else message("Биометрический ключ не подтверждён");}
-    @Override public void onAuthenticationError(int code,CharSequence error){if(valid(g,n)){cancel.run();if(dialog!=null)dialog.dismiss();message("Отпечаток: "+error);}}
+    @Override public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult r){authenticated.accept(r.getCryptoObject()==null?null:r.getCryptoObject().getCipher());}
+    @Override public void onAuthenticationError(int code,CharSequence reason){error.accept("Отпечаток: "+reason);}
    },a.handler);
-  }catch(Exception e){cancel.run();if(dialog!=null)dialog.dismiss();message("Отпечаток недоступен");}
+  }catch(Exception e){error.accept("Отпечаток недоступен. Используйте PIN.");}
  }
 }
