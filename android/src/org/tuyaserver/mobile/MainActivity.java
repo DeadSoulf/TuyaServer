@@ -35,16 +35,22 @@ public final class MainActivity extends Activity {
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  TextView alertSummaryView;boolean alertPolling=false;
  final long[] eventCursor=new long[3];String eventAccount="";
- final long[] catchupCursor=new long[3];String catchupAccount="";long catchupCount=0;boolean catchupGap=false;
- void resetCatchup(){Arrays.fill(catchupCursor,0);catchupAccount="";catchupCount=0;catchupGap=false;}
- void applyCatchup(JSONObject feed){
-  if(feed==null)return;
+ final EventReplayCursor[] catchup={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};
+ String catchupAccount="";
+ void resetCatchup(){for(int i=0;i<catchup.length;i++)catchup[i]=new EventReplayCursor();catchupAccount="";}
+ boolean applyCatchup(JSONObject feed){
+  if(feed==null||feed.optInt("contract_version")!=1)return false;
+  boolean more=false;
   String[] keys={"alert","compound","zigbee"};
   for(int i=0;i<keys.length;i++){
    JSONObject stream=feed.optJSONObject(keys[i]);if(stream==null)continue;
-   catchupCursor[i]=Math.max(0,stream.optLong("next"));
-   if(i<2){catchupGap|=stream.optBoolean("gap")||stream.optBoolean("reset");catchupCount+=arr(stream,"items").length();}
+   JSONArray items=stream.optJSONArray("items");if(items==null||items.length()>50)continue;
+   long[] ids=new long[items.length()];
+   for(int j=0;j<ids.length;j++){JSONObject item=items.optJSONObject(j);ids[j]=item==null?-1:item.optLong("id",-1);}
+   boolean pending=stream.optBoolean("more");
+   if(catchup[i].accept(stream.optLong("next",-1),stream.optLong("high",-1),pending,stream.optBoolean("gap"),stream.optBoolean("reset"),ids))more|=pending;
   }
+  return more;
  }
 
  void replayEvents(boolean reset){
@@ -75,7 +81,7 @@ public final class MainActivity extends Activity {
   if(visible&&token!=null&&admin()&&!busy&&!alertPolling){
    final int g=generation;final Api client=api;final String t=token;alertPolling=true;
    String account=api.base+"\n"+user;if(!account.equals(catchupAccount)){resetCatchup();catchupAccount=account;}
-   final String path="/event-feed?alert="+catchupCursor[0]+"&compound="+catchupCursor[1]+"&zigbee="+catchupCursor[2];
+   final String path="/event-feed?alert="+catchup[0].next+"&compound="+catchup[1].next+"&zigbee="+catchup[2].next;
    executor.execute(()->{
     JSONObject feed=null,summary=null;
     try{feed=client.get(path,t);summary=feed.optJSONObject("summary");}catch(Exception ignored){}
@@ -83,10 +89,12 @@ public final class MainActivity extends Activity {
     final JSONObject result=summary,history=feed;
     handler.post(()->{alertPolling=false;if(!visible||g!=generation||!Objects.equals(token,t)||!admin()||alertSummaryView==null)return;
      alertSummaryView.setVisibility(View.VISIBLE);
-     applyCatchup(history);
+     boolean more=applyCatchup(history);
+     if(more){handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,1500);}
      if(result==null){alertSummaryView.setText("Сводка уведомлений недоступна");return;}
      int n=result.optInt("enabled_rules"),active=result.optInt("active_rules"),unknown=result.optInt("unknown_or_pending"),unread=result.optInt("unread");
-     String recovered=catchupCount>0?" · прочитано из истории: "+catchupCount:"";if(catchupGap)recovered+=" · история неполная";
+     long count=catchup[0].count>Long.MAX_VALUE-catchup[1].count?Long.MAX_VALUE:catchup[0].count+catchup[1].count;
+     String recovered=count>0?" · прочитано за сеанс: "+count:"";if(catchup[0].gap||catchup[1].gap)recovered+=" · история неполная";if(more)recovered+=" · загрузка истории…";
      alertSummaryView.setText((n==0?"Правила не настроены · "+unread+" непрочитанных":"Последняя сводка: "+active+" активных · "+unknown+" неизвестно/ожидание · "+unread+" непрочитанных")+recovered);
     });
    });
