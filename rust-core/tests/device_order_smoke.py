@@ -105,6 +105,18 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         saved2,_=req(personal,{"revision":saved["revision"],"prefs":changed},wh)
         assert req(mobile,headers=mh)[0]==saved2 and saved2["prefs"]==changed
         print("PERSONAL PREFS PASS: Web/mobile roundtrip, per-user isolation, ACL, auth audience and revision")
+        dual={**changed,"tariff":{"value":None,"currency":"RUB","mode":"dual","dual":{"day_rate":4.,"night_rate":2.,"day_start":"07:00","night_start":"23:00"}}}
+        two,_=req(mobile,{"revision":saved2["revision"],"prefs":dual},mh)
+        assert two==req(personal,headers=wh)[0] and two["prefs"]==dual
+        assert req("/api/energy/cost",headers=wh)[0]["tariff_config"]==dual["tariff"]
+        assert req("/api/v1/energy/cost",headers=mh)[0]["tariff_config"]==dual["tariff"]
+        invalid=json.loads(json.dumps(dual));invalid["tariff"]["dual"]["night_start"]="07:00"
+        req(personal,{"revision":two["revision"],"prefs":invalid},wh,400)
+        req(personal,{"revision":two["revision"],"prefs":changed},wh,409)
+        single={**changed,"tariff":{**changed["tariff"],"mode":"single"}}
+        req(personal,{"revision":two["revision"],"prefs":single},wh)
+        print("DUAL TARIFF PREFS PASS: shared config, invalid boundary, legacy overwrite protection")
+
         # Evidence in the journal is not an actionable event. No production
         # equipment, alarm trigger or physical command is used by this fixture.
         with sqlite3.connect(db) as c:

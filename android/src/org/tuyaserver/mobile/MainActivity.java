@@ -490,11 +490,15 @@ public final class MainActivity extends Activity {
  }
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
-  LinearLayout c=card("Потребление и стоимость");caption(c,"Текущий тариф: "+rubles(energy.opt("tariff"))+" / кВт·ч. Оценка только учтённых интервалов.");
+  LinearLayout c=card("Потребление и стоимость");JSONObject config=obj(energy,"tariff_config"),dual=obj(config,"dual");boolean two="dual".equals(config.optString("mode"));
+  if(two)caption(c,"День с "+dual.optString("day_start")+" — "+rubles(dual.opt("day_rate"))+"/кВт·ч; ночь с "+dual.optString("night_start")+" — "+rubles(dual.opt("night_rate"))+"/кВт·ч. Часовой пояс: "+energy.optString("timezone"));
+  else caption(c,"Текущий тариф: "+rubles(energy.opt("tariff"))+" / кВт·ч.");
+  caption(c,"Оценка по текущему тарифу только учтённых интервалов.");
+  if(preferences!=null&&preferences.optBoolean("writable"))c.addView(button("Настроить тарифы",()->editors.preferences()));
   if(!"RUB".equals(energy.optString("currency")))caption(c,"Для тарифа в рублях обновите сервер до 1.1.5.");
   JSONArray a=arr(energy,"devices");for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;
    LinearLayout e=card(d.optString("name")+(d.optString("id").equals(energy.optString("root_id"))?" · основной ввод":""));deviceArt(e,d);JSONObject periods=obj(d,"periods");
-   String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+rubles(p.opt("estimated_cost"))+" · покрытие "+number(p.opt("coverage_percent"))+"%");}}
+   String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+rubles(p.opt("estimated_cost"))+" · покрытие "+number(p.opt("coverage_percent"))+"%");if(two){caption(e,"День: "+number(p.opt("day_kwh"))+" кВт·ч · "+rubles(p.opt("day_cost")));caption(e,"Ночь: "+number(p.opt("night_kwh"))+" кВт·ч · "+rubles(p.opt("night_cost")));}}}
   }if(a.length()==0)caption(c,"Нет доступных счётчиков.");
   renderCatalog("energy");
  }

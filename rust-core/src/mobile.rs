@@ -50,22 +50,45 @@ pub(super) fn consumption_in(c:&Connection,p:&Policy,end:i64)->std::result::Resu
 // A single current tariff applied to confirmed consumption, not a bill or
 // historical tariff reconstruction. Never sum parent and child meters.
 pub(super) fn cost_in(c:&Connection,p:&Policy,user:&str,end:i64)->std::result::Result<Value,ApiError>{
-    let (tariff,currency)=web::settings::saved_tariff(c,user).map_err(internal)?;
+    let config=web::settings::saved_tariff(c,user).map_err(internal)?;
+    let tariff=config.value;let currency=&config.currency;
     let mut data=consumption_in(c,p,end)?;
     let root:Option<String>=c.query_row("SELECT root_id FROM energy_topology WHERE id=1",[],|r|r.get(0)).optional().map_err(internal)?.flatten();
     let root=root.filter(|id|p.can_view(&format!("wifi:{id}"))&&data["devices"].as_array().is_some_and(|a|a.iter().any(|d|d["id"]==*id)));
+    let zone=data["timezone"].as_str().unwrap_or("UTC");
+    let starts=boundaries(zone,end).map_err(internal)?;
+    let schedule=config.dual.as_ref().map(|d|crate::tariff::Schedule::new(zone,d,starts[2],end)).transpose().map_err(internal)?;
     for d in data["devices"].as_array_mut().expect("catalog"){
-        for k in ["today","month","year"]{
+        let mut day=[0.;3];let mut night=[0.;3];let mut valid=[true;3];
+        if let Some(schedule)=&schedule{
+            let id=d["id"].as_str().unwrap_or("");
+            let mut q=c.prepare("SELECT ts,value,span_s FROM energy_samples WHERE device_id=?1 AND metric='usage' AND ts>=?2 AND ts<=?3 AND span_s>=0 AND ts-span_s>=?2 ORDER BY ts").map_err(internal)?;
+            let mut rows=q.query(params![id,starts[2],end]).map_err(internal)?;
+            while let Some(r)=rows.next().map_err(internal)?{
+                let ts:i64=r.get(0).map_err(internal)?;let value:f64=r.get(1).map_err(internal)?;let span:i64=r.get(2).map_err(internal)?;
+                let from=ts.saturating_sub(span);
+                let split=if (1..=900).contains(&span)&&value.is_finite()&&value>=0.{schedule.day_seconds(from,ts).map(|n|value*n as f64/span as f64)}else{None};
+                for i in 0..3{if from>=starts[i]{
+                    if let Some(v)=split{day[i]+=v;night[i]+=value-v;}else{valid[i]=false;}
+                }}
+            }
+        }
+        for (i,k) in ["today","month","year"].into_iter().enumerate(){
             let period=&mut d["periods"][k];
             let kwh=period["kwh"].as_f64().filter(|x|x.is_finite()&&*x>=0.&&period["count"].as_i64().unwrap_or(0)>0);
-            let cost=kwh.zip(tariff).map(|(a,b)|a*b).filter(|x|x.is_finite());
+            let cost=if let Some(dual)=&config.dual{
+                let ok=valid[i]&&kwh.is_some_and(|k|(day[i]+night[i]-k).abs()<=1e-8*(1.+k.abs()));
+                period["day_kwh"]=json!(ok.then_some(day[i]));period["night_kwh"]=json!(ok.then_some(night[i]));
+                period["day_cost"]=json!(ok.then_some(day[i]*dual.day_rate));period["night_cost"]=json!(ok.then_some(night[i]*dual.night_rate));
+                ok.then_some(day[i]*dual.day_rate+night[i]*dual.night_rate)
+            }else{kwh.zip(tariff).map(|(a,b)|a*b)}.filter(|x|x.is_finite());
             let elapsed=period["elapsed_seconds"].as_i64().unwrap_or(0);
             let covered=period["covered_seconds"].as_i64().unwrap_or(0);
             period["estimated_cost"]=json!(cost);
             period["coverage_percent"]=if elapsed>0&&(0..=elapsed).contains(&covered){json!(100.*covered as f64/elapsed as f64)}else{Value::Null};
         }
     }
-    data["tariff"]=json!(tariff);data["currency"]=json!(currency);data["root_id"]=json!(root);data["estimate_only"]=json!(true);
+    data["tariff"]=json!(tariff);data["currency"]=json!(currency);data["tariff_config"]=json!(config);data["tariff_allocation"]=json!("proportional_interval");data["root_id"]=json!(root);data["estimate_only"]=json!(true);
     Ok(data)
 }
 fn now()->Result<i64>{Ok(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())?)}
@@ -280,6 +303,29 @@ pub(super) fn routes()->Router<Shared>{
         let g=json!({"source_key":"wifi:g","connection":"offline","profile":{"kind":"gateway","fresh":true},"gateway_status":{"checked_at":"2026-12-10 12:00:00","result":"ok"}});
         let d=descriptor(&g,false,true);assert_eq!(d["online"],true);assert_eq!(d["updated_at"],"2026-12-10 12:00:00");assert_eq!(d["actions"]["switch"],false);
         for kind in ["smoke","water"]{let d=descriptor(&json!({"online":1,"profile":{"kind":kind,"fresh":true}}),true,true);assert_eq!(d["alarm_state"],"unverified");assert_eq!(d["actions"]["switch"],false);}
+    }
+    #[test]fn two_rate_cost_uses_real_usage_intervals_and_ignores_outside_period(){
+        let c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO admin VALUES(1,'fixture')",[]).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,model,product) VALUES('meter','fixture','3.5','TO-Q-SYS-JWT','npz3qtdolailwnw3')",[]).unwrap();
+        let t=|s:&str|s.parse::<jiff::Timestamp>().unwrap().as_second();
+        let end=t("2026-12-10T23:15:00Z");
+        for (stamp,value,span) in [("2026-12-10T00:03:00Z",9.,600),("2026-12-10T06:50:00Z",1.,300),("2026-12-10T07:05:00Z",2.,600),("2026-12-10T12:00:00Z",3.,300),("2026-12-10T23:05:00Z",4.,600),("2026-12-11T00:00:00Z",20.,300)]{
+            c.execute("INSERT INTO energy_samples VALUES('meter','usage',?1,?2,?3)",params![t(stamp),value,span]).unwrap();
+        }
+        let cfg=json!({"value":null,"currency":"RUB","mode":"dual","dual":{"day_rate":4.,"night_rate":2.,"day_start":"07:00","night_start":"23:00"}});
+        c.execute_batch("CREATE TABLE obsidian_personal_preferences(username TEXT PRIMARY KEY,prefs_json TEXT,revision INTEGER)").unwrap();
+        c.execute("INSERT INTO obsidian_personal_preferences VALUES('admin',?1,1)",[json!({"groups":[],"tariff":cfg,"limits":{},"widgets":[]}).to_string()]).unwrap();
+        let policy=Policy::load(&c,"admin").unwrap();
+        let v=cost_in(&c,&policy,"admin",end).ok().unwrap();
+        let p=&v["devices"][0]["periods"]["today"];
+        assert_eq!(p["kwh"],10.);assert_eq!(p["day_kwh"],6.);assert_eq!(p["night_kwh"],4.);
+        assert_eq!(p["day_cost"],24.);assert_eq!(p["night_cost"],8.);assert_eq!(p["estimated_cost"],32.);
+        assert_eq!(v["tariff_config"],cfg);
+        assert_eq!(v["devices"][0]["periods"]["year"]["estimated_cost"],50.);
+        c.execute("INSERT INTO energy_samples VALUES('meter','usage',?1,1,0)",[t("2026-12-10T23:10:00Z")]).unwrap();
+        let v=cost_in(&c,&policy,"admin",end).ok().unwrap();
+        assert!(v["devices"][0]["periods"]["today"]["estimated_cost"].is_null());
     }
     #[test]fn calendar_day_dst(){
         let end:jiff::Timestamp="2026-03-29T22:00:00Z".parse().unwrap();

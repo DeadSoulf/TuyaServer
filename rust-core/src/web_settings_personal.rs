@@ -6,14 +6,12 @@ use super::*;
 #[derive(Clone,Debug,serde::Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
 struct PersonalGroup{id:String,name:String,keys:Vec<String>}
-#[derive(Clone,Debug,serde::Serialize,Deserialize,PartialEq)]
-#[serde(deny_unknown_fields)]
-struct PersonalTariff{value:Option<f64>,currency:String}
+use crate::tariff::Tariff as PersonalTariff;
 #[derive(Clone,Debug,serde::Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
 struct PersonalPrefs{groups:Vec<PersonalGroup>,tariff:PersonalTariff,limits:BTreeMap<String,f64>,widgets:Vec<String>}
 impl Default for PersonalPrefs{
-    fn default()->Self{Self{groups:vec![],tariff:PersonalTariff{value:None,currency:"RUB".into()},limits:BTreeMap::new(),widgets:vec![]}}
+    fn default()->Self{Self{groups:vec![],tariff:PersonalTariff::default(),limits:BTreeMap::new(),widgets:vec![]}}
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,8 +19,7 @@ pub(in crate::http) struct PersonalSave{revision:i64,prefs:PersonalPrefs}
 fn prefs_shape(p:&PersonalPrefs)->bool{
     let mut ids=BTreeSet::new();let mut names=BTreeSet::new();let mut total=0usize;
     if p.groups.len()>40||p.limits.len()>200||p.widgets.len()>4||
-       p.tariff.currency!="RUB"||
-       p.tariff.value.is_some_and(|v|!v.is_finite()||!(0. ..=100000.).contains(&v)){return false}
+       !p.tariff.valid(){return false}
     for g in &p.groups{
         total=total.saturating_add(g.keys.len());
         if g.id.is_empty()||g.id.len()>80||!g.id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))||
@@ -41,10 +38,10 @@ fn prefs_table(c:&Connection)->Result<bool>{
 fn prefs_row(c:&Connection,user:&str)->Result<(PersonalPrefs,i64)>{
     if !prefs_table(c)?{return Ok((PersonalPrefs::default(),0))}
     let row:Option<(String,i64)>=c.query_row("SELECT prefs_json,revision FROM obsidian_personal_preferences WHERE username=?1",[user],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    match row{Some((raw,rev))=>{let mut p:PersonalPrefs=serde_json::from_str(&raw)?;if matches!(p.tariff.currency.as_str(),"UAH"|"EUR"|"USD"){p.tariff=PersonalTariff{value:None,currency:"RUB".into()};}if rev<=0||!prefs_shape(&p){anyhow::bail!("Invalid stored personal preferences")}Ok((p,rev))},None=>Ok((PersonalPrefs::default(),0))}
+    match row{Some((raw,rev))=>{let mut p:PersonalPrefs=serde_json::from_str(&raw)?;if matches!(p.tariff.currency.as_str(),"UAH"|"EUR"|"USD"){p.tariff=PersonalTariff::default();}if rev<=0||!prefs_shape(&p){anyhow::bail!("Invalid stored personal preferences")}Ok((p,rev))},None=>Ok((PersonalPrefs::default(),0))}
 }
-pub(in crate::http) fn saved_tariff(c:&Connection,user:&str)->Result<(Option<f64>,String)>{
-    let (prefs,_)=prefs_row(c,user)?;Ok((prefs.tariff.value,prefs.tariff.currency))
+pub(in crate::http) fn saved_tariff(c:&Connection,user:&str)->Result<PersonalTariff>{
+    let (prefs,_)=prefs_row(c,user)?;Ok(prefs.tariff)
 }
 pub(super) fn prefs_visible(app:&App,c:&Connection,u:&PublicAccount)->std::result::Result<(BTreeSet<String>,BTreeSet<String>),ApiError>{
     let p=Policy::load(c,&u.username).map_err(internal)?;
@@ -74,6 +71,7 @@ fn prefs_store(c:&Connection,user:&str,revision:i64,p:&PersonalPrefs)->std::resu
     if revision<0||!prefs_shape(p){return Err(bad())}
     let (old,rev)=prefs_row(c,user).map_err(internal)?;
     if rev!=revision{return Err(conflict())}
+    if old.tariff.dual.is_some()&&p.tariff.mode.is_none(){return Err(conflict())} // old clients must not erase dual tariff
     if rev>0&&old==*p{return Ok(rev)}
     let next=rev.checked_add(1).ok_or_else(bad)?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS obsidian_personal_preferences(username TEXT PRIMARY KEY,prefs_json TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0))").map_err(internal)?;
@@ -108,6 +106,16 @@ pub(super) async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):J
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn old_client_cannot_silently_erase_dual_tariff(){
+        let c=Connection::open_in_memory().unwrap();let mut p=PersonalPrefs::default();
+        p.tariff=serde_json::from_value(json!({"value":null,"currency":"RUB","mode":"dual","dual":{"day_rate":4.,"night_rate":2.,"day_start":"07:00","night_start":"23:00"}})).unwrap();
+        assert_eq!(prefs_store(&c,"alice",0,&p).ok(),Some(1));
+        let legacy=PersonalPrefs::default();
+        assert!(prefs_store(&c,"alice",1,&legacy).is_err());
+        assert_eq!(prefs_row(&c,"alice").unwrap(),(p,1));
+        let mut explicit=legacy;explicit.tariff.mode=Some("single".into());
+        assert_eq!(prefs_store(&c,"alice",1,&explicit).ok(),Some(2));
+    }
     #[test]fn personal_preferences_isolated_revision_and_acl(){
         let c=Connection::open_in_memory().unwrap();
         let mut p=PersonalPrefs::default();
