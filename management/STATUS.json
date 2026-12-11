@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "observed_date": "2026-12-11",
+  "source_base": "7603338f581a78483c9d09ea8a64e47edfc81d24",
+  "production": {
+    "core": "1.1.32",
+    "noise": "1.1.31",
+    "web_port": 8080,
+    "noise_port": 8181,
+    "preview_port_8443": "not_listening",
+    "health": "ok",
+    "cameras_receiving": 1,
+    "soak": "not_running_at_check"
+  },
+  "android": {
+    "published": "0.5.29",
+    "biometric": "owner_confirmed_working",
+    "tile_reorder": "awaiting_physical_acceptance",
+    "installed_version": "not_directly_verified"
+  },
+  "agent_runtime": {
+    "profiles": "configured_in_repository",
+    "active_workers": "not_started",
+    "limit": 3
+  },
+  "notes": [
+    "Runtime observations taken from connected server read-only inspection.",
+    "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md."
+  ]
+}

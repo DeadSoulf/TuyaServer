@@ -1,0 +1,402 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-11",
+  "project": "DeadSoulf/TuyaServer",
+  "tasks": [
+    {
+      "id": "TS-01",
+      "title": "Обновление Core и Noise",
+      "owner": "release",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "Core 1.1.32 health OK; Noise 1.1.31. Подтвердить новый подписанный Noise, ключи и health после установки."
+    },
+    {
+      "id": "TS-02",
+      "title": "Единый Web на 8080",
+      "owner": "release",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [],
+      "evidence": "8080 отвечает, менеджер видео доступен в установленном HTML."
+    },
+    {
+      "id": "TS-03",
+      "title": "Перенос реестра и отключение 8443",
+      "owner": "release",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [
+        "TS-02"
+      ],
+      "evidence": "Перенесена одна камера с тем же ID; 8443 не прослушивается."
+    },
+    {
+      "id": "TS-04",
+      "title": "Android 0.5.29 и установка",
+      "owner": "android",
+      "priority": "high",
+      "status": "released",
+      "depends_on": [],
+      "evidence": "Тег android-v0.5.29 существует. Точная установленная версия отдельно не измерена."
+    },
+    {
+      "id": "TS-05",
+      "title": "Приёмка переноса плиток",
+      "owner": "android",
+      "priority": "high",
+      "status": "awaiting_acceptance",
+      "depends_on": [
+        "TS-04"
+      ],
+      "evidence": "Исправление 5227331; жест на телефоне ещё не подтверждён."
+    },
+    {
+      "id": "TS-06",
+      "title": "Исправленный архив",
+      "owner": "video",
+      "priority": "high",
+      "status": "installed",
+      "depends_on": [
+        "TS-02",
+        "TS-03"
+      ],
+      "evidence": "1.1.32 содержит совместимый H.264 и оригинал; UI на 8080 присутствует. Нужна приёмка."
+    },
+    {
+      "id": "TS-07",
+      "title": "Независимый основной и дополнительный поток",
+      "owner": "video",
+      "priority": "high",
+      "status": "installed",
+      "depends_on": [
+        "TS-02",
+        "TS-03"
+      ],
+      "evidence": "В 1.1.32; оба потока проверены на одной камере ранее; браузерная приёмка ожидает."
+    },
+    {
+      "id": "TS-08",
+      "title": "Универсальный поиск камер",
+      "owner": "video",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "ONVIF + SSDP; нужны прочие безопасные механизмы и реальная проверка."
+    },
+    {
+      "id": "TS-09",
+      "title": "Транспортные и фирменные протоколы камер",
+      "owner": "video",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-08"
+      ],
+      "evidence": "RTSP TCP/UDP, HTTP MJPEG/FLV, RTMP: schema PASS; реальная совместимость альтернативных камер и фирменные адаптеры не подтверждены."
+    },
+    {
+      "id": "TS-10",
+      "title": "Производитель и модель камеры",
+      "owner": "video",
+      "priority": "high",
+      "status": "installed",
+      "depends_on": [
+        "TS-08"
+      ],
+      "evidence": "ONVIF GetDeviceInformation реализован в 1.1.32; проверка разных производителей ожидает."
+    },
+    {
+      "id": "TS-11",
+      "title": "Проверка получения видео до сохранения камеры",
+      "owner": "video",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "TS-09"
+      ],
+      "evidence": "Ограниченный пробник, подтверждённые кадры и кодек, без передачи секретов клиенту."
+    },
+    {
+      "id": "TS-12",
+      "title": "Временная шкала архива",
+      "owner": "web",
+      "priority": "high",
+      "status": "installed",
+      "depends_on": [
+        "TS-06"
+      ],
+      "evidence": "Часовой пояс и масштаб 1/6/24 ч доступны; UX приёмка ожидает."
+    },
+    {
+      "id": "TS-13",
+      "title": "Плавное воспроизведение",
+      "owner": "web",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-06",
+        "TS-12"
+      ],
+      "evidence": "Предзагрузка следующего фрагмента реализована; измерить разрывы, seek и отмену."
+    },
+    {
+      "id": "TS-14",
+      "title": "Экспорт MP4",
+      "owner": "video",
+      "priority": "medium",
+      "status": "partial",
+      "depends_on": [
+        "TS-06"
+      ],
+      "evidence": "Оригинальный фрагмент скачивается; экспорт выбранного диапазона не готов."
+    },
+    {
+      "id": "TS-15",
+      "title": "Детекция движения и объектов",
+      "owner": "video",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-11"
+      ],
+      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки."
+    },
+    {
+      "id": "TS-16",
+      "title": "PTZ",
+      "owner": "video",
+      "priority": "medium",
+      "status": "todo",
+      "depends_on": [
+        "TS-11"
+      ],
+      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture."
+    },
+    {
+      "id": "TS-17",
+      "title": "Камеры на карте",
+      "owner": "web",
+      "priority": "medium",
+      "status": "todo",
+      "depends_on": [
+        "TS-03"
+      ],
+      "evidence": "Сохранение маркера, ACL, связь с камерой и просмотр; согласовать API."
+    },
+    {
+      "id": "TS-18",
+      "title": "События и автоматизации камер",
+      "owner": "automation",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "TS-15",
+        "TS-21",
+        "TS-23"
+      ],
+      "evidence": "Нормализованные события, дедупликация, тестовая доставка."
+    },
+    {
+      "id": "TS-19",
+      "title": "Мониторинг заполнения HDD_02",
+      "owner": "video",
+      "priority": "high",
+      "status": "installed",
+      "depends_on": [],
+      "evidence": "UI и 85/95% предупреждения в 1.1.32; проверить пороги и отсутствие диска."
+    },
+    {
+      "id": "TS-20",
+      "title": "Полноценное видео Android",
+      "owner": "android",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "TS-06",
+        "TS-07"
+      ],
+      "evidence": "Защищённые онлайн/архив, выбор потока, календарь, лимиты и Noise/HTTPS совместимость."
+    },
+    {
+      "id": "TS-21",
+      "title": "Единая очередь событий устройств",
+      "owner": "automation",
+      "priority": "critical",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "event_queue.rs есть, полнота реального исполнительного пути не подтверждена."
+    },
+    {
+      "id": "TS-22",
+      "title": "Движок автоматизаций",
+      "owner": "automation",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-21",
+        "TS-23"
+      ],
+      "evidence": "Условия и расписания имеются; закончить исполнительный цикл и тесты."
+    },
+    {
+      "id": "TS-23",
+      "title": "Защита от повторных физических команд",
+      "owner": "automation",
+      "priority": "critical",
+      "status": "partial",
+      "depends_on": [
+        "TS-21"
+      ],
+      "evidence": "Идемпотентность и восстановление без автоматического повтора неоднозначного физического действия."
+    },
+    {
+      "id": "TS-24",
+      "title": "Визуальный редактор сценариев",
+      "owner": "web",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-22"
+      ],
+      "evidence": "Полный редактор графа и проверка схемы."
+    },
+    {
+      "id": "TS-25",
+      "title": "Добавление и сопряжение Zigbee",
+      "owner": "devices",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "15 узлов ранее в реестре; реальные pairing/reconnect/semantics требуют приёмки."
+    },
+    {
+      "id": "TS-26",
+      "title": "Интеграция ESPHome",
+      "owner": "devices",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "Fixtures PASS; реальных ESPHome ранее не найдено."
+    },
+    {
+      "id": "TS-27",
+      "title": "Фоновые уведомления Android",
+      "owner": "android",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-21"
+      ],
+      "evidence": "Необходимо подтверждение при закрытом приложении."
+    },
+    {
+      "id": "TS-28",
+      "title": "Доставка пропущенных уведомлений",
+      "owner": "android",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-27"
+      ],
+      "evidence": "Проверить курсоры, повторную доставку и восстановление после офлайна."
+    },
+    {
+      "id": "TS-29",
+      "title": "Синхронизация Web и Android",
+      "owner": "core",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-20",
+        "TS-24",
+        "TS-25",
+        "TS-26"
+      ],
+      "evidence": "Порядок и ревизии частично готовы; все функции и ACL ещё не приняты."
+    },
+    {
+      "id": "TS-30",
+      "title": "Независимый аудит безопасности",
+      "owner": "security",
+      "priority": "critical",
+      "status": "todo",
+      "depends_on": [],
+      "evidence": "Предыдущая проверка зависимостей не заменяет полный аудит."
+    },
+    {
+      "id": "TS-31",
+      "title": "Устранение замечаний аудита",
+      "owner": "coordinator",
+      "priority": "critical",
+      "status": "todo",
+      "depends_on": [
+        "TS-30"
+      ],
+      "evidence": "Владельцы модулей исправляют подтверждённые findings; Security повторно проверяет."
+    },
+    {
+      "id": "TS-32",
+      "title": "Итоговая комплексная приёмка",
+      "owner": "release",
+      "priority": "critical",
+      "status": "todo",
+      "depends_on": [
+        "TS-11",
+        "TS-13",
+        "TS-14",
+        "TS-15",
+        "TS-16",
+        "TS-17",
+        "TS-18",
+        "TS-20",
+        "TS-22",
+        "TS-23",
+        "TS-29",
+        "TS-31",
+        "TS-33",
+        "TS-35"
+      ],
+      "evidence": "Не закрывать до проверки интеграции и явно отмеченных аппаратных ограничений."
+    },
+    {
+      "id": "TS-33",
+      "title": "Резервное копирование и восстановление",
+      "owner": "release",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "Последняя подтверждённая rehearsal PASS; отдельный восстановленный запуск и актуальный post-update backup требуют проверки."
+    },
+    {
+      "id": "TS-34",
+      "title": "Актуализация документации",
+      "owner": "coordinator",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "Создаётся единый актуальный реестр; обновлять после каждой интеграции."
+    },
+    {
+      "id": "TS-35",
+      "title": "Суточный тест текущей версии",
+      "owner": "release",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "TS-01"
+      ],
+      "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден."
+    },
+    {
+      "id": "TS-36",
+      "title": "Биометрический вход Android",
+      "owner": "android",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [],
+      "evidence": "Пользователь 11.12.2026 подтвердил, что отпечаток заработал после исправления 7603338."
+    }
+  ]
+}
