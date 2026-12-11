@@ -301,6 +301,21 @@ async fn onvif_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>
         })
     }).await
 }
+async fn cameras_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?; let before=t.clone();
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&before)?.role!="admin"||!app.production{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
+    let production=app.production;
+    let result=tokio::task::spawn_blocking(move||crate::onvif::scan_cameras(production)).await.map_err(internal)?;
+    work(app,move|app,db|{
+        if principal(app,db.connection(),&t)?.role!="admin"||!app.production{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}
+        result.map(Json).map_err(|e|match e{
+            crate::onvif::ScanError::Disabled=>ApiError(StatusCode::FORBIDDEN,"Поиск отключён"),
+            crate::onvif::ScanError::Config=>ApiError(StatusCode::BAD_REQUEST,"Настройте разрешённую локальную сеть"),
+            crate::onvif::ScanError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Повторите поиск позднее"),
+            crate::onvif::ScanError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"Поиск камер недоступен")
+        })
+    }).await
+}
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     let t=token(&h)?;
     let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
@@ -320,7 +335,7 @@ async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(
     Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
 }
 pub(super) fn routes()->Router<Shared>{
-    Router::new().merge(web::yandex_manage::mobile_routes()).route("/api/v1/yandex/status",get(yandex_status)).route("/api/v1/yandex/sync",post(yandex_sync)).route("/api/v1/yandex/station-check",post(station_check)).merge(manage::routes()).route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/frigate/status",get(frigate_status)).route("/api/v1/onvif/discover",post(onvif_discover)).route("/api/v1/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
+    Router::new().merge(web::yandex_manage::mobile_routes()).route("/api/v1/yandex/status",get(yandex_status)).route("/api/v1/yandex/sync",post(yandex_sync)).route("/api/v1/yandex/station-check",post(station_check)).merge(manage::routes()).route("/api/v1/site-plans",get(plans)).route("/api/v1/site-plans/{id}",get(plan)).route("/api/v1/automation",get(automation)).route("/api/v1/events",get(events)).route("/api/v1/diagnostics",get(diagnostics)).route("/api/v1/modules",get(modules)).route("/api/v1/frigate/status",get(frigate_status)).route("/api/v1/onvif/discover",post(onvif_discover)).route("/api/v1/cameras/discover",post(cameras_discover)).route("/api/v1/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/v1/esphome/nodes",get(esphome_nodes)).route("/api/v1/esphome/history",get(esphome_history)).route("/api/v1/energy/cost",get(cost)).route("/api/v1/devices",get(devices)).route("/api/v1/energy",get(energy))
         .route("/api/v1/energy/consumption",get(consumption)).route("/api/v1/climate",get(climate))
         .route("/api/v1/favorites",post(favorite_save))
 }

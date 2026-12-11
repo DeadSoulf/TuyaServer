@@ -5,19 +5,28 @@ use rusqlite::{Connection,OptionalExtension,params};
 use crate::vault::Vault;
 use std::{net::Ipv4Addr,io::Read,sync::Mutex,time::Duration,os::unix::fs::MetadataExt};
 static LOCK:Mutex<()>=Mutex::new(());
-const TABLE:&str="CREATE TABLE IF NOT EXISTS camera_registry (id TEXT PRIMARY KEY,revision INTEGER NOT NULL,name TEXT NOT NULL,address TEXT NOT NULL,port INTEGER NOT NULL,main_path TEXT NOT NULL,sub_path TEXT NOT NULL,secret BLOB NOT NULL,enabled INTEGER NOT NULL,mode TEXT NOT NULL,days INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,saved_revision INTEGER NOT NULL DEFAULT 0)";
+use crate::camera_migration::TABLE;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,#[serde(default)]sub_path:String,#[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,enabled:bool,mode:String,days:u16}
+pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,#[serde(default)]sub_path:String,#[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,enabled:bool,mode:String,days:u16,#[serde(default)]transport:Option<String>,#[serde(default)]detect_objects:Option<bool>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 pub(in crate::http) struct Change{id:String,revision:i64}
 #[derive(serde::Serialize,Deserialize,zeroize::ZeroizeOnDrop)]
 struct Secret{username:String,password:String}
 #[derive(zeroize::ZeroizeOnDrop)]
-struct Row{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,sub_path:String,enabled:bool,mode:String,days:u16,archived:bool,saved_revision:i64}
+struct Row{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,sub_path:String,enabled:bool,mode:String,days:u16,archived:bool,saved_revision:i64,transport:String,detect_objects:bool}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры камеры")}
 fn denied()->ApiError{ApiError(StatusCode::FORBIDDEN,"Недостаточно прав")}
 fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились или операция выполняется")}
 fn upstream()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Frigate не подтвердил изменение. Проверьте настройки и состояние модуля перед повтором.")}
+const OPTIONS:&str="CREATE TABLE IF NOT EXISTS camera_options(id TEXT PRIMARY KEY REFERENCES camera_registry(id),transport TEXT NOT NULL DEFAULT 'rtsp_tcp',detect_objects INTEGER NOT NULL DEFAULT 0)";
+fn options_exist(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_options')",[],|r|r.get(0))?)}
+fn options(c:&Connection,r:&mut Row)->Result<()>{
+ if options_exist(c)?{if let Some((t,d))=c.query_row("SELECT transport,detect_objects FROM camera_options WHERE id=?1",[&r.id],|x|Ok((x.get::<_,String>(0)?,x.get::<_,bool>(1)?))).optional()?{r.transport=t;r.detect_objects=d;}}
+ Ok(())
+}
+fn transport_ok(t:&str)->bool{matches!(t,"rtsp_tcp"|"rtsp_udp"|"http_mjpeg"|"http_flv"|"rtmp")}
+fn scheme(t:&str)->&str{match t{"http_mjpeg"|"http_flv"=>"http","rtmp"=>"rtmp",_=>"rtsp"}}
+fn preset(t:&str)->&str{match t{"rtsp_udp"=>"preset-rtsp-udp","http_mjpeg"=>"preset-http-mjpeg-generic","http_flv"=>"preset-http-reolink","rtmp"=>"preset-rtmp-generic",_=>"preset-rtsp-generic"}}
 fn id_ok(id:&str)->bool{id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
 fn path_ok(p:&str)->bool{p.starts_with('/')&&!p.starts_with("//")&&p.len()<=512&&p.bytes().all(|b|b.is_ascii_alphanumeric()||b"/-_.~?&=+%:,$;".contains(&b))}
 // Auto-discovered paths can contain proprietary embedded credentials. Encrypt the entire
@@ -49,17 +58,17 @@ fn credentials(s:&Secret)->bool{s.username.len()<=128&&s.password.len()<=256&&!s
 fn encoded(s:&str)->String{let mut out=String::new();for b in s.bytes(){if b.is_ascii_alphanumeric()||b"-._~".contains(&b){out.push(b as char)}else{out.push_str(&format!("%{b:02X}"))}}out}
 fn url(row:&Row,path:&str,secret:&Secret)->zeroize::Zeroizing<String>{
  let auth=zeroize::Zeroizing::new(if secret.username.is_empty(){String::new()}else{format!("{}:{}@",encoded(&secret.username),encoded(&secret.password))});
- zeroize::Zeroizing::new(format!("rtsp://{}{}:{}{}",auth.as_str(),row.address,row.port,path))
+ zeroize::Zeroizing::new(format!("{}://{}{}:{}{}",scheme(&row.transport),auth.as_str(),row.address,row.port,path))
 }
 fn address_ok(s:&str,nets:&[crate::control::Network])->bool{s.parse::<Ipv4Addr>().is_ok_and(|ip|ip.is_private()&&nets.iter().any(|n|n.contains(ip)))}
 fn exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0))?)}
-fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?})}
+fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?,transport:"rtsp_tcp".into(),detect_objects:false})}
 const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabled,mode,days,archived,saved_revision FROM camera_registry";
-fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}Ok(c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?)}
-fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":r.main_path,"sub_path":r.sub_path,"has_substream":!r.sub_path.is_empty(),"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
+fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}let mut found=c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?;if let Some(r)=found.as_mut(){options(c,r)?;}Ok(found)}
+fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":r.main_path,"sub_path":r.sub_path,"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
 fn list(c:&Connection)->ApiResult{
- let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{rows.push(public(&r.map_err(internal)?));}}
+ let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{let mut r=r.map_err(internal)?;options(c,&mut r).map_err(internal)?;rows.push(public(&r));}}
  Ok(Json(json!({"cameras":rows})))
 }
 pub(in crate::http) fn read_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount)->ApiResult{if !app.production{return Err(denied())}list(c)}
@@ -72,6 +81,12 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  c.execute_batch(TABLE).map_err(internal)?;
  let old=if b.id.is_empty(){if b.revision!=0{return Err(conflict())}if c.query_row("SELECT count(*) FROM camera_registry",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=128{return Err(conflict())}None}else{if !id_ok(&b.id){return Err(invalid())}let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if r.revision!=b.revision{return Err(conflict())}Some(r)};
  let id=if old.is_some(){b.id.clone()}else{new_id()?};
+ let transport=b.transport.take().unwrap_or_else(||old.as_ref().map(|r|r.transport.clone()).unwrap_or_else(||"rtsp_tcp".into()));
+ let detect=b.detect_objects.unwrap_or_else(||old.as_ref().is_some_and(|r|r.detect_objects));
+ if !transport_ok(&transport){return Err(invalid())}
+ // ONVIF tokens describe RTSP, not other protocols.
+ if !transport.starts_with("rtsp_")&&(b.main_path.starts_with("onvif:")||b.sub_path.starts_with("onvif:")){return Err(invalid())}
+
  let token=match (b.username.take(),b.password.take()){
  (Some(username),Some(password))=>{let s=Secret{username,password};if !credentials(&s){return Err(invalid())}let raw=zeroize::Zeroizing::new(serde_json::to_vec(&s).map_err(internal)?);vault(app)?.encrypt_camera(&raw).map_err(internal)?},
  (None,None) if old.is_some()=>c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&id],|r|r.get::<_,Vec<u8>>(0)).map_err(internal)?,
@@ -80,6 +95,8 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  };
  let rev=b.revision.checked_add(1).ok_or_else(invalid)?;
  c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,b.main_path,b.sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
+ c.execute_batch(OPTIONS).map_err(internal)?;
+ c.execute("INSERT INTO camera_options(id,transport,detect_objects) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET transport=excluded.transport,detect_objects=excluded.detect_objects",params![id,transport,detect]).map_err(internal)?;
  Ok(Json(public(&get_row(c,&id).map_err(internal)?.ok_or_else(conflict)?)))
 }
 pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,b:Change)->ApiResult{
@@ -90,7 +107,8 @@ pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicA
 }
 fn config(r:&Row,s:&Secret)->Value{
  let main=url(r,&r.main_path,s);
- let inputs=if r.sub_path.is_empty(){json!([{"path":main.as_str(),"roles":["record","detect"]}])}else{let sub=url(r,&r.sub_path,s);json!([{"path":main.as_str(),"roles":["record"]},{"path":sub.as_str(),"roles":["detect"]}])};
+ let input=|path:&str,roles:&[&str]|json!({"path":path,"roles":roles,"input_args":preset(&r.transport)});
+ let inputs=if r.sub_path.is_empty(){json!([input(main.as_str(),&["record","detect"])])}else{let sub=url(r,&r.sub_path,s);json!([input(main.as_str(),&["record"]),input(sub.as_str(),&["detect"])])};
  let enabled=r.enabled&&!r.archived;
  let mut streams=serde_json::Map::new();
  streams.insert(r.id.clone(),json!([main.as_str(),format!("ffmpeg:{}#video=h264#width=1280",r.id)]));
@@ -98,7 +116,14 @@ fn config(r:&Row,s:&Secret)->Value{
   let sub=url(r,&r.sub_path,s);let id=format!("{}_sub",r.id);
   streams.insert(id.clone(),json!([sub.as_str(),format!("ffmpeg:{id}#video=h264")]));
  }
- json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":streams},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
+ let mut result=json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":streams},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":enabled&&r.detect_objects,"fps":5},"objects":{"track":["person","car"]},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}}, "motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}});
+ // MP4 cannot reliably carry the camera's raw MJPEG. Encode this explicit mode.
+ if r.transport=="http_mjpeg"{
+  result["config_data"]["cameras"][&r.id]["ffmpeg"]["output_args"]["record"]=json!(["-f","segment","-segment_time","10","-segment_format","mp4","-reset_timestamps","1","-strftime","1","-c:v","libx264","-preset","ultrafast","-threads","2","-pix_fmt","yuv420p","-an"]);
+ }else{
+  result["config_data"]["cameras"][&r.id]["ffmpeg"]["output_args"]["record"]=json!("preset-record-generic-audio-aac");
+ }
+ result
 }
 fn client()->std::result::Result<(reqwest::blocking::Client,u16),ApiError>{
  let _=rustls::crypto::ring::default_provider().install_default();
@@ -118,7 +143,7 @@ pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl 
  if !id_ok(&b.id)||!archive_ready(){return Err(invalid())}
  let mut row=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if row.revision!=b.revision{return Err(conflict())}
  let nets=super::registry::networks().map_err(|_|invalid())?;
- if !address_ok(&row.address,&nets)||row.port==0{return Err(invalid())}
+ if !address_ok(&row.address,&nets)||row.port==0||!transport_ok(&row.transport){return Err(invalid())}
  row.main_path=resolve_path(app,&row.address,row.port,&row.main_path)?.to_string();if !row.sub_path.is_empty(){row.sub_path=resolve_path(app,&row.address,row.port,&row.sub_path)?.to_string();}
  let token:Vec<u8>=c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&row.id],|r|r.get(0)).map_err(internal)?;
  let raw=vault(app)?.camera_secret(&token).map_err(internal)?;let s:Secret=serde_json::from_slice(&raw).map_err(internal)?;if !credentials(&s){return Err(invalid())}
@@ -157,8 +182,18 @@ async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Pr
 pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
- fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0}}
+ fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}
  #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(cam["ffmpeg"]["inputs"][0]["path"],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
+ #[test]fn transport_and_detection_projection(){
+  let mut r=fixture();let s=Secret{username:String::new(),password:String::new()};
+  for (t,scheme,preset) in [("rtsp_udp","rtsp","preset-rtsp-udp"),("http_mjpeg","http","preset-http-mjpeg-generic"),("http_flv","http","preset-http-reolink"),("rtmp","rtmp","preset-rtmp-generic")]{
+   r.transport=t.into();r.detect_objects=true;let v=config(&r,&s);let c=&v["config_data"]["cameras"][&r.id];
+   assert!(c["ffmpeg"]["inputs"][0]["path"].as_str().unwrap().starts_with(&format!("{scheme}://")));
+   assert_eq!(c["ffmpeg"]["inputs"][0]["input_args"],preset);assert_eq!(c["detect"]["enabled"],true);
+   assert!(transport_ok(t));
+  }
+  assert!(!transport_ok("file"));assert!(!transport_ok("exec"));
+ }
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }

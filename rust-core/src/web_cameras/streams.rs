@@ -102,7 +102,12 @@ fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let describe=|pr:&Profile|json!({"width":pr.width,"height":pr.height,"bitrate":pr.bitrate,"fps":pr.fps,"codec":pr.codec});
  let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
  let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
- Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true}))
+ let info=soap(&c,&device,DEV,"GetDeviceInformation","",p,end).ok().and_then(|raw|{
+  let d=parse(&raw).ok()?;let n=body(&d,DEV,"GetDeviceInformationResponse")?;
+  let value=|tag|text_of(n,DEV,tag).filter(|v|v.len()<=128&&!v.chars().any(char::is_control)).unwrap_or("").to_owned();
+  Some(json!({"manufacturer":value("Manufacturer"),"model":value("Model"),"firmware":value("FirmwareVersion")}))
+ }).unwrap_or(Value::Null);
+ Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true,"device":info}))
 }
 pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(super::denied())}

@@ -58,3 +58,4 @@ mod scene_values;
 mod controller_lock;
 
 pub mod bootstrap;
+pub mod camera_migration;

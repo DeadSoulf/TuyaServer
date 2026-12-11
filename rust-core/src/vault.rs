@@ -33,8 +33,12 @@ impl Vault {
         }
         let cameras:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0))?;
         if cameras{
-            let mut q=db.connection().prepare("SELECT secret FROM camera_registry")?;
-            for r in q.query_map([],|r|r.get::<_,Vec<u8>>(0))?{let _=self.camera_secret(&r?)?;}
+            let mut q=db.connection().prepare("SELECT secret,main_path,sub_path FROM camera_registry")?;
+            let mut rows=q.query([])?;
+            while let Some(row)=rows.next()?{
+                let _=self.camera_secret(&row.get::<_,Vec<u8>>(0)?)?;
+                for i in [1,2]{let path:String=row.get(i)?;if let Some(token)=path.strip_prefix("onvif:"){let _=self.camera_secret(token.as_bytes())?;}}
+            }
         }
         Ok(count)
     }

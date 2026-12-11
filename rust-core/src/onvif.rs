@@ -46,7 +46,38 @@ fn advertised_port(packet:&[u8],ip:Ipv4Addr)->Option<u16>{
         u.port_or_known_default().filter(|p|*p!=0)
     }).next()
 }
-pub(crate) fn scan(production:bool)->Result<Value,ScanError>{
+const CAMERA_ST:&str="urn:schemas-upnp-org:device:DigitalSecurityCamera:1";
+fn ssdp_reply(packet:&[u8],ip:Ipv4Addr)->Option<u16>{
+ if packet.len()>8192{return None}
+ let raw=std::str::from_utf8(packet).ok()?;
+ let mut lines=raw.split("\r\n");if lines.next()?!="HTTP/1.1 200 OK"{return None}
+ let mut st=None;let mut location=None;
+ for line in lines.take(64){if line.is_empty(){break}let (k,v)=line.split_once(':')?;let v=v.trim();
+  if k.eq_ignore_ascii_case("ST"){if st.replace(v).is_some(){return None}}
+  if k.eq_ignore_ascii_case("LOCATION"){if location.replace(v).is_some(){return None}}
+ }
+ if !st?.eq_ignore_ascii_case(CAMERA_ST){return None}
+ let u=reqwest::Url::parse(location?).ok()?;
+ if u.scheme()!="http"||u.host_str()!=Some(ip.to_string().as_str())||!u.username().is_empty()||u.password().is_some(){return None}
+ // Only expose an address and port hint. Never fetch the untrusted URL.
+ u.port_or_known_default().filter(|x|*x!=0)
+}
+fn discover_ssdp(nets:&[Network])->anyhow::Result<Vec<Value>>{
+ let socket=UdpSocket::bind("0.0.0.0:0")?;socket.set_multicast_ttl_v4(1)?;
+ let req=format!("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {CAMERA_ST}\r\n\r\n");
+ socket.send_to(req.as_bytes(),("239.255.255.250",1900))?;
+ let end=Instant::now()+Duration::from_secs(4);let mut buf=[0u8;8193];let mut rows=BTreeMap::new();
+ for _ in 0..128{
+  let left=end.saturating_duration_since(Instant::now());if left.is_zero(){break}socket.set_read_timeout(Some(left))?;
+  let(n,src)=match socket.recv_from(&mut buf){Ok(x)=>x,Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::TimedOut)=>break,Err(e)=>return Err(e.into())};
+  let SocketAddr::V4(src)=src else{continue};let ip=*src.ip();if !allowed(ip,nets){continue}
+  if let Some(p)=ssdp_reply(&buf[..n],ip){rows.insert(ip,p);}
+ }
+ Ok(rows.into_iter().map(|(ip,port)|json!({"address":ip.to_string(),"http_port":port,"protocol":"ssdp","verified":false})).collect())
+}
+pub(crate) fn scan(production:bool)->Result<Value,ScanError>{scan_impl(production,false)}
+pub(crate) fn scan_cameras(production:bool)->Result<Value,ScanError>{scan_impl(production,true)}
+fn scan_impl(production:bool,multi:bool)->Result<Value,ScanError>{
     if !production{return Err(ScanError::Disabled)}
     let raw=std::env::var("TUYA_NETWORKS").map_err(|_|ScanError::Config)?;
     let nets=raw.split(',').filter(|s|!s.trim().is_empty()).map(|s|Network::parse(s.trim()).ok_or(ScanError::Config)).collect::<Result<Vec<_>,_>>()?;
@@ -54,7 +85,17 @@ pub(crate) fn scan(production:bool)->Result<Value,ScanError>{
     let mut guard=SCAN.try_lock().map_err(|_|ScanError::Busy)?;
     if guard.is_some_and(|t|t.elapsed()<Duration::from_secs(10)){return Err(ScanError::Busy)}
     *guard=Some(Instant::now());
-    let res=discover(&nets).map_err(|_|ScanError::Unavailable);
+    let res=if multi{
+        std::thread::scope(|scope|{
+            let ssdp=scope.spawn(||discover_ssdp(&nets));
+            let onvif=discover(&nets);
+            let extra=ssdp.join().ok().and_then(Result::ok);
+            if onvif.is_err()&&extra.is_none(){return Err(ScanError::Unavailable)}
+            let mut result=onvif.unwrap_or_default();
+            for x in extra.unwrap_or_default(){if result.len()>=128{break}if let Some(v)=result.iter_mut().find(|v|v["address"]==x["address"]){v["ssdp"]=json!(true);v["http_port"]=x["http_port"].clone()}else{result.push(x)}}
+            Ok(result)
+        })
+    }else{discover(&nets).map_err(|_|ScanError::Unavailable)};
     *guard=Some(Instant::now());
     res.map(|devices|json!({"devices":devices,"verified":false,"read_only":true}))
 }
@@ -81,6 +122,11 @@ fn discover(nets:&[Network])->anyhow::Result<Vec<Value>>{
 mod tests{
     use super::*;
     fn fixture(id:&str)->String{format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESS}" xmlns:d="{DISCOVERY}" xmlns:n="{DEVICE}"><s:Header><a:RelatesTo>{id}</a:RelatesTo><a:Action>{DISCOVERY}/ProbeMatches</a:Action></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><d:Types>n:NetworkVideoTransmitter</d:Types><d:XAddrs>http://127.0.0.1/evil</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#)}
+    #[test]fn ssdp_camera_hint_only(){
+        let ip="10.10.10.3".parse().unwrap();let f=format!("HTTP/1.1 200 OK\r\nST: {CAMERA_ST}\r\nLOCATION: http://10.10.10.3:8000/description.xml\r\n\r\n");
+        assert_eq!(ssdp_reply(f.as_bytes(),ip),Some(8000));assert_eq!(ssdp_reply(f.replace("10.10.10.3","127.0.0.1").as_bytes(),ip),None);
+        assert_eq!(ssdp_reply(f.replace(CAMERA_ST,"upnp:rootdevice").as_bytes(),ip),None);
+    }
     #[test]fn correlated_namespace_match(){let f=fixture("urn:uuid:test");assert!(response(f.as_bytes(),"urn:uuid:test"));assert!(!response(f.as_bytes(),"other"));assert!(!response(f.replace(DEVICE,"urn:fake").as_bytes(),"urn:uuid:test"));assert!(!response(f.replace("ProbeMatches","Other").as_bytes(),"urn:uuid:test"));assert!(!response(f.replace("NetworkVideoTransmitter","Device").as_bytes(),"urn:uuid:test"));}
     #[test]fn advertised_port_is_bound_to_source(){
         let ip="10.10.10.3".parse().unwrap();let f=fixture("x");

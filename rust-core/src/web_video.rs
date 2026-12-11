@@ -188,7 +188,22 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
+async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+ work(app,move|a,db|{
+  if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
+  let path=std::path::Path::new("/mnt/video-archive");
+  use std::os::unix::fs::MetadataExt;
+  let mounted=std::fs::metadata(path).ok().zip(std::fs::metadata("/").ok()).is_some_and(|(a,b)|a.dev()!=b.dev())&&path.join("frigate").is_dir();
+  if !mounted{return Ok(Json(json!({"mounted":false,"warning":"archive_unavailable"})))}
+  let s=rustix::fs::statvfs(path).map_err(internal)?;
+  let total=s.f_blocks.checked_mul(s.f_frsize).ok_or_else(unavailable)?;
+  let free=s.f_bavail.checked_mul(s.f_frsize).ok_or_else(unavailable)?;
+  let used=total.saturating_sub(s.f_bfree.checked_mul(s.f_frsize).ok_or_else(unavailable)?);
+  let usable=used.saturating_add(free);let pct=if usable>0{(u128::from(used)*100/u128::from(usable)) as u64}else{0};
+  Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":if pct>=95{"critical"}else if pct>=85{"high"}else{"ok"}})))
+ }).await
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}

@@ -39,6 +39,9 @@ fn run() -> Result<()> {
         let db=Storage::open(Path::new(&args[1]))?;
         let vault=tuyaserver_core::vault::Vault::open(Path::new(&args[2]))?;
         println!("{}",tuyaserver_core::cloud_cache::check(&db,&vault,Path::new(&args[3]))?);
+    } else if args.len()==4 && args[0]=="migrate-cameras" && args[3]=="--exclusive" {
+        let count=tuyaserver_core::camera_migration::migrate(Path::new(&args[1]),Path::new(&args[2]))?;
+        println!("{}",serde_json::json!({"status":"ok","migrated_cameras":count}));
     } else if args.len()==3 && args[0]=="verify-web-release" {
         print!("{}",tuyaserver_core::maintenance::web_release_trusted(Path::new(&args[1]),Path::new(&args[2]),true)?.token());
     } else if args.len()==3 && args[0]=="backup" {
