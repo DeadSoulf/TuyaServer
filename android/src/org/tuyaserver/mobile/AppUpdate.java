@@ -9,7 +9,7 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class AppUpdate{
- static final String VERSION="0.5.27";
+ static final String VERSION="0.5.28";
  static final String REPO="DeadSoulf/TuyaServer",ASSET="TuyaServer.apk";
  static final long MAX_APK=32L*1024*1024;
  static final class Release{

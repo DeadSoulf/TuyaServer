@@ -144,8 +144,33 @@ public final class MainActivity extends Activity {
    new AlertDialog.Builder(this).setTitle("Некорректный QR-код").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
   }
  }
+ // Capture only after HomePanel has recognized a long press. Normal taps,
+ // scrolling and hardware control retain the ordinary Android dispatch path.
+ int touchPointer=-1;float touchX,touchY;boolean consumeTileTouch=false;
+ @Override public boolean dispatchTouchEvent(MotionEvent e){
+  int action=e.getActionMasked();
+  if(action==MotionEvent.ACTION_DOWN){touchPointer=e.getPointerId(0);consumeTileTouch=false;}
+  int i=e.findPointerIndex(touchPointer);if(i>=0){touchX=e.getRawX()+e.getX(i)-e.getX();touchY=e.getRawY()+e.getY(i)-e.getY();}
+  if(home.dragging()||consumeTileTouch){
+   if(!consumeTileTouch){
+    consumeTileTouch=true;
+    MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+    try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+   }
+   if(home.dragging())home.handleDrag(e);
+   if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){consumeTileTouch=false;touchPointer=-1;}
+   return true;
+  }
+  if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)touchPointer=-1;
+  return super.dispatchTouchEvent(e);
+ }
+ @Override public void onConfigurationChanged(android.content.res.Configuration config){
+  home.cancelDrag();touchPointer=-1;consumeTileTouch=false;
+  super.onConfigurationChanged(config);
+  if(token!=null&&content!=null)render();
+ }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onPause(){home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}

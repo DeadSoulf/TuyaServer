@@ -1,6 +1,7 @@
 package org.tuyaserver.mobile;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.*;
@@ -16,7 +17,7 @@ final class HomePanel{
  final MainActivity a;String selected="all",expanded="";int tabScroll=0;
  HorizontalScrollView tabs; JSONObject detailHistory;String detailKey="",detailMetric="",detailPeriod="day",detailError="";long detailAt=0;boolean detailLoading=false;
  HomePanel(MainActivity a){this.a=a;}
- void reset(){cancelDrag();serverOrder=null;pendingOrder=null;selected="all";expanded="";tabScroll=0;clearDetail();}
+ void reset(){cancelDrag();serverOrder=null;moveTiles.clear();selected="all";expanded="";tabScroll=0;clearDetail();}
  void clearDetail(){detailKey="";detailMetric="";detailHistory=null;detailError="";detailPeriod="day";detailLoading=false;detailAt=0;}
  int dp(float x){return a.dp(x);}
  GradientDrawable bg(int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
@@ -62,7 +63,7 @@ final class HomePanel{
   }catch(Exception e){a.caption(c,"История пока недоступна.");}
  }
  // Shared Web order for supported sources, local preferences for ESPHome / old servers.
- JSONObject serverOrder;List<String> pendingOrder;
+ JSONObject serverOrder;
  void acceptOrder(JSONObject value){serverOrder=value;}
  boolean shared(String id){return TileOrder.shared(id);}
  String orderKey(){return "tile_order_v1:"+android.net.Uri.encode(a.api.base)+":"+android.net.Uri.encode(a.user);}
@@ -80,16 +81,16 @@ final class HomePanel{
   return TileOrder.combineRemote(local,current,remote);
  }
  void saveOrder(List<String> order){
-  if(a.api==null||a.token==null)return;
+  if(a.api==null||a.token==null||a.busy){notice("Дождитесь обновления списка и повторите перенос.");a.render();return;}
   List<String> current=globalIds(),local=TileOrder.visible(order,current);
-  if(serverOrder!=null&&!a.admin()){a.status.setText("Общий порядок меняет администратор");return;}
+  if(serverOrder!=null&&!a.admin()){notice("Общий порядок меняет администратор");a.render();return;}
   if(serverOrder==null){
    a.getPreferences(0).edit().putString(orderKey(),new JSONArray(local).toString()).apply();
-   a.status.setText("Порядок сохранён на телефоне");return;
+   a.status.setText("Порядок сохранён на телефоне");a.render();return;
   }
   List<String> shared=TileOrder.sharedOrder(local);
   JSONArray prev=serverOrder.optJSONArray("order");
-  if(prev!=null)for(int i=0;i<prev.length();i++){String id=prev.optString(i);if(shared(id)&&!shared.contains(id)){a.status.setText("Не все устройства доступны. Общий порядок не изменён.");return;}}
+  if(prev!=null)for(int i=0;i<prev.length();i++){String id=prev.optString(i);if(shared(id)&&!shared.contains(id)){notice("Не все устройства доступны. Общий порядок не изменён.");a.render();return;}}
   final Api api=a.api;final String token=a.token,key=orderKey();final long revision=serverOrder.optLong("revision");final int gen=a.generation;
   final JSONObject[] result=new JSONObject[1];final String[] failure={""};
   a.request(()->{
@@ -99,6 +100,7 @@ final class HomePanel{
   },()->{
    if(a.generation!=gen||!key.equals(orderKey()))return;
    if(result[0]!=null)acceptOrder(result[0]);
+   if(failure[0].isEmpty()&&result[0]==null)failure[0]="Результат сохранения не подтверждён. Обновите список.";
    if(failure[0].isEmpty()){
     a.getPreferences(0).edit().putString(key,new JSONArray(local).toString()).apply();
     a.status.setText("Порядок синхронизирован с Web");
@@ -106,49 +108,110 @@ final class HomePanel{
    a.render();
   },false);
  }
+ // The activity captures the pointer after a long press. No platform DragEvent
+ // routing through nested ScrollView/LinearLayout children is needed.
  static final class Move {
-  final String source,key;final List<String> shown;final int generation;
-  Move(String source,String key,List<String> shown,int generation){this.source=source;this.key=key;this.shown=new ArrayList<>(shown);this.generation=generation;}
+  final String source,key;final List<String> shown;final int generation,page;
+  final LinearLayout tile;final Map<String,LinearLayout> targets;
+  final float offsetX,offsetY;final int pointer;
+  String target="";float x,y;boolean moved;
+  Bitmap bitmap;BitmapDrawable ghost;
+  Move(String source,String key,List<String> shown,int generation,int page,LinearLayout tile,Map<String,LinearLayout> targets,int pointer,float x,float y){
+   this.source=source;this.key=key;this.shown=new ArrayList<>(shown);this.generation=generation;this.page=page;this.tile=tile;this.targets=new LinkedHashMap<>(targets);this.pointer=pointer;this.x=x;this.y=y;
+   int[] loc=new int[2];tile.getLocationOnScreen(loc);offsetX=x-loc[0];offsetY=y-loc[1];
+  }
  }
  Move moving;
+ final Map<String,LinearLayout> moveTiles=new LinkedHashMap<>();
  boolean dragging(){return moving!=null;}
- void cancelDrag(){moving=null;pendingOrder=null;}
- boolean valid(Move m){return moving==m&&a.token!=null&&a.api!=null&&a.generation==m.generation&&m.key.equals(orderKey());}
- boolean beginDrag(View source,LinearLayout tile,String id,List<String> shown){
-  if(dragging()||a.busy||a.token==null||a.api==null||a.user.isEmpty()||id.isEmpty()||shown.size()<2)return true;
-  Move m=new Move(id,orderKey(),shown,a.generation);moving=m;
-  // No ClipData or global flag: this gesture carries only local UI state.
-  if(!source.startDragAndDrop(null,new View.DragShadowBuilder(tile),m,0)){moving=null;return true;}
-  tile.setAlpha(.45f);tile.announceForAccessibility("Перемещение плитки");return true;
+ void notice(String text){if(a.status!=null)a.status.setText(text);Toast.makeText(a,text,Toast.LENGTH_SHORT).show();}
+ boolean valid(Move m){return moving==m&&a.token!=null&&a.api!=null&&a.generation==m.generation&&a.tab==m.page&&m.key.equals(orderKey())&&m.tile.isAttachedToWindow();}
+ void restore(LinearLayout tile,String id){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(1),expanded.equals(id)?GOLD:0xff353538);tile.setBackground(b);tile.setAlpha(1f);}
+ void cancelDrag(){
+  Move m=moving;moving=null;a.handler.removeCallbacks(autoScroll);
+  if(m==null)return;
+  if(m.ghost!=null&&a.root!=null)a.root.getOverlay().remove(m.ghost);
+  if(m.ghost!=null)m.ghost.setCallback(null);m.ghost=null;m.bitmap=null;
+  restore(m.tile,m.source);
+  LinearLayout target=m.targets.get(m.target);if(target!=null&&target!=m.tile)restore(target,m.target);
+  if(a.scroll!=null)a.scroll.requestDisallowInterceptTouchEvent(false);
  }
- void finishDrag(Move m){
-  if(moving!=m)return;
-  moving=null;List<String> order=pendingOrder;pendingOrder=null;
-  a.handler.post(()->{if(a.token!=null&&a.generation==m.generation){if(order!=null)saveOrder(order);a.render();}});
+ boolean canMove(String id,List<String> shown){
+  if(a.token==null||a.api==null||a.user.isEmpty()||id.isEmpty()||shown.size()<2)return false;
+  if(a.busy){notice("Дождитесь обновления списка и повторите перенос.");return false;}
+  if(serverOrder!=null&&!a.admin()){notice("Общий порядок меняет администратор");return false;}
+  return true;
+ }
+ boolean beginDrag(View source,LinearLayout tile,String id,List<String> shown){
+  if(dragging()||!canMove(id,shown))return true;
+  if(a.touchPointer<0){chooseDestination(id,shown);return true;}
+  Move m=new Move(id,orderKey(),shown,a.generation,a.tab,tile,moveTiles,a.touchPointer,a.touchX,a.touchY);moving=m;
+  if(a.scroll!=null)a.scroll.requestDisallowInterceptTouchEvent(true);
+  // A bounded local bitmap is only a visual shadow of the existing tile.
+  int w=tile.getWidth(),h=tile.getHeight();
+  if(w>0&&h>0&&(long)w*h<=4_000_000L&&a.root!=null){
+   try{m.bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);tile.draw(new Canvas(m.bitmap));m.ghost=new BitmapDrawable(a.getResources(),m.bitmap);m.ghost.setAlpha(225);a.root.getOverlay().add(m.ghost);}catch(RuntimeException ignored){m.bitmap=null;m.ghost=null;}
+  }
+  tile.setAlpha(.45f);tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);tile.announceForAccessibility("Перемещение плитки. Перетащите на другую плитку.");
+  updateDrag(m,a.touchX,a.touchY);a.handler.postDelayed(autoScroll,40);return true;
+ }
+ boolean inside(View v,float x,float y){Rect r=new Rect();if(!v.isShown()||!v.getLocalVisibleRect(r))return false;int[] loc=new int[2];v.getLocationOnScreen(loc);return r.contains((int)(x-loc[0]),(int)(y-loc[1]));}
+ void updateDrag(Move m,float x,float y){
+  if(!valid(m))return;
+  if(Math.abs(x-m.x)>dp(2)||Math.abs(y-m.y)>dp(2))m.moved=true;
+  m.x=x;m.y=y;
+  if(m.ghost!=null&&a.root!=null){int[] loc=new int[2];a.root.getLocationOnScreen(loc);int l=Math.round(x-m.offsetX-loc[0]),t=Math.round(y-m.offsetY-loc[1]);m.ghost.setBounds(l,t,l+m.tile.getWidth(),t+m.tile.getHeight());}
+  String next="";
+  if(a.scroll!=null&&inside(a.scroll,x,y))for(Map.Entry<String,LinearLayout> e:m.targets.entrySet()){
+   if(!e.getKey().equals(m.source)&&m.shown.contains(e.getKey())&&inside(e.getValue(),x,y)){next=e.getKey();break;}
+  }
+  if(!m.target.equals(next)){
+   LinearLayout old=m.targets.get(m.target);if(old!=null)restore(old,m.target);m.target=next;
+   LinearLayout dest=m.targets.get(next);if(dest!=null){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(3),GOLD);dest.setBackground(b);dest.setAlpha(.9f);}
+  }
+ }
+ final Runnable autoScroll=new Runnable(){public void run(){
+  Move m=moving;if(m==null)return;if(!valid(m)){cancelDrag();return;}
+  if(a.scroll!=null){int[] loc=new int[2];a.scroll.getLocationOnScreen(loc);float y=m.y-loc[1];int margin=dp(52),h=a.scroll.getHeight(),dy=0;
+   if(y>=0&&y<margin)dy=-dp(14);else if(y<=h&&y>h-margin)dy=dp(14);
+   if(dy!=0){int before=a.scroll.getScrollY();a.scroll.scrollBy(0,dy);if(before!=a.scroll.getScrollY())updateDrag(m,m.x,m.y);}
+  }a.handler.postDelayed(this,40);
+ }};
+ // Return true to consume the rest of the original touch gesture.
+ boolean handleDrag(MotionEvent event){
+  Move m=moving;if(m==null)return false;
+  if(!valid(m)){cancelDrag();return true;}
+  int action=event.getActionMasked(),i=event.findPointerIndex(m.pointer);
+  if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN||i<0){cancelDrag();return true;}
+  if(action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP){
+   float x=event.getRawX()+event.getX(i)-event.getX(),y=event.getRawY()+event.getY(i)-event.getY();updateDrag(m,x,y);
+   if(action==MotionEvent.ACTION_UP){
+    String target=m.target;boolean choose=!m.moved&&target.isEmpty();
+    cancelDrag();
+    if(!target.isEmpty()){expanded="";clearDetail();saveOrder(TileOrder.move(globalOrder(),m.shown,m.source,target));}
+    else if(choose)chooseDestination(m.source,m.shown);
+    else a.render();
+   }
+  }
+  return true;
+ }
+ void chooseDestination(String source,List<String> shown){
+  if(!canMove(source,shown))return;
+  List<String> targets=new ArrayList<>();List<String> names=new ArrayList<>();
+  Map<String,String> labels=new HashMap<>();for(int i=0;i<a.devices.length();i++){JSONObject d=a.devices.optJSONObject(i);if(d!=null)labels.put(d.optString("id"),d.optString("name","Устройство"));}
+  for(int i=0;i<shown.size();i++){String id=shown.get(i);if(!id.equals(source)){targets.add(id);names.add((i+1)+". "+labels.getOrDefault(id,"Устройство"));}}
+  int gen=a.generation,page=a.tab;String key=orderKey();
+  new android.app.AlertDialog.Builder(a).setTitle("Переместить плитку на место…").setItems(names.toArray(new String[0]),(dialog,index)->{
+   if(a.generation!=gen||a.tab!=page||a.api==null||!key.equals(orderKey())||!canMove(source,shown))return;
+   if(!globalIds().containsAll(shown)){notice("Список устройств изменился. Повторите перенос.");return;}
+   expanded="";clearDetail();saveOrder(TileOrder.move(globalOrder(),shown,source,targets.get(index)));
+  }).setNegativeButton("Отмена",null).show();
  }
  void installMove(LinearLayout tile,String id,List<String> shown){
-  tile.setOnLongClickListener(v->beginDrag(v,tile,id,shown));
-  tile.setOnDragListener((v,event)->{
-   Object state=event.getLocalState();if(!(state instanceof Move))return false;Move m=(Move)state;
-   if(event.getAction()==DragEvent.ACTION_DRAG_ENDED){if(moving==m)finishDrag(m);return true;}
-   if(!valid(m)||!m.shown.contains(id)||!shown.equals(m.shown))return false;
-   switch(event.getAction()){
-    case DragEvent.ACTION_DRAG_STARTED:return true;
-    case DragEvent.ACTION_DRAG_ENTERED:
-     if(!id.equals(m.source)){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(2),GOLD);tile.setBackground(b);tile.setAlpha(.85f);}return true;
-    case DragEvent.ACTION_DRAG_LOCATION:return true;
-    case DragEvent.ACTION_DRAG_EXITED:
-     if(!id.equals(m.source)){GradientDrawable b=bg(PANEL,16);b.setStroke(dp(1),expanded.equals(id)?GOLD:0xff353538);tile.setBackground(b);tile.setAlpha(1f);}return true;
-    case DragEvent.ACTION_DROP:
-     if(id.equals(m.source))return true;
-     List<String> order=TileOrder.move(globalOrder(),m.shown,m.source,id);
-     pendingOrder=order;
-     expanded="";clearDetail();tile.announceForAccessibility("Порядок плиток изменён");return true;
-    default:return false;
-   }
-  });
+  moveTiles.put(id,tile);tile.setOnLongClickListener(v->beginDrag(v,tile,id,shown));
  }
  void grid(LinearLayout parent,List<JSONObject> devices,String empty){
+  moveTiles.clear();
   if(devices.isEmpty()){a.caption(parent,empty);return;}
   List<String> shown=TileOrder.visible(globalOrder(),ids(devices));
   Map<String,JSONObject> byId=new LinkedHashMap<>();for(JSONObject d:devices)byId.put(d.optString("id"),d);
