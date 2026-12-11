@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daily, local, verified user-systemd backups; retain seven verified snapshots."""
+"""Daily, local, verified user-systemd backups; retain one verified snapshot."""
 import fcntl
 import importlib.util
 import os
@@ -48,6 +48,17 @@ def rehearsed_snapshots(backup, parent):
             print("Snapshot without verified rehearsal retained for inspection")
     return [p for _,p in sorted(snapshots,reverse=True)]
 
+def retain_one(backup, parent, root):
+    snapshots = rehearsed_snapshots(backup,parent)
+    # Always keep the newly verified snapshot, even if the clock moved backwards.
+    if root not in snapshots:
+        raise ValueError("New snapshot has no verified rehearsal")
+    for p in snapshots:
+        if p == root:
+            continue
+        shutil.rmtree(p)
+        marker(parent,p).unlink()
+
 def main():
     if os.getuid() == 0:
         raise SystemExit("Use the unprivileged service account")
@@ -67,13 +78,8 @@ def main():
         root = backup.capture(parent)
         backup.rehearsal(root, parent)
         mark_rehearsed(backup,parent,root)
-        snapshots = rehearsed_snapshots(backup,parent)
-        if root not in snapshots[:7]:
-            raise ValueError("New snapshot not in retained set")
-        for p in snapshots[7:]:
-            shutil.rmtree(p)
-            marker(parent,p).unlink()
-        print("Daily backup and restore rehearsal PASS; verified snapshots retained:", min(7,len(snapshots)))
+        retain_one(backup,parent,root)
+        print("Daily backup and restore rehearsal PASS; verified snapshots retained: 1")
     finally:
         os.close(fd)
 

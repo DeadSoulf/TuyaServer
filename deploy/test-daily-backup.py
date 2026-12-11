@@ -27,4 +27,14 @@ with tempfile.TemporaryDirectory() as tmp:
     try:daily.mark_rehearsed(Fixture,p,good)
     except FileExistsError:pass
     else:raise AssertionError("replaced marker")
-print("DAILY BACKUP REHEARSAL MARKER PASS")
+    newer=p/"tuya-full-eeeeeeee";newer.mkdir(mode=0o700);(newer/"manifest.json").write_text("new")
+    try:daily.retain_one(Fixture,p,newer)
+    except ValueError:pass
+    else:raise AssertionError("unverified replacement accepted")
+    assert good.exists()
+    daily.mark_rehearsed(Fixture,p,newer)
+    daily.retain_one(Fixture,p,newer)
+    assert not good.exists() and not daily.marker(p,good).exists()
+    assert daily.rehearsed_snapshots(Fixture,p)==[newer]
+    assert bad.exists() and changed.exists() and link.exists()
+print("DAILY BACKUP SINGLE RETENTION PASS")
