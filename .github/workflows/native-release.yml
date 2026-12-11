@@ -118,6 +118,7 @@ jobs:
           node rust-core/tests/device_artwork_smoke.js .
           node rust-core/tests/zigbee_diagnostics_smoke.js app/index.html
           python3 rust-core/tests/device_order_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
+          python3 rust-core/tests/video_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           bash deploy/test-backup.sh
           python3 deploy/test-daily-backup.py
           python3 deploy/test-encrypted-backup.py

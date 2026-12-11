@@ -92,7 +92,7 @@ fn config(r:&Row,s:&Secret)->Value{
  let main=url(r,&r.main_path,s);
  let inputs=if r.sub_path.is_empty(){json!([{"path":main.as_str(),"roles":["record","detect"]}])}else{let sub=url(r,&r.sub_path,s);json!([{"path":main.as_str(),"roles":["record"]},{"path":sub.as_str(),"roles":["detect"]}])};
  let enabled=r.enabled&&!r.archived;
- json!({"requires_restart":1,"config_data":{"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
+ json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":{(r.id.clone()):[main.as_str(),format!("ffmpeg:{}#video=h264#width=640",r.id)]}},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
 }
 fn client()->std::result::Result<(reqwest::blocking::Client,u16),ApiError>{
  let _=rustls::crypto::ring::default_provider().install_default();
@@ -126,6 +126,7 @@ pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl 
  let mut body=config(&row,&s);let encoded=zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(internal)?);
  use zeroize::Zeroize;
  if let Some(inputs)=body["config_data"]["cameras"][&row.id]["ffmpeg"]["inputs"].as_array_mut(){for input in inputs{if let Value::String(mut p)=std::mem::take(&mut input["path"]){p.zeroize();}}}
+ if let Some(streams)=body["config_data"]["go2rtc"]["streams"][&row.id].as_array_mut(){for x in streams{if let Value::String(mut p)=std::mem::take(x){p.zeroize();}}}
  let result=response(client.put(format!("http://127.0.0.1:{port}/api/config/set")).header("Content-Type","application/json").body(encoded.to_vec()).send().map_err(|_|upstream())?)?;
  if result["success"]!=true{return Err(upstream())}
  let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;

@@ -6,6 +6,7 @@ use super::*;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]pub(super) mod registry;
 #[path="web_cameras.rs"]pub(super) mod cameras;
+#[path="web_video.rs"]mod video;
 #[path="web_esphome.rs"]pub(super) mod esphome;
 #[path="web_station.rs"]pub(super) mod station;
 #[path="web_diagnostics.rs"]pub(super) mod diagnostics;
@@ -31,7 +32,8 @@ impl Web{
         let (_,s)=html.split_once("<script>").ok_or_else(||anyhow::anyhow!("missing script"))?;
         let (script,_)=s.split_once("</script>").ok_or_else(||anyhow::anyhow!("missing script end"))?;
         let hash=Base64::encode_string(&Sha256::digest(script.as_bytes()));
-        let csp=HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"))?;
+        let ws_hosts=allowed_hosts(port,true).or_else(|_|allowed_hosts(port,false))?.into_iter().map(|h|format!("wss://{h}")).collect::<Vec<_>>().join(" ");
+        let csp=HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' {ws_hosts}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"))?;
         // Fixed notice outside the trusted script: backup reads, not a second active controller.
         let pos=html.find("<body>").ok_or_else(||anyhow::anyhow!("missing body"))?+6;
         let mut html=html;html.insert_str(pos,"<div role=\"status\" style=\"padding:8px;text-align:center;background:#493565;color:white\">Rust: тестовый режим · копия базы · управление оборудованием отключено</div>");
@@ -187,7 +189,7 @@ async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(
     Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
 }
 pub(super) fn routes()->Router<Shared>{
-    Router::new().merge(cameras::routes()).route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
+    Router::new().merge(cameras::routes()).merge(video::routes()).route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/updates/staged",get(updates::staged_status)).route("/api/updates/install-staged",post(updates::install_staged)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/onvif/discover",post(onvif_discover)).route("/api/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))

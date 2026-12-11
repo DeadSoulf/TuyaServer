@@ -1,0 +1,155 @@
+//! Administrator-only video: fixed loopback go2rtc MSE and recorded MP4 segments.
+use super::*;
+use axum::{extract::{Path as AxPath,Query,ws::{WebSocketUpgrade,WebSocket,Message}},body::Body};
+use futures_util::{SinkExt,StreamExt};
+use std::{io::Read,time::Duration};
+use tokio::{sync::Semaphore,time::{timeout,Instant}};
+use tokio_tungstenite::{connect_async_with_config,tungstenite::{Message as UpMessage,protocol::WebSocketConfig}};
+static LIVE:Semaphore=Semaphore::const_new(16);
+static ARCHIVE:Semaphore=Semaphore::const_new(4);
+const MAX_SEGMENT:usize=64*1024*1024;
+fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Видеоданные недоступны")}
+fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры видео")}
+fn busy()->ApiError{ApiError(StatusCode::TOO_MANY_REQUESTS,"Лимит видеопотоков")}
+fn camera(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))}
+fn port()->std::result::Result<u16,ApiError>{std::env::var("TUYA_FRIGATE_PORT").ok().and_then(|v|v.parse().ok()).filter(|p:&u16|*p>=1024).ok_or_else(unavailable)}
+async fn authorize(app:Shared,h:HeaderMap,id:String,live:bool)->std::result::Result<(),ApiError>{
+ // Video uses the same auth/storage worker pool but waits briefly so a grid's
+ // simultaneous requests do not spuriously reject all but two tiles.
+ let permit=timeout(Duration::from_secs(2),app.workers.clone().acquire_owned()).await.map_err(|_|busy())?.map_err(internal)?;
+ tokio::task::spawn_blocking(move||{
+  let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;
+  if !app.production||principal(&app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
+  let c=db.connection();
+  let table:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0)).map_err(internal)?;
+  if !table{return Err(ApiError(StatusCode::NOT_FOUND,"Камера не зарегистрирована"))}
+  let found:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND (?2=0 OR (enabled=1 AND archived=0)))",rusqlite::params![id,live],|r|r.get(0)).map_err(internal)?;
+  if !found{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}
+  Ok(())
+ }).await.map_err(internal)?
+}
+fn client()->std::result::Result<reqwest::blocking::Client,ApiError>{
+ let _=rustls::crypto::ring::default_provider().install_default();
+ reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(15)).build().map_err(|_|unavailable())
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct Window{after:i64,before:i64}
+fn valid_time(t:i64)->bool{(946684800..=jiff::Timestamp::now().as_second().saturating_add(86400)).contains(&t)}
+fn valid_window(q:&Window)->bool{valid_time(q.after)&&valid_time(q.before)&&q.before>q.after&&q.before-q.after<=90000}
+fn timeline(raw:&Value,q:&Window)->Option<Value>{
+ let rows=raw.as_array()?;if rows.len()>12000{return None}
+ let mut result=Vec::new();
+ for row in rows{
+  let start=row.get("start_time")?.as_f64()?;let end=row.get("end_time")?.as_f64()?;
+  if !start.is_finite()||!end.is_finite()||end<=start||end-start>120.0||!valid_time(start.floor() as i64)||start>q.before as f64||end<q.after as f64{continue}
+  result.push(json!({"start":start,"end":end,"file":start.floor() as i64,"motion":row.get("motion").and_then(Value::as_u64).unwrap_or(0)>0}));
+ }
+ Some(json!({"segments":result}))
+}
+async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{
+ if !camera(&id)||!valid_window(&q){return Err(invalid())}
+ authorize(app.clone(),h.clone(),id.clone(),false).await?;let p=port()?;
+ let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
+ let check_id=id.clone();let result=tokio::task::spawn_blocking(move||->ApiResult{
+  let r=client()?.get(format!("http://127.0.0.1:{p}/api/{id}/recordings?after={}&before={}",q.after,q.before)).send().map_err(|_|unavailable())?;
+  if !r.status().is_success(){return Err(unavailable())}
+  let mut bytes=Vec::new();r.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
+  if bytes.len()>8*1024*1024{return Err(unavailable())}
+  let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
+  timeline(&raw,&q).map(Json).ok_or_else(unavailable)
+ }).await.map_err(internal)?;
+ drop(permit);authorize(app,h,check_id,false).await?;result
+}
+fn segment_path(id:&str,ts:i64)->Option<String>{
+ if !camera(id)||!valid_time(ts){return None}
+ let t=jiff::Timestamp::from_second(ts).ok()?;
+ Some(format!("recordings/{}/{id}/{}.mp4",t.strftime("%Y-%m-%d/%H"),t.strftime("%M.%S")))
+}
+fn valid_range(s:&str)->bool{
+ let Some((a,b))=s.strip_prefix("bytes=").and_then(|s|s.split_once('-'))else{return false};
+ let val=|x:&str|x.is_empty()||x.len()<=12&&x.bytes().all(|b|b.is_ascii_digit())&&x.parse::<u64>().is_ok();
+ (!a.is_empty()||!b.is_empty())&&val(a)&&val(b)&&(a.is_empty()||b.is_empty()||a.parse::<u64>().unwrap()<=b.parse::<u64>().unwrap())
+}
+async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
+ let path=segment_path(&id,ts).ok_or_else(invalid)?;
+ let range=h.get(header::RANGE).map(|v|v.to_str().ok().filter(|v|valid_range(v)).map(str::to_owned).ok_or_else(invalid)).transpose()?;
+ authorize(app.clone(),h.clone(),id.clone(),false).await?;let p=port()?;
+ let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
+ let _=rustls::crypto::ring::default_provider().install_default();
+ let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(20)).build().map_err(|_|unavailable())?;
+ let mut r=client.get(format!("http://127.0.0.1:{p}/{path}"));if let Some(range)=range{r=r.header(header::RANGE,range)}
+ let r=r.send().await.map_err(|_|unavailable())?;let status=r.status();
+ if status==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
+ if status==StatusCode::RANGE_NOT_SATISFIABLE{return Err(ApiError(StatusCode::RANGE_NOT_SATISFIABLE,"Диапазон недоступен"))}
+ if !matches!(status,StatusCode::OK|StatusCode::PARTIAL_CONTENT)||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+ let len=r.content_length().filter(|n|*n>0&&*n<=MAX_SEGMENT as u64).ok_or_else(unavailable)?;
+ let range=r.headers().get(header::CONTENT_RANGE).cloned();
+ if status==StatusCode::PARTIAL_CONTENT&&range.is_none(){return Err(unavailable())}
+ authorize(app,h,id,false).await?;
+ // Keep the semaphore permit for the entire HTTP response (including slow clients).
+ let stream=futures_util::stream::unfold((r,permit,len),|(mut r,permit,left)|async move{
+  if left==0{return None}
+  match r.chunk().await{
+   Ok(Some(b)) if b.len() as u64<=left=>{let remain=left-b.len() as u64;Some((Ok::<_,std::io::Error>(b),(r,permit,remain)))},
+   _=>Some((Err(std::io::Error::other("recording interrupted")),(r,permit,0)))
+  }
+ });
+ let mut out=Response::builder().status(status).header(header::CONTENT_TYPE,"video/mp4").header(header::CONTENT_LENGTH,len).header(header::ACCEPT_RANGES,"bytes");
+ if let Some(v)=range{out=out.header(header::CONTENT_RANGE,v)}
+ out.body(Body::from_stream(stream)).map_err(internal)
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct LiveQuery{#[serde(default)]hevc:bool}
+async fn live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>,ws:WebSocketUpgrade)->std::result::Result<Response,ApiError>{
+ if !camera(&id){return Err(invalid())}
+ // Browser WebSockets carry cookies; require the exact same HTTPS Origin.
+ let origin=h.get(header::ORIGIN).and_then(|v|v.to_str().ok());
+ let host=h.get(header::HOST).and_then(|v|v.to_str().ok()).ok_or_else(denied)?;
+ if origin!=Some(format!("https://{host}").as_str()){return Err(denied())}
+ authorize(app.clone(),h.clone(),id.clone(),true).await?;
+ let p=port()?;let permit=LIVE.try_acquire().map_err(|_|busy())?;
+ Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move|socket|async move{
+  let _permit=permit;live_socket(socket,app,h,id,p,q.hevc).await;
+ }))
+}
+async fn send(socket:&mut WebSocket,m:Message)->bool{matches!(timeout(Duration::from_secs(5),socket.send(m)).await,Ok(Ok(())))}
+async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,p:u16,hevc:bool){
+ let config=WebSocketConfig::default().max_message_size(Some(4*1024*1024)).max_frame_size(Some(4*1024*1024));
+ let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={id}");
+ let Ok(Ok((mut upstream,_)))=timeout(Duration::from_secs(5),connect_async_with_config(endpoint,Some(config),false)).await else{
+  let _=send(&mut socket,Message::Text(r#"{"type":"error","value":"Поток go2rtc недоступен"}"#.into())).await;return
+ };
+ let codecs=if hevc{"hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033"}else{"avc1.640029,avc1.64002A,avc1.640033"};
+ let request=json!({"type":"mse","value":codecs}).to_string();
+ if !matches!(timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(request.into()))).await,Ok(Ok(()))){return}
+ let deadline=Instant::now()+Duration::from_secs(300);
+ let mut check=tokio::time::interval(Duration::from_secs(15));check.tick().await;
+ loop{
+  tokio::select!{
+   _=tokio::time::sleep_until(deadline)=>break,
+   _=check.tick()=>{if authorize(app.clone(),h.clone(),id.clone(),true).await.is_err(){break}},
+   msg=socket.recv()=>match msg{Some(Ok(Message::Ping(b)))=>{if !send(&mut socket,Message::Pong(b)).await{break}},Some(Ok(Message::Pong(_)))=>{},_=>break},
+   msg=upstream.next()=>match msg{
+    Some(Ok(UpMessage::Binary(b)))=>{if b.len()>4*1024*1024||!send(&mut socket,Message::Binary(b)).await{break}},
+    Some(Ok(UpMessage::Text(t)))=>{
+     if t.len()>1024{break}
+     let Ok(v)=serde_json::from_str::<Value>(&t)else{break};
+     if v["type"]=="mse"{
+      let Some(m)=v["value"].as_str().filter(|s|s.len()<256&&s.starts_with("video/mp4;")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"/;=.,\" -_".contains(&b)))else{break};
+      if !send(&mut socket,Message::Text(json!({"type":"mse","value":m}).to_string().into())).await{break}
+     }else if v["type"]=="error"{let _=send(&mut socket,Message::Text(r#"{"type":"error","value":"go2rtc не может открыть поток"}"#.into())).await;break}
+    },
+    Some(Ok(UpMessage::Ping(b)))=>{if !matches!(timeout(Duration::from_secs(5),upstream.send(UpMessage::Pong(b))).await,Ok(Ok(()))){break}},
+    Some(Ok(UpMessage::Pong(_)))=>{},
+    _=>break
+   }
+  }
+ }
+ let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment))}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}
+ #[test]fn bounded_projection(){let q=Window{after:1577836800,before:1577836900};let v=json!([{"start_time":1577836835,"end_time":1577836845.1,"motion":1,"id":"secret","path":"/private"}]);let r=timeline(&v,&q).unwrap();assert_eq!(r["segments"][0]["file"],1577836835);assert!(!r.to_string().contains("secret"));assert!(valid_window(&q));assert!(!valid_window(&Window{after:1577836800,before:1577936800}));}
+}
+
