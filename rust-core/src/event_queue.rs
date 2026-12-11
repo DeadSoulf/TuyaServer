@@ -11,6 +11,11 @@ use serde_json::{json,Value};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request{pub request_id:String,pub scenario_id:i64,pub button:u64,pub event:String}
+const MAX_PENDING:i64=100;
+const MAX_LEDGER:i64=10_000;
+const MAX_BATCH:i64=4;
+const MAX_AGE_SECONDS:i64=300;
+
 fn exists(c:&Connection)->Result<bool>{
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='event_work_queue' AND type='table')",[],|r|r.get(0))?)
 }
@@ -36,8 +41,8 @@ pub(crate) fn enqueue(c:&Connection,r:Request,now:i64)->Result<Value>{
         return Ok(json!({"id":id,"state":state,"reused":true,"commands_sent":0}))
     }
     // Do not silently recycle idempotency keys. Capacity failure is explicit.
-    if c.query_row("SELECT count(*) FROM event_work_queue",[],|row|row.get::<_,i64>(0))?>=10000{bail!("queue ledger full")}
-    if c.query_row("SELECT count(*) FROM event_work_queue WHERE state='pending'",[],|row|row.get::<_,i64>(0))?>=100{bail!("pending queue full")}
+    if c.query_row("SELECT count(*) FROM event_work_queue",[],|row|row.get::<_,i64>(0))?>=MAX_LEDGER{bail!("queue ledger full")}
+    if c.query_row("SELECT count(*) FROM event_work_queue WHERE state='pending'",[],|row|row.get::<_,i64>(0))?>=MAX_PENDING{bail!("pending queue full")}
     let snap=snapshot(c,r.scenario_id)?.ok_or_else(||anyhow::anyhow!("scenario missing"))?;
     c.execute("INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')",params![r.request_id,r.scenario_id,r.button as i64,r.event,snap,now])?;
     Ok(json!({"id":c.last_insert_rowid(),"state":"pending","reused":false,"commands_sent":0}))
@@ -46,12 +51,12 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
     if !exists(c)?{return Ok(0)}
     let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let pending={
-        let mut q=tx.prepare("SELECT id,scenario_id,button,event,snapshot,created FROM event_work_queue WHERE state='pending' ORDER BY id LIMIT 4")?;
-        let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut q=tx.prepare("SELECT id,scenario_id,button,event,snapshot,created FROM event_work_queue WHERE state='pending' ORDER BY id LIMIT ?1")?;
+        let rows=q.query_map([MAX_BATCH],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
     for (id,scenario,button,event,snap,created) in &pending{
-        let (state,result)=if now<*created||now.saturating_sub(*created)>300{
+        let (state,result)=if now<*created||now.saturating_sub(*created)>MAX_AGE_SECONDS{
             ("rejected",json!({"reason":"expired_or_clock_changed","commands_sent":0}))
         }else if snapshot(&tx,*scenario)?.as_ref()!=Some(snap){
             ("rejected",json!({"reason":"scenario_changed","commands_sent":0}))
@@ -85,11 +90,57 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
 #[cfg(test)]mod tests{
     use super::*;
     fn request(n:u64)->Request{Request{request_id:format!("00000000-0000-4000-8000-{n:012x}"),scenario_id:1,button:1,event:"click".into()}}
-    #[test]fn suppressed_completion_rolls_back_whole_batch(){
-        let mut c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+    fn fixture(c:&Connection){
+        c.execute_batch(include_str!("schema22.sql")).unwrap();
         c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','hub','3.5','wg2')",[]).unwrap();
         c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture','remote','remote','wxkg','tzvbimpq'),('fixture','relay','relay','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
-        crate::automation::scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap();
+        crate::automation::scenario_save(c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap();
+    }
+    #[test]fn age_boundary_and_fifo_do_not_send_commands(){
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);
+        for (n,created) in [(1,100),(2,99),(3,401),(4,400),(5,400)]{
+            enqueue(&c,request(n),created).unwrap();
+        }
+        assert_eq!(drain(&mut c,400).unwrap(),4);
+        let page=listing(&c).unwrap();
+        let items=page["items"].as_array().unwrap();
+        assert_eq!(page["mode"],"simulation_only");
+        assert_eq!(page["commands_sent"],0);
+        assert_eq!(page["pending"],1);
+        assert_eq!(items.iter().map(|r|r["state"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["pending","done","rejected","rejected","done"]);
+        for row in &items[2..4]{
+            assert_eq!(row["result"]["reason"],"expired_or_clock_changed");
+            assert_eq!(row["result"]["commands_sent"],0);
+        }
+        assert_eq!(drain(&mut c,401).unwrap(),1);
+        assert_eq!(drain(&mut c,401).unwrap(),0);
+        assert_eq!(listing(&c).unwrap()["items"][0]["result"]["commands_sent"],0);
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+    }
+    #[test]fn capacity_preserves_existing_keys_without_admitting_new_work(){
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);
+        let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        for n in 1..=100{enqueue(&tx,request(n),100).unwrap();}
+        assert_eq!(enqueue(&tx,request(101),100).unwrap_err().to_string(),"pending queue full");
+        let repeated=enqueue(&tx,request(1),100).unwrap();
+        assert_eq!(repeated["reused"],true);
+        assert_eq!(repeated["id"],1);
+        // Fill the historical ledger without creating any simulated or physical work.
+        tx.execute_batch("WITH RECURSIVE history(n) AS (
+            SELECT 101 UNION ALL SELECT n+1 FROM history WHERE n<10000
+          ) INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state)
+            SELECT 'historical-'||n,1,1,'click','[]',0,'done' FROM history;").unwrap();
+        assert_eq!(enqueue(&tx,request(101),100).unwrap_err().to_string(),"queue ledger full");
+        assert_eq!(enqueue(&tx,request(1),100).unwrap(),repeated);
+        let mut conflict=request(1);conflict.event="long_press".into();
+        assert_eq!(enqueue(&tx,conflict,100).unwrap_err().to_string(),"queue request conflict");
+        assert_eq!(listing(&tx).unwrap()["pending"],100);
+        assert_eq!(tx.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        tx.commit().unwrap();
+    }
+    #[test]fn suppressed_completion_rolls_back_whole_batch(){
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);
         enqueue(&c,request(1),100).unwrap();let second=enqueue(&c,request(2),100).unwrap()["id"].as_i64().unwrap();
         c.execute_batch(&format!("CREATE TRIGGER ignore_completion BEFORE UPDATE ON event_work_queue WHEN OLD.id={second} BEGIN SELECT RAISE(IGNORE); END")).unwrap();
         assert!(drain(&mut c,101).is_err());
@@ -104,10 +155,7 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
     #[test]fn rollback_and_reopen_preserve_single_completion(){
         let dir=std::env::temp_dir().join(format!("tuya-queue-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
         std::fs::create_dir(&dir).unwrap();let path=dir.join("queue.sqlite");
-        let mut c=Connection::open(&path).unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
-        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','hub','3.5','wg2')",[]).unwrap();
-        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture','remote','remote','wxkg','tzvbimpq'),('fixture','relay','relay','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
-        crate::automation::scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap();
+        let mut c=Connection::open(&path).unwrap();fixture(&c);
         enqueue(&c,request(1),100).unwrap();
         c.execute_batch("CREATE TRIGGER fail_completion BEFORE UPDATE ON event_work_queue BEGIN SELECT RAISE(ABORT,'fixture interruption'); END").unwrap();
         assert!(drain(&mut c,101).is_err());
@@ -122,10 +170,7 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
         drop(c);std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn queue_is_durable_idempotent_and_rejects_stale_work(){
-        let mut c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
-        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','hub','3.5','wg2')",[]).unwrap();
-        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture','remote','remote','wxkg','tzvbimpq'),('fixture','relay','relay','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
-        crate::automation::scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap();
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);
         let a=enqueue(&c,request(1),100).unwrap();assert_eq!(a["state"],"pending");
         assert_eq!(enqueue(&c,request(1),101).unwrap()["id"],a["id"]);
         let mut bad=request(1);bad.button=2;assert!(enqueue(&c,bad,101).is_err());
