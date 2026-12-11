@@ -24,6 +24,16 @@ public final class EventReplayCursorTest {
   check(b.next==10&&b.count==0&&b.gap);
   check(!b.accept(100,100,false,false,false,new long[51]));
   check(b.next==10);
+  // Rejected pages must not advance the cursor or lose previously detected gaps.
+  check(!b.accept(15,20,false,false,false,new long[]{11,15}));
+  check(!b.accept(12,20,true,false,false,new long[]{11,13}));
+  check(!b.accept(0,9,false,false,true,new long[]{1}));
+  check(b.next==10&&b.count==0&&b.gap);
+  // The server can report a deleted table as reset with no further pages.
+  check(b.accept(0,0,false,false,true,new long[]{}));
+  check(b.next==0&&b.count==0&&b.gap);
+  check(b.accept(1,1,false,false,false,new long[]{1}));
+  check(b.next==1&&b.count==1&&b.gap);
   System.out.println("EventReplayCursor PASS");
  }
 }

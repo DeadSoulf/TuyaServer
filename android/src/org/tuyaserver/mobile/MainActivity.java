@@ -34,21 +34,26 @@ public final class MainActivity extends Activity {
  int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  TextView alertSummaryView;boolean alertPolling=false;
- final long[] eventCursor=new long[3];String eventAccount="";
+ final EventReplayCursor[] eventCursor={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};String eventAccount="";
  final EventReplayCursor[] catchup={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};
  String catchupAccount="";
+ void resetEventCursor(){for(int i=0;i<eventCursor.length;i++)eventCursor[i]=new EventReplayCursor();eventAccount="";}
  void resetCatchup(){for(int i=0;i<catchup.length;i++)catchup[i]=new EventReplayCursor();catchupAccount="";}
+ boolean integer(Object value){return value instanceof Integer||value instanceof Long;}
+ boolean acceptStream(EventReplayCursor cursor,JSONObject stream){
+  if(stream==null||!integer(stream.opt("next"))||!integer(stream.opt("high"))||!(stream.opt("more") instanceof Boolean)||!(stream.opt("gap") instanceof Boolean)||!(stream.opt("reset") instanceof Boolean))return false;
+  JSONArray items=stream.optJSONArray("items");if(items==null||items.length()>50)return false;
+  long[] ids=new long[items.length()];
+  for(int j=0;j<ids.length;j++){JSONObject item=items.optJSONObject(j);if(item==null||!integer(item.opt("id")))return false;ids[j]=item.optLong("id",-1);}
+  return cursor.accept(stream.optLong("next",-1),stream.optLong("high",-1),stream.optBoolean("more"),stream.optBoolean("gap"),stream.optBoolean("reset"),ids);
+ }
  boolean applyCatchup(JSONObject feed){
   if(feed==null||feed.optInt("contract_version")!=1)return false;
   boolean more=false;
   String[] keys={"alert","compound","zigbee"};
   for(int i=0;i<keys.length;i++){
-   JSONObject stream=feed.optJSONObject(keys[i]);if(stream==null)continue;
-   JSONArray items=stream.optJSONArray("items");if(items==null||items.length()>50)continue;
-   long[] ids=new long[items.length()];
-   for(int j=0;j<ids.length;j++){JSONObject item=items.optJSONObject(j);ids[j]=item==null?-1:item.optLong("id",-1);}
-   boolean pending=stream.optBoolean("more");
-   if(catchup[i].accept(stream.optLong("next",-1),stream.optLong("high",-1),pending,stream.optBoolean("gap"),stream.optBoolean("reset"),ids))more|=pending;
+   JSONObject stream=feed.optJSONObject(keys[i]);
+   if(acceptStream(catchup[i],stream))more|=stream.optBoolean("more");
   }
   return more;
  }
@@ -56,20 +61,22 @@ public final class MainActivity extends Activity {
  void replayEvents(boolean reset){
   if(!admin()||token==null||busy)return;
   String account=api.base+"\n"+user;
-  if(reset||!account.equals(eventAccount)){Arrays.fill(eventCursor,0);eventAccount=account;}
-  final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
-  String path="/event-feed?alert="+eventCursor[0]+"&compound="+eventCursor[1]+"&zigbee="+eventCursor[2];
+  if(reset||!account.equals(eventAccount)){resetEventCursor();eventAccount=account;}
+  final int g=generation;final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
+  String path="/event-feed?alert="+eventCursor[0].next+"&compound="+eventCursor[1].next+"&zigbee="+eventCursor[2].next;
   request(()->out[0]=client.get(path,t),()->{
-   if(!visible||!admin()||!account.equals(eventAccount))return;
-   StringBuilder message=new StringBuilder();boolean more=false,gap=false,rewind=false;
+   if(!visible||!admin()||g!=generation||!Objects.equals(token,t)||!account.equals(eventAccount))return;
+   StringBuilder message=new StringBuilder();boolean more=false,gap=false,rewind=false,invalid=false;
+   if(out[0]==null||out[0].optInt("contract_version")!=1)return;
    String[] keys={"alert","compound","zigbee"},labels={"Уведомления","Составные правила","Zigbee: диагностика"};
    for(int i=0;i<keys.length;i++){
-    JSONObject stream=out[0].optJSONObject(keys[i]);if(stream==null)continue;
-    eventCursor[i]=Math.max(0,stream.optLong("next"));more|=stream.optBoolean("more");gap|=stream.optBoolean("gap");rewind|=stream.optBoolean("reset");
+    JSONObject stream=out[0].optJSONObject(keys[i]);if(!acceptStream(eventCursor[i],stream)){invalid=true;continue;}
+    more|=stream.optBoolean("more");gap|=eventCursor[i].gap;rewind|=stream.optBoolean("reset");
     JSONArray items=arr(stream,"items");for(int j=0;j<items.length();j++){JSONObject item=items.optJSONObject(j);if(item!=null)message.append(labels[i]).append(" · ").append(item.optString("kind")).append(" · ").append(item.optString("message")).append('\n');}
    }
    if(message.length()==0)message.append("Нет новых записей.\n");
    if(rewind)message.append("Курсор сброшен сервером; повторите чтение.\n");
+   if(invalid)message.append("Не удалось проверить часть истории; повторите чтение.\n");
    if(gap)message.append("Часть истории недоступна после ротации.\n");
    if(more)message.append("Есть следующие записи.");
    new AlertDialog.Builder(this).setTitle("Сохранённая история событий").setMessage(message.toString()).setPositiveButton("Закрыть",null).show();
@@ -196,8 +203,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{

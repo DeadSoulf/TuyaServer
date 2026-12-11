@@ -65,7 +65,12 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
                     ("rejected",json!({"reason":"invalid_simulation","commands_sent":0}))}
             }
         };
-        tx.execute("UPDATE event_work_queue SET state=?2,finished=?3,result_json=?4 WHERE id=?1 AND state='pending'",params![id,state,now,result.to_string()])?;
+        // A successful SQL statement need not update a row (for example a
+        // BEFORE UPDATE trigger can suppress it). Never commit the simulation
+        // log while its queue entry remains pending and can be replayed.
+        if tx.execute("UPDATE event_work_queue SET state=?2,finished=?3,result_json=?4 WHERE id=?1 AND state='pending'",params![id,state,now,result.to_string()])?!=1{
+            bail!("queue completion was not recorded")
+        }
     }
     tx.commit()?;Ok(pending.len())
 }
@@ -80,6 +85,22 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
 #[cfg(test)]mod tests{
     use super::*;
     fn request(n:u64)->Request{Request{request_id:format!("00000000-0000-4000-8000-{n:012x}"),scenario_id:1,button:1,event:"click".into()}}
+    #[test]fn suppressed_completion_rolls_back_whole_batch(){
+        let mut c=Connection::open_in_memory().unwrap();c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','hub','3.5','wg2')",[]).unwrap();
+        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture','remote','remote','wxkg','tzvbimpq'),('fixture','relay','relay','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
+        crate::automation::scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap();
+        enqueue(&c,request(1),100).unwrap();let second=enqueue(&c,request(2),100).unwrap()["id"].as_i64().unwrap();
+        c.execute_batch(&format!("CREATE TRIGGER ignore_completion BEFORE UPDATE ON event_work_queue WHEN OLD.id={second} BEGIN SELECT RAISE(IGNORE); END")).unwrap();
+        assert!(drain(&mut c,101).is_err());
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(listing(&c).unwrap()["pending"],2);
+        c.execute_batch("DROP TRIGGER ignore_completion").unwrap();
+        assert_eq!(drain(&mut c,102).unwrap(),2);
+        assert_eq!(drain(&mut c,103).unwrap(),0);
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(listing(&c).unwrap()["pending"],0);
+    }
     #[test]fn rollback_and_reopen_preserve_single_completion(){
         let dir=std::env::temp_dir().join(format!("tuya-queue-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
         std::fs::create_dir(&dir).unwrap();let path=dir.join("queue.sqlite");
