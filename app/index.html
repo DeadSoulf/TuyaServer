@@ -1684,20 +1684,44 @@ function previewButtons(prior){const s=previewCatalog.sources.find(x=>x.id===$('
 function renderPreviewActions(){const area=$('previewActions');area.replaceChildren();for(const [i,a] of previewActions.entries()){const row=el('div',undefined,'preview-action'),target=el('select'),act=el('select');target.setAttribute('aria-label','Реле');act.setAttribute('aria-label','Действие');energyOption(target,'','Выберите реле');for(const t of previewCatalog.targets)energyOption(target,t.id,t.name);target.value=a.target;for(const [k,v] of Object.entries(previewCatalog.actions))energyOption(act,k,v);act.value=a.action;target.onchange=()=>{a.target=target.value;renderPreviewFlow()};act.onchange=()=>{a.action=act.value;renderPreviewFlow()};row.append(target,act);button(row,'Убрать',async()=>{previewActions.splice(i,1);renderPreviewActions()});area.append(row)}renderPreviewFlow()}
 function resetPreview(){previewEdit=null;$('previewName').value='';$('previewEvent').value='click';previewActions=[];$('previewSave').textContent='Сохранить сценарий';$('previewCancel').hidden=true;renderPreviewActions()}
 function previewName(id,kind){return previewCatalog[kind].find(x=>x.id===id)?.name||'Недоступное устройство'}
-function renderPreview(){const area=$('previewList'),log=$('previewLog');area.replaceChildren();log.replaceChildren();for(const s of previewData.scenarios){const box=el('div',undefined,'preview-card');box.append(el('strong',s.name),el('p',previewName(s.trigger.source,'sources')+' · кнопка '+s.trigger.button+' · '+(previewCatalog.events[s.trigger.event]||s.trigger.event)));for(const a of s.actions)box.append(el('p',previewName(a.target,'targets')+' — '+(previewCatalog.actions[a.action]||a.action)));const row=el('div',undefined,'preview-action');const b=el('select'),e=el('select');const src=previewCatalog.sources.find(x=>x.id===s.trigger.source);for(let i=1;i<=(src?.buttons||0);i++)energyOption(b,String(i),'Кнопка '+i);b.value=String(s.trigger.button);for(const [k,v] of Object.entries(previewCatalog.events))energyOption(e,k,v);e.value=s.trigger.event;row.append(b,e);button(row,'Имитировать событие',async()=>previewCall('test',{scenario_id:s.id,button:Number(b.value),event:e.value}));if(previewCatalog.queue_supported&&typeof crypto?.randomUUID==='function')button(row,'В очередь симуляций',async()=>queuePreview({scenario_id:s.id,button:Number(b.value),event:e.value,request_id:crypto.randomUUID()}));button(row,'Изменить',async()=>{previewEdit=s.id;$('previewName').value=s.name;$('previewSource').value=s.trigger.source;previewButtons(s.trigger.button);$('previewEvent').value=s.trigger.event;previewActions=s.actions.map(x=>({...x}));$('previewSave').textContent='Сохранить изменения';$('previewCancel').hidden=false;renderPreviewActions();$('previewName').focus()});button(row,'Удалить',async()=>{if(confirm('Удалить черновик сценария?'))await previewCall('remove',{scenario_id:s.id})});box.append(row);area.append(box)}if(!previewData.scenarios.length)area.append(el('p','Нет сохранённых сценариев.'));for(const t of previewData.tests){const r=t.result,box=el('div',undefined,'preview-card');box.append(el('strong',t.name+' · '+outdoorFormat(t.ts)),el('p',r.source+' · кнопка '+r.button+' · '+r.event),el('p',r.matched?'Условие совпало — имитация':'Условие не совпало'));for(const a of r.planned)box.append(el('small',a.name+' — предполагается: '+a.label));box.append(el('p','Команд отправлено: 0','subtle'));log.append(box)}if(!previewData.tests.length)log.append(el('p','Нет тестов.'))}
+function renderPreview(){const area=$('previewList'),log=$('previewLog');area.replaceChildren();log.replaceChildren();for(const s of previewData.scenarios){const box=el('div',undefined,'preview-card');box.append(el('strong',s.name),el('p',previewName(s.trigger.source,'sources')+' · кнопка '+s.trigger.button+' · '+(previewCatalog.events[s.trigger.event]||s.trigger.event)));for(const a of s.actions)box.append(el('p',previewName(a.target,'targets')+' — '+(previewCatalog.actions[a.action]||a.action)));const row=el('div',undefined,'preview-action');const b=el('select'),e=el('select');const src=previewCatalog.sources.find(x=>x.id===s.trigger.source);for(let i=1;i<=(src?.buttons||0);i++)energyOption(b,String(i),'Кнопка '+i);b.value=String(s.trigger.button);for(const [k,v] of Object.entries(previewCatalog.events))energyOption(e,k,v);e.value=s.trigger.event;row.append(b,e);button(row,'Имитировать событие',async()=>previewCall('test',{scenario_id:s.id,button:Number(b.value),event:e.value}));if(previewCatalog.queue_supported&&typeof crypto?.randomUUID==='function')button(row,'В очередь симуляций',async()=>queuePreview({scenario_id:s.id,button:Number(b.value),event:e.value}));button(row,'Изменить',async()=>{previewEdit=s.id;$('previewName').value=s.name;$('previewSource').value=s.trigger.source;previewButtons(s.trigger.button);$('previewEvent').value=s.trigger.event;previewActions=s.actions.map(x=>({...x}));$('previewSave').textContent='Сохранить изменения';$('previewCancel').hidden=false;renderPreviewActions();$('previewName').focus()});button(row,'Удалить',async()=>{if(confirm('Удалить черновик сценария?'))await previewCall('remove',{scenario_id:s.id})});box.append(row);area.append(box)}if(!previewData.scenarios.length)area.append(el('p','Нет сохранённых сценариев.'));for(const t of previewData.tests){const r=t.result,box=el('div',undefined,'preview-card');box.append(el('strong',t.name+' · '+outdoorFormat(t.ts)),el('p',r.source+' · кнопка '+r.button+' · '+r.event),el('p',r.matched?'Условие совпало — имитация':'Условие не совпало'));for(const a of r.planned)box.append(el('small',a.name+' — предполагается: '+a.label));box.append(el('p','Команд отправлено: 0','subtle'));log.append(box)}if(!previewData.tests.length)log.append(el('p','Нет тестов.'))}
+let queueListEpoch=0,queueRetryUser=null;
+const queueRetryIds=new Map();
+function queueItemLabel(item){
+ const states={pending:'В очереди',done:'Выполнено',rejected:'Отклонено'};
+ const reasons={expired_or_clock_changed:'Истёк срок задания или изменилось время сервера',scenario_changed:'Сценарий был изменён или удалён',invalid_simulation:'Не удалось выполнить симуляцию'};
+ return '#'+item.id+' · '+(Object.hasOwn(states,item.state)?states[item.state]:'Неизвестный статус')+' · '+
+  (Object.hasOwn(reasons,item.result?.reason)?reasons[item.result.reason]:'Сценарий '+item.scenario_id);
+}
 async function queueRead(){
  if(!isAdmin()||!previewCatalog.queue_supported)return;
- const user=activeUser;
- try{const data=await api('event-queue');if(user!==activeUser||!isAdmin())return;
+ const user=activeUser,epoch=++queueListEpoch,current=()=>epoch===queueListEpoch&&user===activeUser&&isAdmin();
+ try{const data=await api('event-queue');if(!current())return;
  const area=$('previewQueueList');area.replaceChildren();
  $('previewQueueStatus').textContent='Ожидают: '+data.pending+' · Только симуляция, физических команд нет';
- for(const item of data.items||[])area.append(el('p','#'+item.id+' · '+({pending:'В очереди',done:'Выполнено',rejected:'Отклонено'})[item.state]+' · '+(item.result?.reason||'Сценарий '+item.scenario_id)));
- }catch(e){if(user===activeUser)$('previewQueueStatus').textContent=e.message;}
+ for(const item of data.items||[])area.append(el('p',queueItemLabel(item)));
+ }catch(e){if(current())$('previewQueueStatus').textContent=e.message;}
 }
 async function queuePreview(body){
- if(previewBusy||!isAdmin())return;previewBusy=true;
- try{const result=await api('event-queue',body);$('previewMessage').textContent='Задание #'+result.id+' поставлено в очередь · только симуляция';await queueRead()}
- catch(e){$('previewMessage').textContent=e.message}finally{previewBusy=false}
+ if(previewBusy||!isAdmin()||!previewCatalog.queue_supported||typeof crypto?.randomUUID!=='function')return;
+ const user=activeUser,current=()=>user===activeUser&&isAdmin();
+ if(queueRetryUser!==user){queueRetryUser=user;queueRetryIds.clear()}
+ const key=JSON.stringify([body.scenario_id,body.button,body.event]);
+ let id=queueRetryIds.get(key);
+ if(!id){
+  if(queueRetryIds.size>=64){$('previewMessage').textContent='Слишком много запросов без ответа. Проверь очередь перед повтором.';return}
+  id=crypto.randomUUID();queueRetryIds.set(key,id);
+ }
+ previewBusy=true;
+ try{
+  const result=await api('event-queue',{...body,request_id:id});if(!current())return;
+  if(!Number.isSafeInteger(result.id)||result.id<1||!['pending','done','rejected'].includes(result.state))throw Error('Сервер не подтвердил запись в очереди.');
+  queueRetryIds.delete(key);
+  $('previewMessage').textContent=queueItemLabel({id:result.id,state:result.state,scenario_id:body.scenario_id})+' · Только симуляция';
+  await queueRead();
+ }catch(e){
+  if(current())$('previewMessage').textContent=e.message+' При повторном нажатии с теми же параметрами запрос не будет дублироваться до перезагрузки страницы.';
+ }finally{previewBusy=false}
 }
 $('previewQueueRead').onclick=queueRead;
 async function loadPreviews(){const [c,d]=await Promise.all([api('scenario-preview/catalog'),api('scenario-preview')]);previewCatalog=c;previewData=d;const sel=$('previewSource'),prior=sel.value,b=$('previewButton').value;sel.replaceChildren();for(const x of c.sources)energyOption(sel,x.id,x.name);if(c.sources.some(x=>x.id===prior))sel.value=prior;previewButtons(b);renderPreviewActions();renderPreview();if(c.queue_supported)await queueRead()}
@@ -1953,11 +1977,23 @@ async function loadModuleCatalog(){
  $('moduleStatus').textContent='Контракт модулей v'+d.contract_version+' · встроенные модули';
  }catch(e){if(who===activeUser)$('moduleStatus').textContent=e.message}
 }
+function formatDetectionStatus(d){
+ if(d?.enabled===false)return 'Детекция выключена';
+ const rate=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1000?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):'—';
+ if(d?.enabled!==true&&[d?.fps,d?.process_fps,d?.skipped_fps].every(v=>rate(v)==='—'))return 'Данные о детекции недоступны';
+ const state=d?.enabled===true?'Детекция включена':'Состояние детекции неизвестно';
+ return state+' · кадр/с: детекция '+rate(d?.fps)+', обработка '+rate(d?.process_fps)+', пропуски '+rate(d?.skipped_fps);
+}
+function formatOnvifPtz(d){
+ if(d?.configuration_present!==true)return d?.configuration_present===false?' PTZ не заявлен основным профилем.':' Данные PTZ недоступны.';
+ const describe=v=>v===true?'заявлено':v===false?'не заявлено':'нет данных';
+ return ' PTZ (только сведения): панорама/наклон '+describe(d.continuous_pan_tilt)+', зум '+describe(d.continuous_zoom)+'. Управление не выполнялось.';
+}
 async function frigateCheck(){
  if(!isAdmin())return;void cameraList();const who=activeUser,b=$('frigateRefresh'),box=$('frigateCameras'),status=$('frigateStatus');if(b.disabled)return;b.disabled=true;box.replaceChildren();status.textContent='Проверка…';
  try{const d=await api('frigate/status');if(who!==activeUser)return;const states={available:'Frigate отвечает',not_configured:'Не подключён. Владелец должен настроить локальный порт на сервере.',config_invalid:'Ошибка настройки порта',offline:'Frigate не отвечает',stats_unavailable:'Версия получена, статистика недоступна',busy:'Проверка уже выполняется',preview_disabled:'В тестовом режиме подключение отключено'};
  status.textContent=(states[d.state]||'Неизвестное состояние')+(d.version?' · '+d.version:'');
- for(const c of d.cameras||[]){const tile=el('div',undefined,'tile');tile.append(artworkHeading({kind:'camera',name:c.id},c.id),el('small',c.state==='receiving'?'Кадры поступают':c.state==='no_frames'?'Нет кадров':'Нет данных'),el('p',c.fps==null?'—':c.fps+' FPS'));const b=el('button','Посмотреть кадр');b.type='button';b.onclick=()=>openCameraFrame(c.id);tile.append(b);box.append(tile)}
+ for(const c of d.cameras||[]){const tile=el('div',undefined,'tile');tile.append(artworkHeading({kind:'camera',name:c.id},c.id),el('small',c.state==='receiving'?'Кадры поступают':c.state==='no_frames'?'Нет кадров':'Нет данных'),el('p',c.fps==null?'—':c.fps+' FPS'),el('p',formatDetectionStatus(c.detection),'subtle'));const b=el('button','Посмотреть кадр');b.type='button';b.onclick=()=>openCameraFrame(c.id);tile.append(b);box.append(tile)}
  if(d.state==='available'&&!d.cameras?.length)status.textContent+=' · Нет камер';
  }catch(e){if(who===activeUser)status.textContent=e.message}finally{b.disabled=false}
 }
@@ -2176,7 +2212,7 @@ $('camAutoStreams').onclick=async()=>{
  const d=await api('cameras/probe',{address,onvif_port:port,username:$('camUsername').value,password:$('camPassword').value});
  if(!dialog.open||who!==activeUser||!isAdmin()||address!==$('camAddress').value||port!==Number($('camOnvifPort').value))return;
  $('camTransport').value='rtsp_tcp';resetCameraVerify();$('camPort').value=d.port;$('camMain').value=d.main_path;$('camSub').value=d.sub_path||'';
- const fmt=p=>p?p.width+'×'+p.height+' '+p.codec:'не найден';if(d.device&&!$('camName').value.trim())$('camName').value=[d.device.manufacturer,d.device.model].filter(Boolean).join(' ');status.textContent=(d.device?[d.device.manufacturer,d.device.model].filter(Boolean).join(' ')+' · ':'')+'Основной: '+fmt(d.main)+'; дополнительный: '+fmt(d.sub)+'. Пути защищены шифрованием; видеопоток ещё не проверен.';
+ const fmt=p=>p?p.width+'×'+p.height+' '+p.codec:'не найден';if(d.device&&!$('camName').value.trim())$('camName').value=[d.device.manufacturer,d.device.model].filter(Boolean).join(' ');status.textContent=(d.device?[d.device.manufacturer,d.device.model].filter(Boolean).join(' ')+' · ':'')+'Основной: '+fmt(d.main)+'; дополнительный: '+fmt(d.sub)+'. Пути защищены шифрованием; видеопоток ещё не проверен.'+formatOnvifPtz(d.ptz);
  }catch(e){if(dialog.open&&who===activeUser&&isAdmin())status.textContent=e.message}finally{b.disabled=false}
 };
 function resetCameraVerify(){
