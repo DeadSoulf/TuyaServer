@@ -6,11 +6,12 @@ const SOAP:&str="http://www.w3.org/2003/05/soap-envelope";
 const DEV:&str="http://www.onvif.org/ver10/device/wsdl";
 const MEDIA:&str="http://www.onvif.org/ver10/media/wsdl";
 const TT:&str="http://www.onvif.org/ver10/schema";
+const PTZ:&str="http://www.onvif.org/ver20/ptz/wsdl";
 static PROBE:Mutex<Option<Instant>>=Mutex::new(None);
 #[derive(Deserialize,zeroize::ZeroizeOnDrop)]#[serde(deny_unknown_fields)]
 pub(in crate::http) struct Probe{address:String,onvif_port:u16,#[serde(default)]username:String,#[serde(default)]password:String}
 #[derive(Clone,Debug)]
-struct Profile{token:String,source:String,width:u32,height:u32,bitrate:u32,fps:u32,codec:String}
+struct Profile{token:String,source:String,width:u32,height:u32,bitrate:u32,fps:u32,codec:String,ptz:Option<String>}
 fn esc(s:&str)->String{s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&apos;")}
 fn text_of<'a,'i>(n:roxmltree::Node<'a,'i>,ns:&str,tag:&str)->Option<&'a str>{n.children().find(|c|c.has_tag_name((ns,tag)))?.text()}
 fn parse(raw:&str)->anyhow::Result<roxmltree::Document<'_>>{
@@ -53,12 +54,26 @@ fn soap(c:&reqwest::blocking::Client,endpoint:&str,ns:&str,op:&str,content:&str,
  }
  Ok(raw)
 }
-fn safe_media(raw:&str,ip:Ipv4Addr,port:u16)->Option<String>{
+fn safe_service(raw:&str,ip:Ipv4Addr,port:u16,service:&str)->Option<String>{
  let d=parse(raw).ok()?;let n=body(&d,DEV,"GetCapabilitiesResponse")?.children().find(|n|n.has_tag_name((DEV,"Capabilities")))?;
- let uri=text_of(n.children().find(|n|n.has_tag_name((TT,"Media")))?,TT,"XAddr")?;
+ let uri=text_of(n.children().find(|n|n.has_tag_name((TT,service)))?,TT,"XAddr")?;
  let u=reqwest::Url::parse(uri).ok()?;
  if u.scheme()!="http"||u.host_str()!=Some(ip.to_string().as_str())||u.port_or_known_default()!=Some(port)||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||!super::path_ok(u.path()){return None}
  Some(u.to_string())
+}
+fn safe_media(raw:&str,ip:Ipv4Addr,port:u16)->Option<String>{safe_service(raw,ip,port,"Media")}
+fn ptz_options(raw:&str)->Option<Value>{
+ let d=parse(raw).ok()?;let n=body(&d,PTZ,"GetConfigurationOptionsResponse")?.children().find(|n|n.has_tag_name((PTZ,"PTZConfigurationOptions")))?;
+ let spaces=n.children().find(|n|n.has_tag_name((TT,"Spaces")))?;
+ let range=|space:roxmltree::Node<'_, '_>,tag:&str|{
+  let Some(r)=space.children().find(|n|n.has_tag_name((TT,tag)))else{return false};
+  let min=text_of(r,TT,"Min").and_then(|s|s.parse::<f64>().ok());
+  let max=text_of(r,TT,"Max").and_then(|s|s.parse::<f64>().ok());
+  matches!((min,max),(Some(a),Some(b)) if a.is_finite()&&b.is_finite()&&a>=-1.0&&b<=1.0&&a<=-0.1&&b>=0.1)
+ };
+ let pan=spaces.children().filter(|n|n.has_tag_name((TT,"ContinuousPanTiltVelocitySpace"))).any(|s|text_of(s,TT,"URI")==Some("http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace")&&range(s,"XRange")&&range(s,"YRange"));
+ let zoom=spaces.children().filter(|n|n.has_tag_name((TT,"ContinuousZoomVelocitySpace"))).any(|s|text_of(s,TT,"URI")==Some("http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace")&&range(s,"XRange"));
+ Some(json!({"configuration_present":true,"continuous_pan_tilt":pan,"continuous_zoom":zoom,"control_available":false}))
 }
 fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
  let d=parse(raw)?;let n=body(&d,MEDIA,"GetProfilesResponse").ok_or_else(||anyhow::anyhow!("no profiles response"))?;
@@ -72,7 +87,8 @@ fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
   let rate=enc.children().find(|n|n.has_tag_name((TT,"RateControl")));
   let source=p.children().find(|n|n.has_tag_name((TT,"VideoSourceConfiguration"))).and_then(|n|text_of(n,TT,"SourceToken")).filter(|s|s.len()<=128&&!s.chars().any(char::is_control)).unwrap_or("").to_owned();
   let codec=text_of(enc,TT,"Encoding").filter(|s|matches!(*s,"H264"|"H265"|"JPEG"|"MPEG4")).unwrap_or("").to_owned();
-  out.push(Profile{token:token.into(),source,width,height,bitrate:rate.map(|n|number(n,"BitrateLimit")).unwrap_or(0),fps:rate.map(|n|number(n,"FrameRateLimit")).unwrap_or(0),codec});
+  let ptz=p.children().find(|n|n.has_tag_name((TT,"PTZConfiguration"))).and_then(|n|n.attribute("token")).filter(|s|!s.is_empty()&&s.len()<=128&&!s.chars().any(char::is_control)).map(str::to_owned);
+  out.push(Profile{token:token.into(),source,width,height,bitrate:rate.map(|n|number(n,"BitrateLimit")).unwrap_or(0),fps:rate.map(|n|number(n,"FrameRateLimit")).unwrap_or(0),codec,ptz});
  }
  out.sort_by_key(|p|std::cmp::Reverse((u64::from(p.width)*u64::from(p.height),p.bitrate,p.fps)));
  Ok(out)
@@ -113,7 +129,13 @@ fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
  let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
  let info=soap(&c,&device,DEV,"GetDeviceInformation","",p,end).ok().and_then(|raw|device_info(&raw)).unwrap_or(Value::Null);
- Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true,"device":info}))
+ let ptz=main.ptz.as_deref().and_then(|token|{
+  let raw=soap(&c,&device,DEV,"GetCapabilities","<m:Category>PTZ</m:Category>",p,end).ok()?;
+  let endpoint=safe_service(&raw,ip,p.onvif_port,"PTZ")?;
+  let request=format!("<m:ConfigurationToken>{}</m:ConfigurationToken>",esc(token));
+  let raw=soap(&c,&endpoint,PTZ,"GetConfigurationOptions",&request,p,end).ok()?;ptz_options(&raw)
+ }).unwrap_or_else(||json!({"configuration_present":main.ptz.is_some(),"continuous_pan_tilt":null,"continuous_zoom":null,"control_available":false}));
+ Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true,"device":info,"ptz":ptz}))
 }
 pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(super::denied())}
@@ -130,6 +152,13 @@ pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::resu
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn ptz_capability_only(){
+  let r=|min:&str,max:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:p="{PTZ}" xmlns:t="{TT}"><s:Body><p:GetConfigurationOptionsResponse><p:PTZConfigurationOptions><t:Spaces><t:ContinuousPanTiltVelocitySpace><t:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</t:URI><t:XRange><t:Min>{min}</t:Min><t:Max>{max}</t:Max></t:XRange><t:YRange><t:Min>-1</t:Min><t:Max>1</t:Max></t:YRange></t:ContinuousPanTiltVelocitySpace></t:Spaces></p:PTZConfigurationOptions></p:GetConfigurationOptionsResponse></s:Body></s:Envelope>"#);
+  assert_eq!(ptz_options(&r("-1","1")).unwrap()["continuous_pan_tilt"],true);
+  assert_eq!(ptz_options(&r("0","1")).unwrap()["continuous_pan_tilt"],false);
+  assert_eq!(ptz_options(&r("-1","NaN")).unwrap()["continuous_pan_tilt"],false);
+  assert_eq!(ptz_options(&r("-1","1")).unwrap()["control_available"],false);
+ }
  #[test]fn device_info_minimal_projection(){
   let f=|content:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:d="{DEV}"><s:Body><d:GetDeviceInformationResponse>{content}</d:GetDeviceInformationResponse></s:Body></s:Envelope>"#);
   let raw=f("<d:Manufacturer> Hikvision </d:Manufacturer><d:Model>Fixture-1</d:Model><d:FirmwareVersion>1.0</d:FirmwareVersion><d:SerialNumber>private</d:SerialNumber>");

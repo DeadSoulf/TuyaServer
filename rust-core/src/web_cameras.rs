@@ -210,10 +210,20 @@ async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)-
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
 async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
+// Fixed vendor path hints; never discover credentials or initiate a connection.
+fn vendor_presets()->Value{json!({"presets":[
+ {"vendor":"Hikvision","transport":"rtsp_tcp","port":554,"main_path":"/Streaming/Channels/101","sub_path":"/Streaming/Channels/102"},
+ {"vendor":"Dahua","transport":"rtsp_tcp","port":554,"main_path":"/cam/realmonitor?channel=1&subtype=0","sub_path":"/cam/realmonitor?channel=1&subtype=1"},
+ {"vendor":"Reolink","transport":"rtsp_tcp","port":554,"main_path":"/Preview_01_main","sub_path":"/Preview_01_sub"}
+],"verified_stream":false})}
+async fn web_presets(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+ work(app,move|a,db|{if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(vendor_presets()))}).await
+}
 async fn web_verify(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::Verify>)->ApiResult{post_header(&h)?;work(app,move|a,db|verify::verify_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/verify",post(web_verify)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn vendor_hints_only_paths(){let v=vendor_presets();assert_eq!(v["verified_stream"],false);for p in v["presets"].as_array().unwrap(){assert_eq!(p["transport"],"rtsp_tcp");assert!(path_ok(p["main_path"].as_str().unwrap()));assert!(path_ok(p["sub_path"].as_str().unwrap()));assert_ne!(p["main_path"],p["sub_path"]);assert!(p.get("username").is_none());assert!(p.get("password").is_none())}}
  fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}
  #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(cam["ffmpeg"]["inputs"][0]["path"],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
