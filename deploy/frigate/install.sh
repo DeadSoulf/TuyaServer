@@ -14,7 +14,7 @@ dest=/opt/tuyaserver-frigate
 [[ ! -e "$dest" && ! -e "$media/frigate" ]] || { echo "Existing deployment, refusing overwrite"; exit 1; }
 docker info >/dev/null
 docker compose version >/dev/null
-tag=ghcr.io/blakeblackshear/frigate:0.18.3
+tag=ghcr.io/blakeblackshear/frigate:0.18.4
 docker pull "$tag"
 digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -m1 -E '^ghcr\.io/blakeblackshear/frigate@sha256:[a-f0-9]{64}$')
 [[ -n "$digest" ]]
