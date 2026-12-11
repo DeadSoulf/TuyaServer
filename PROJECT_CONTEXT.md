@@ -17,7 +17,7 @@ TuyaServer — локальный сервер умного дома на Rust �
 
 ## Текущее состояние
 
-- Версия исходников сервера: **1.1.30** (кандидат, установлен подписанный 1.1.29 Core и Noise); Android: **0.5.27**, versionCode 34 (кандидат, 0.5.26 опубликован; телефон не проверен). Состояние исходников не равно версии, установленной на каждом хосте.
+- Версия исходников сервера: **1.1.30** (подписанный релиз опубликован, установлен 1.1.29 Core и Noise); Android: **0.5.27**, versionCode 34 (релиз опубликован; телефон не проверен). Состояние исходников не равно версии, установленной на каждом хосте.
 - Проверенный исходный коммит перед реорганизацией документации: [ed4474e07a0e](https://github.com/DeadSoulf/TuyaServer/commit/ed4474e07a0ebbb9728e78c4765473d6d4996be7).
 - 09.12.2026 повторные сборки: [Linux](https://github.com/DeadSoulf/TuyaServer/actions/runs/47181997109) — обе архитектуры успешно, публикация повторного запуска пропущена; [Android](https://github.com/DeadSoulf/TuyaServer/actions/runs/47181954602) — сборка и публикация успешно. Linux и Android собирались из соответствующих коммитов, не из нового рефакторинга.
 - Рабочие Core и Noise 1.1.29 active, NRestarts=0; подписи, health, SQLite/vault, неизменность Noise identity проверены. Одна актуальная полная манифестная копия 38 файлов после обновления, rehearsal PASS.
@@ -158,6 +158,9 @@ TuyaServer — локальный сервер умного дома на Rust �
 - Подписанные Core и Noise 1.1.29 установлены. Native/Android CI 48719645283/48719645328 PASS; backup 38 файлов/rehearsal PASS, один актуальный ежедневный снимок, таймер активен. 688 с: 3175 успешных/6 неудачных чтений, 0 invalid key и ошибок auto_report/queue, 0 auto_report. 103 GiB свободно. Нестандартный старый архив, отмеченный ранее, не удалялся.
 - Двухтарифный аудит установленного 1.1.29 на обезличенных интервалах реальной истории: 8 счётчиков, 26885 строк, 23 периода, 178 пересечений границ, max absolute error 2.84e-13; тестовые ставки 4/2 ₽ 07:00/23:00 только на стенде. Реальные настройки не менялись. Изолированные API регрессии PASS, burst 160/8: 63 success, 97 HTTP 429, median 11.97 ms, p95 19.04 ms.
 - Кандидат: постоянные ресурсы SQLite 300 с, 2016 строк/7 суток, API 288 точек/24 ч с разрывами при reboot/missing data, пять графиков Web/Android. Общий read-only Zigbee gateway refresh и Android UI обнаружения уже присоединённых узлов (не pairing). Экспериментальный receiver/supervisor: reconnect 3.4/3.5, heartbeat ACK, backoff, 64 buffer, revalidation; finite isolated read-only pilot only, не production. Targeted tests/cargo check/Web smoke/backup/OSV 261/0 PASS; полный Rust suite 75 s timeout, CI нового кандидата не подтверждён. Независимый аудит недоступен. Не активировать физические сценарии по неподтверждённым событиям. См. docs/RELEASE_1.1.30.md.
+
+## Завершение программных регрессий 1.1.30
+- Native/Android CI 48724258699/48724258701 PASS: полный Rust release test x86_64/ARM64, Noise Java/Rust, Web/API, backup, update/rollback, APK. Подписанный релиз проверен локально без установки. История 8 счётчиков/26951 строк/23 периода/178 границ, max error 3.41e-13; isolated burst 160/8: 67 success, 93 HTTP 429, median 12.53 ms, p95 17.19 ms. TLS/control TLS, web/admin/personal/mobile smoke, systemd restart + 30s soak + host history persistence PASS. Исправлены тестовые ожидания ACL и полей mobile; код сервера не изменён. Сетевой discovery smoke не запущен: изоляция netns недоступна. Физические/Android runtime и независимый аудит не подтверждены. См. docs/RELEASE_1.1.30.md.
 
 ## Открытые задачи
 

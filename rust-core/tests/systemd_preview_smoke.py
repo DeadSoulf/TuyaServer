@@ -64,6 +64,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         assert req("/api/zigbee-observations",cookie=cookie)[0]["push_events_verified"] is False
         diag=req("/api/diagnostics",cookie=cookie)[0]
         assert diag["manual_read_enabled"] and diag["polling"]["successful_cache_updates"]==0
+        history=diag["host_history"]
+        assert history["interval_seconds"]==300 and history["retention_days"]==7
+        assert 0<len(history["points"])<=288
+        first=history["points"][-1]
+        assert set(first)=={"ts","cpu","ram","disk","rx","tx"}
         synthetic="wifi:rust_synthetic_systemd"
         req("/api/device-labels",{"source":synthetic,"alias":"Native settings persisted","location":"Synthetic"},cookie)
         req("/api/favorites",{"source":synthetic,"enabled":True},cookie)
@@ -86,6 +91,9 @@ with tempfile.TemporaryDirectory(prefix="tuya-systemd-preview-") as tmp:
         assert synthetic in req("/api/favorites",cookie=cookie)[0]["sources"]
         assert req("/api/device-order",cookie=cookie)[0]["order"]==[synthetic]
         assert next(d for d in req("/api/devices",cookie=cookie)[0] if d["source_key"]==synthetic)["display_name"]=="Native settings persisted"
+        after=req("/api/diagnostics",cookie=cookie)[0]["host_history"]
+        assert first in after["points"], "resource history lost after process restart"
+        print("HOST HISTORY RESTART PASS: persisted sample and bounded public projection")
         print("COMBINED WRITE PASS: explicit opt-in, native preferences/registry writes, stale revision denial and restart persistence")
 
         ctl("stop",unit);assert ctl("show",unit,"-p","ActiveState","--value")=="inactive"

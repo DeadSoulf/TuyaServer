@@ -103,7 +103,13 @@ with tempfile.TemporaryDirectory(prefix="tuya-mobile-smoke-") as tmp:
         assert req("diagnostics",token=a)["database"]=="ok"
         req("site-plans/9223372036854775807",token=a,status=404)
         for d in full["devices"]:
-            assert set(d)=={"id","name","location","kind","transport","online","fresh","updated_at","metrics","relay","actions"}
+            common={"id","name","location","kind","transport","online","fresh","updated_at","metrics","relay","actions"}
+            if d["transport"] in ("wifi","zigbee"):
+                assert set(d)==common|{"model","category","alarm_state"}
+                assert d["alarm_state"]==("unverified" if d["transport"]=="zigbee" and d["kind"] in ("smoke","water") else None)
+            else:
+                assert set(d)==common
+            assert not {"address","local_key","key_token","password"}.intersection(d)
             assert d["fresh"] is False and not d["actions"]["switch"]
             assert all({"id","label","unit","value"}<=set(m) and type(m["value"]) in (int,float) for m in d["metrics"])
         assert [d["id"] for d in req("devices",token=u)["devices"]]==[allowed]

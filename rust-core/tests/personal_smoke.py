@@ -226,7 +226,14 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/v1/device-order",{**payload,"order":["wifi:missing_test_device"]},mh,status=400)
         saved=req("/api/v1/device-order",payload,mh)[0]
         assert req("/api/device-order",headers=ah)[0]==saved
+        # Earlier ACL revocation must still be enforced by both audiences.
+        assert req("/api/v1/device-order",headers=vh)[0]["order"]==[]
+        assert req("/api/device-order",headers=wh)[0]["order"]==[]
+        # Explicitly restore only the original fixture grant for subsequent tests.
+        with sqlite3.connect(db) as c:
+            c.execute("INSERT INTO family_access(username,source,level) VALUES(?,?,'view')",(username,allowed))
         assert req("/api/v1/device-order",headers=vh)[0]["order"]==[allowed]
+        assert req("/api/device-order",headers=wh)[0]["order"]==[allowed]
         req("/api/v1/device-order",{**payload,"revision":saved["revision"]+1},mh,status=409)
         reset=req("/api/device-order",{"order":[],"revision":saved["revision"]},ah)[0]
         assert req("/api/v1/device-order",headers=mh)[0]==reset
