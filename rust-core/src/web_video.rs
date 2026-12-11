@@ -37,14 +37,18 @@ fn client()->std::result::Result<reqwest::blocking::Client,ApiError>{
 struct Window{after:i64,before:i64}
 fn valid_time(t:i64)->bool{(946684800..=jiff::Timestamp::now().as_second().saturating_add(86400)).contains(&t)}
 fn valid_window(q:&Window)->bool{valid_time(q.after)&&valid_time(q.before)&&q.before>q.after&&q.before-q.after<=90000}
+fn archive_interval(start:f64,end:f64,after:i64,before:i64)->bool{
+ start.is_finite()&&end.is_finite()&&end>start&&end-start<=120.0&&start<before as f64&&end>after as f64
+}
 fn timeline(raw:&Value,q:&Window)->Option<Value>{
  let rows=raw.as_array()?;if rows.len()>12000{return None}
  let mut result=Vec::new();
  for row in rows{
   let start=row.get("start_time")?.as_f64()?;let end=row.get("end_time")?.as_f64()?;
-  if !start.is_finite()||!end.is_finite()||end<=start||end-start>120.0||!valid_time(start.floor() as i64)||start>q.before as f64||end<q.after as f64{continue}
+  if !archive_interval(start,end,q.after,q.before)||!valid_time(start.floor() as i64){continue}
   result.push(json!({"start":start,"end":end,"file":start.floor() as i64,"motion":row.get("motion").and_then(Value::as_u64).unwrap_or(0)>0}));
  }
+ result.sort_by(|a,b|a["start"].as_f64().unwrap().total_cmp(&b["start"].as_f64().unwrap()));
  Some(json!({"segments":result}))
 }
 async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{
@@ -188,6 +192,7 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
+fn storage_warning(pct:u64)->&'static str{if pct>=95{"critical"}else if pct>=85{"high"}else{"ok"}}
 async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
  work(app,move|a,db|{
   if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
@@ -200,13 +205,39 @@ async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
   let free=s.f_bavail.checked_mul(s.f_frsize).ok_or_else(unavailable)?;
   let used=total.saturating_sub(s.f_bfree.checked_mul(s.f_frsize).ok_or_else(unavailable)?);
   let usable=used.saturating_add(free);let pct=if usable>0{(u128::from(used)*100/u128::from(usable)) as u64}else{0};
-  Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":if pct>=95{"critical"}else if pct>=85{"high"}else{"ok"}})))
+  Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":storage_warning(pct)})))
  }).await
 }
 pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}
+ #[test]fn archive_interval_boundaries(){
+  assert!(!archive_interval(90.0,100.0,100,200));
+  assert!(!archive_interval(200.0,210.0,100,200));
+  assert!(archive_interval(99.5,100.5,100,200));
+  assert!(archive_interval(199.5,200.5,100,200));
+  assert!(!archive_interval(f64::NAN,150.0,100,200));
+  assert!(!archive_interval(120.0,120.0,100,200));
+  assert!(!archive_interval(100.0,221.0,100,300));
+ }
+ #[test]fn archive_projection_order_and_edges(){
+  let q=Window{after:1577836800,before:1577836900};
+  let v=json!([
+   {"start_time":1577836900,"end_time":1577836910},
+   {"start_time":1577836895,"end_time":1577836905},
+   {"start_time":1577836790,"end_time":1577836800},
+   {"start_time":1577836805,"end_time":1577836815}
+  ]);
+  let r=timeline(&v,&q).unwrap();
+  let rows=r["segments"].as_array().unwrap();
+  assert_eq!(rows.len(),2);
+  assert_eq!(rows[0]["file"],1577836805);
+  assert_eq!(rows[1]["file"],1577836895);
+ }
+ #[test]fn archive_storage_warning_thresholds(){
+  for (pct,expected) in [(0,"ok"),(84,"ok"),(85,"high"),(94,"high"),(95,"critical"),(100,"critical")]{assert_eq!(storage_warning(pct),expected)}
+ }
  #[test]fn bounded_projection(){let q=Window{after:1577836800,before:1577836900};let v=json!([{"start_time":1577836835,"end_time":1577836845.1,"motion":1,"id":"secret","path":"/private"}]);let r=timeline(&v,&q).unwrap();assert_eq!(r["segments"][0]["file"],1577836835);assert!(!r.to_string().contains("secret"));assert!(valid_window(&q));assert!(!valid_window(&Window{after:1577836800,before:1577936800}));}
 }
 

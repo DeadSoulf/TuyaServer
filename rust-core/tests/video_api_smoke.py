@@ -7,6 +7,7 @@ binary,ui=map(lambda p:pathlib.Path(p).resolve(),sys.argv[1:3])
 camera="fixture_cam"
 now=int(time.time())-60
 segment=b"\x00\x00\x00\x18ftyp"+b"0"*1016
+sub_segment=b"\x00\x00\x00\x18ftyp"+b"1"*1016
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     def reply(self,code,body,content_type="application/json",headers=None):
@@ -27,7 +28,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(5);opcode,data=read_frame(self.rfile);assert opcode==1
             assert json.loads(data)["type"]=="mse"
             self.wfile.write(frame(1,b'{"type":"mse","value":"video/mp4; codecs=\\"avc1.640029\\""}'))
-            self.wfile.write(frame(2,segment));self.wfile.flush()
+            self.wfile.write(frame(2,sub_segment if self.path.endswith("_sub") else segment));self.wfile.flush()
             self.close_connection=True
         else:self.reply(404,b"{}")
     def log_message(self,*args):pass
@@ -77,7 +78,7 @@ try:
                         while f.readline() not in (b"\r\n",b""):pass
                         if expect==101:
                             op,d=read_frame(f);assert op==1 and json.loads(d)["type"]=="mse"
-                            op,d=read_frame(f);assert op==2 and d==segment
+                            op,d=read_frame(f);assert op==2 and d==(sub_segment if stream=="sub" else segment)
             try:
                 for _ in range(60):
                     try:req("/api/health");break
@@ -94,6 +95,9 @@ try:
                 req(route,code=401)
                 req(f"/api/video/{camera}/compatible/{now}",code=401)
                 ws("https://example.invalid",cookie,403);ws(url,None,401);ws(url,cookie,101);ws(url,cookie,101,"sub");ws(url,cookie,400,"invalid")
+                with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
+                    c.execute("UPDATE camera_registry SET sub_path='' WHERE id=?",(camera,))
+                ws(url,cookie,404,"sub");ws(url,cookie,101,"main")
                 print("VIDEO API PASS: archive timeline, range, admin-only camera registry, Origin, fixed MSE handshake and binary relay")
             finally:
                 proc.terminate()
