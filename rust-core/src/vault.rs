@@ -37,7 +37,7 @@ impl Vault {
             let mut rows=q.query([])?;
             while let Some(row)=rows.next()?{
                 let _=self.camera_secret(&row.get::<_,Vec<u8>>(0)?)?;
-                for i in [1,2]{let path:String=row.get(i)?;if let Some(token)=path.strip_prefix("onvif:"){let _=self.camera_secret(token.as_bytes())?;}}
+                for i in [1,2]{let path:String=row.get(i)?;if let Some(token)=path.strip_prefix("onvif:").or_else(||path.strip_prefix("path:")){let _=self.camera_secret(token.as_bytes())?;}}
             }
         }
         Ok(count)

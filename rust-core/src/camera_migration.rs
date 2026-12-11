@@ -11,13 +11,17 @@ fn private(p:&Path)->Result<()>{
 }
 fn valid_path(p:&str)->bool{p.starts_with('/')&&!p.starts_with("//")&&p.len()<=512&&p.bytes().all(|b|b.is_ascii_alphanumeric()||b"/-_.~?&=+%:,$;".contains(&b))}
 fn path(src:&Vault,dst:&Vault,p:&str,address:&str,port:u16)->Result<String>{
- if let Some(t)=p.strip_prefix("onvif:"){
+ if p.is_empty(){return Ok(String::new())}
+ if let Some((prefix,kind,t))=p.strip_prefix("onvif:").map(|t|("onvif:","onvif-path-v1",t)).or_else(||p.strip_prefix("path:").map(|t|("path:","camera-path-v1",t))){
   let clear=src.camera_secret(t.as_bytes())?;
   let value:serde_json::Value=serde_json::from_slice(&clear).map_err(|_|anyhow::anyhow!("invalid sealed path"))?;
-  if value["kind"]!="onvif-path-v1"||value["address"]!=address||value["port"]!=port||!value["path"].as_str().is_some_and(valid_path){bail!("sealed path identity mismatch")}
-  Ok(format!("onvif:{}",String::from_utf8(dst.encrypt_camera(&clear)?)?))
+  if value["kind"]!=kind||value["address"]!=address||value["port"]!=port||!value["path"].as_str().is_some_and(valid_path){bail!("sealed path identity mismatch")}
+  return Ok(format!("{}{}",prefix,String::from_utf8(dst.encrypt_camera(&clear)?)?))
  }
- else{if !p.is_empty()&&!valid_path(p){bail!("invalid camera path")};Ok(p.to_owned())}
+ if !valid_path(p){bail!("invalid camera path")}
+ let value=serde_json::json!({"kind":"camera-path-v1","address":address,"port":port,"path":p});
+ let clear=zeroize::Zeroizing::new(serde_json::to_vec(&value)?);
+ Ok(format!("path:{}",String::from_utf8(dst.encrypt_camera(&clear)?)?))
 }
 pub fn migrate(source:&Path,target:&Path)->Result<usize>{
  private(source)?;private(target)?;
@@ -76,6 +80,30 @@ mod tests{
   let db=dir.join("tuyaserver.sqlite3");
   fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&db).unwrap();
   let c=Connection::open(&db).unwrap();c.pragma_update(None,"user_version",crate::storage::SCHEMA_VERSION).unwrap();c.execute_batch(TABLE).unwrap();db
+ }
+ #[test]fn migration_seals_legacy_and_rekeys_new_format(){
+  let base=std::env::temp_dir().join(format!("tuya-camera-path-migrate-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  fs::DirBuilder::new().mode(0o700).create(&base).unwrap();let _cleanup=Cleanup(base.clone());
+  fixture(&base.join("a"));fixture(&base.join("b"));
+  let src=Vault::open(&base.join("a/master.key")).unwrap();let dst=Vault::open(&base.join("b/master.key")).unwrap();
+  let legacy="/synthetic_fixture/stream?pass=synthetic_token";
+  let sealed=path(&src,&dst,legacy,"192.168.100.10",554).unwrap();assert!(sealed.starts_with("path:"));assert!(!sealed.contains("synthetic"));
+  let clear=dst.camera_secret(sealed.strip_prefix("path:").unwrap().as_bytes()).unwrap();let value:serde_json::Value=serde_json::from_slice(&clear).unwrap();assert_eq!(value["path"],legacy);assert_eq!(value["kind"],"camera-path-v1");
+  assert!(src.camera_secret(sealed.strip_prefix("path:").unwrap().as_bytes()).is_err());
+  assert!(path(&dst,&src,&sealed,"192.168.100.11",554).is_err());
+  let rekeyed=path(&dst,&src,&sealed,"192.168.100.10",554).unwrap();assert_ne!(sealed,rekeyed);assert!(src.camera_secret(rekeyed.strip_prefix("path:").unwrap().as_bytes()).is_ok());
+  assert_eq!(path(&src,&dst,"","192.168.100.10",554).unwrap(),"");
+ }
+ #[test]fn migration_collision_rolls_back_prior_rows(){
+  let base=std::env::temp_dir().join(format!("tuya-camera-migration-rollback-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  fs::DirBuilder::new().mode(0o700).create(&base).unwrap();let _cleanup=Cleanup(base.clone());
+  let a=fixture(&base.join("a"));let b=fixture(&base.join("b"));let src=Vault::open(&base.join("a/master.key")).unwrap();let dst=Vault::open(&base.join("b/master.key")).unwrap();
+  let cred=br#"{"username":"","password":""}"#;let one="cam_00000000000000000000000000000001";let two="cam_00000000000000000000000000000002";
+  let from=Connection::open(&a).unwrap();for id in [one,two]{from.execute("INSERT INTO camera_registry VALUES(?,1,'fixture','192.168.100.10',554,'/legacy?pass=synthetic','',?,1,'continuous',30,0,1)",params![id,src.encrypt_camera(cred).unwrap()]).unwrap();}
+  let to=Connection::open(&b).unwrap();to.execute("INSERT INTO camera_registry VALUES(?,1,'existing','192.168.100.10',554,'/existing','',?,1,'off',30,0,1)",params![two,dst.encrypt_camera(cred).unwrap()]).unwrap();
+  assert!(migrate(&a,&b).is_err());
+  assert_eq!(to.query_row("SELECT count(*) FROM camera_registry",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+  assert_eq!(to.query_row("SELECT id FROM camera_registry",[],|r|r.get::<_,String>(0)).unwrap(),two);
  }
  #[test]fn migrate_rekeys_paths_and_credentials_without_overwriting(){
   let base=std::env::temp_dir().join(format!("tuya-camera-migration-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

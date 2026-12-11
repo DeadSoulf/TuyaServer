@@ -25,6 +25,7 @@ fn options(c:&Connection,r:&mut Row)->Result<()>{
  Ok(())
 }
 fn transport_ok(t:&str)->bool{matches!(t,"rtsp_tcp"|"rtsp_udp"|"http_mjpeg"|"http_flv"|"rtmp")}
+fn paths_match_transport(t:&str,main:&str,sub:&str)->bool{t.starts_with("rtsp_")||!main.starts_with("onvif:")&&!sub.starts_with("onvif:")}
 fn scheme(t:&str)->&str{match t{"http_mjpeg"|"http_flv"=>"http","rtmp"=>"rtmp",_=>"rtsp"}}
 fn preset(t:&str)->&str{match t{"rtsp_udp"=>"preset-rtsp-udp","http_mjpeg"=>"preset-http-mjpeg-generic","http_flv"=>"preset-http-reolink","rtmp"=>"preset-rtmp-generic",_=>"preset-rtsp-generic"}}
 fn id_ok(id:&str)->bool{id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
@@ -36,6 +37,12 @@ struct SealedPath{kind:String,address:String,port:u16,path:String}
 fn plain_path(p:&str)->bool{
  let l=p.to_ascii_lowercase();path_ok(p)&&!["password","passwd","pwd=","user=","username","token=","auth=","secret=","key="].iter().any(|k|l.contains(k))&&!l.contains('%')
 }
+fn sealed_camera_path(v:&Vault,address:&str,port:u16,path:&str)->std::result::Result<String,ApiError>{
+ if !path_ok(path){return Err(invalid())}
+ let value=SealedPath{kind:"camera-path-v1".into(),address:address.into(),port,path:path.into()};
+ let raw=zeroize::Zeroizing::new(serde_json::to_vec(&value).map_err(internal)?);
+ Ok(format!("path:{}",String::from_utf8(v.encrypt_camera(&raw).map_err(internal)?).map_err(internal)?))
+}
 fn seal_path(app:&App,address:&str,port:u16,path:&str)->std::result::Result<String,ApiError>{
  if !path_ok(path){return Err(invalid())}
  let value=SealedPath{kind:"onvif-path-v1".into(),address:address.into(),port,path:path.into()};
@@ -44,15 +51,33 @@ fn seal_path(app:&App,address:&str,port:u16,path:&str)->std::result::Result<Stri
  Ok(format!("onvif:{}",String::from_utf8(token).map_err(internal)?))
 }
 fn resolve_path(app:&App,address:&str,port:u16,path:&str)->std::result::Result<zeroize::Zeroizing<String>,ApiError>{
- if let Some(token)=path.strip_prefix("onvif:"){
+ resolve_path_with_vault(&vault(app)?,address,port,path)
+}
+fn resolve_path_with_vault(v:&Vault,address:&str,port:u16,path:&str)->std::result::Result<zeroize::Zeroizing<String>,ApiError>{
+ if let Some((kind,token))=path.strip_prefix("onvif:").map(|t|("onvif-path-v1",t)).or_else(||path.strip_prefix("path:").map(|t|("camera-path-v1",t))){
   if token.len()>4096{return Err(invalid())}
-  let raw=vault(app)?.camera_secret(token.as_bytes()).map_err(|_|invalid())?;
+  let raw=v.camera_secret(token.as_bytes()).map_err(|_|invalid())?;
   let p:SealedPath=serde_json::from_slice(&raw).map_err(|_|invalid())?;
-  if p.kind!="onvif-path-v1"||p.address!=address||p.port!=port||!path_ok(&p.path){return Err(invalid())}
+  if p.kind!=kind||p.address!=address||p.port!=port||!path_ok(&p.path){return Err(invalid())}
   return Ok(zeroize::Zeroizing::new(p.path.clone()))
  }
  if !plain_path(path){return Err(invalid())}
  Ok(zeroize::Zeroizing::new(path.to_owned()))
+}
+fn prepare_path(v:&Vault,address:&str,port:u16,input:&str,old:Option<&Row>,prior:Option<&str>)->std::result::Result<String,ApiError>{
+ if input.is_empty(){return Ok(String::new())}
+ if input.starts_with("path:"){return Err(invalid())}
+ let selected=if input=="stored:"{
+  old.filter(|r|r.address==address&&r.port==port).ok_or_else(invalid)?;
+  prior.filter(|p|!p.is_empty()).ok_or_else(invalid)?
+ }else{input};
+ if input!="stored:"&&!selected.starts_with("onvif:"){
+  if !path_ok(selected)||selected.contains('%'){return Err(invalid())}
+  return sealed_camera_path(v,address,port,selected)
+ }
+ let clear=resolve_path_with_vault(v,address,port,selected)?;
+ if selected.starts_with("onvif:"){return Ok(selected.to_owned())}
+ sealed_camera_path(v,address,port,&clear)
 }
 fn credentials(s:&Secret)->bool{s.username.len()<=128&&s.password.len()<=256&&!s.username.chars().any(char::is_control)&&!s.password.chars().any(char::is_control)&&(s.password.is_empty()||!s.username.is_empty())}
 fn encoded(s:&str)->String{let mut out=String::new();for b in s.bytes(){if b.is_ascii_alphanumeric()||b"-._~".contains(&b){out.push(b as char)}else{out.push_str(&format!("%{b:02X}"))}}out}
@@ -65,7 +90,7 @@ fn exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FR
 fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?,transport:"rtsp_tcp".into(),detect_objects:false})}
 const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabled,mode,days,archived,saved_revision FROM camera_registry";
 fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}let mut found=c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?;if let Some(r)=found.as_mut(){options(c,r)?;}Ok(found)}
-fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":r.main_path,"sub_path":r.sub_path,"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
+fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
 fn list(c:&Connection)->ApiResult{
  let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{let mut r=r.map_err(internal)?;options(c,&mut r).map_err(internal)?;rows.push(public(&r));}}
@@ -77,15 +102,20 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
  let nets=super::registry::networks().map_err(|_|invalid())?;
  let name=b.name.trim();if name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!address_ok(&b.address,&nets)||b.port==0||!matches!(b.mode.as_str(),"off"|"continuous"|"motion")||!(1..=365).contains(&b.days)||b.revision<0{return Err(invalid())}
- let _=resolve_path(app,&b.address,b.port,&b.main_path)?;if !b.sub_path.is_empty(){let _=resolve_path(app,&b.address,b.port,&b.sub_path)?;}
  c.execute_batch(TABLE).map_err(internal)?;
  let old=if b.id.is_empty(){if b.revision!=0{return Err(conflict())}if c.query_row("SELECT count(*) FROM camera_registry",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=128{return Err(conflict())}None}else{if !id_ok(&b.id){return Err(invalid())}let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if r.revision!=b.revision{return Err(conflict())}Some(r)};
  let id=if old.is_some(){b.id.clone()}else{new_id()?};
  let transport=b.transport.take().unwrap_or_else(||old.as_ref().map(|r|r.transport.clone()).unwrap_or_else(||"rtsp_tcp".into()));
  let detect=b.detect_objects.unwrap_or_else(||old.as_ref().is_some_and(|r|r.detect_objects));
  if !transport_ok(&transport){return Err(invalid())}
+ // stored: is a per-field reference, valid only for this unchanged camera identity.
+ // Never accept internal path: tokens from clients.
+ let path_vault=vault(app)?;
+ let main_path=prepare_path(&path_vault,&b.address,b.port,&b.main_path,old.as_ref(),old.as_ref().map(|r|r.main_path.as_str()))?;
+ let sub_path=prepare_path(&path_vault,&b.address,b.port,&b.sub_path,old.as_ref(),old.as_ref().map(|r|r.sub_path.as_str()))?;
+ if main_path.is_empty(){return Err(invalid())}
  // ONVIF tokens describe RTSP, not other protocols.
- if !transport.starts_with("rtsp_")&&(b.main_path.starts_with("onvif:")||b.sub_path.starts_with("onvif:")){return Err(invalid())}
+ if !paths_match_transport(&transport,&main_path,&sub_path){return Err(invalid())}
 
  let token=match (b.username.take(),b.password.take()){
  (Some(username),Some(password))=>{let s=Secret{username,password};if !credentials(&s){return Err(invalid())}let raw=zeroize::Zeroizing::new(serde_json::to_vec(&s).map_err(internal)?);vault(app)?.encrypt_camera(&raw).map_err(internal)?},
@@ -94,7 +124,7 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  _=>return Err(invalid())
  };
  let rev=b.revision.checked_add(1).ok_or_else(invalid)?;
- c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,b.main_path,b.sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
+ c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,main_path,sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
  c.execute_batch(OPTIONS).map_err(internal)?;
  c.execute("INSERT INTO camera_options(id,transport,detect_objects) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET transport=excluded.transport,detect_objects=excluded.detect_objects",params![id,transport,detect]).map_err(internal)?;
  Ok(Json(public(&get_row(c,&id).map_err(internal)?.ok_or_else(conflict)?)))
@@ -194,6 +224,43 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/probe",
    assert!(transport_ok(t));
   }
   assert!(!transport_ok("file"));assert!(!transport_ok("exec"));
+ }
+ #[test]fn legacy_projection_never_returns_path(){
+  let mut r=fixture();r.main_path="/stream?pass=synthetic_fixture".into();r.sub_path="/hidden/synthetic_token".into();
+  let v=public(&r);assert_eq!(v["main_path"],"stored:");assert_eq!(v["sub_path"],"stored:");assert!(!v.to_string().contains("synthetic"));
+  r.sub_path.clear();let v=public(&r);assert_eq!(v["sub_path"],"");assert_eq!(v["has_substream"],false);
+ }
+ #[test]fn stored_paths_are_encrypted_and_bound_to_camera(){
+  use std::{fs,io::Write,os::unix::fs::OpenOptionsExt};
+  let dir=std::env::temp_dir().join(format!("tuya-camera-path-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  fs::create_dir(&dir).unwrap();let key=dir.join("master.key");fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&key).unwrap().write_all(fernet::Fernet::generate_key().as_bytes()).unwrap();
+  let v=Vault::open(&key).unwrap();for path in ["/stream?pass=synthetic_fixture","/synthetic_fixture/stream","/cam/realmonitor?channel=1&subtype=0"]{
+   let sealed=sealed_camera_path(&v,"192.168.100.10",554,path).ok().unwrap();assert!(sealed.starts_with("path:"));assert!(!sealed.contains("synthetic_fixture"));
+   assert_eq!(resolve_path_with_vault(&v,"192.168.100.10",554,&sealed).ok().unwrap().as_str(),path);
+   assert!(resolve_path_with_vault(&v,"192.168.100.11",554,&sealed).is_err());assert!(resolve_path_with_vault(&v,"192.168.100.10",555,&sealed).is_err());
+  }
+  let discovered=SealedPath{kind:"onvif-path-v1".into(),address:"192.168.100.10".into(),port:554,path:"/onvif?token=synthetic".into()};
+  let raw=zeroize::Zeroizing::new(serde_json::to_vec(&discovered).unwrap());
+  let onvif=format!("onvif:{}",String::from_utf8(v.encrypt_camera(&raw).unwrap()).unwrap());
+  assert_eq!(resolve_path_with_vault(&v,"192.168.100.10",554,&onvif).ok().unwrap().as_str(),discovered.path);
+  assert_eq!(prepare_path(&v,"192.168.100.10",554,&onvif,None,None).ok().unwrap(),onvif);
+  assert!(paths_match_transport("rtsp_tcp",&onvif,""));assert!(!paths_match_transport("http_mjpeg",&onvif,""));
+  let mut c=fixture();c.main_path=resolve_path_with_vault(&v,"192.168.100.10",554,&onvif).ok().unwrap().to_string();c.sub_path.clear();
+  let cfg=config(&c,&Secret{username:String::new(),password:String::new()});assert!(cfg["config_data"]["cameras"][&c.id]["ffmpeg"]["inputs"][0]["path"].as_str().unwrap().ends_with(&discovered.path));
+  assert!(resolve_path_with_vault(&v,"192.168.100.10",554,"path:forged").is_err());
+  assert!(prepare_path(&v,"192.168.100.10",554,"/encoded%2Fpath",None,None).is_err());
+  let token=prepare_path(&v,"192.168.100.10",554,"/stream?token=synthetic",None,None).ok().unwrap();assert!(!token.contains("synthetic"));
+  let mut old=fixture();old.address="192.168.100.10".into();old.main_path="/legacy?pass=synthetic_fixture".into();old.sub_path.clear();
+  let kept=prepare_path(&v,&old.address,old.port,"stored:",Some(&old),Some(&old.main_path)).ok().unwrap();
+  assert!(!kept.contains("synthetic"));assert_eq!(resolve_path_with_vault(&v,&old.address,old.port,&kept).ok().unwrap().as_str(),old.main_path);
+  assert!(prepare_path(&v,"192.168.100.11",old.port,"stored:",Some(&old),Some(&old.main_path)).is_err());
+  assert!(prepare_path(&v,&old.address,555,"stored:",Some(&old),Some(&old.main_path)).is_err());
+  assert!(prepare_path(&v,&old.address,old.port,"stored:",None,None).is_err());
+  assert!(prepare_path(&v,&old.address,old.port,"stored:",Some(&old),Some(&old.sub_path)).is_err());
+  assert!(prepare_path(&v,&old.address,old.port,&kept,Some(&old),Some(&old.main_path)).is_err());
+  assert_eq!(prepare_path(&v,&old.address,old.port,"",Some(&old),Some(&old.sub_path)).ok().unwrap(),"");
+
+  fs::remove_dir_all(dir).unwrap();
  }
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }
