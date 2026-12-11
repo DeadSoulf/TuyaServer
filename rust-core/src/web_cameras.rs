@@ -68,6 +68,7 @@ fn config(r:&Row,s:&Secret)->Value{
  json!({"requires_restart":1,"config_data":{"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
 }
 fn client()->std::result::Result<(reqwest::blocking::Client,u16),ApiError>{
+ let _=rustls::crypto::ring::default_provider().install_default();
  let port=std::env::var("TUYA_FRIGATE_PORT").ok().and_then(|s|s.parse::<u16>().ok()).filter(|p|*p>=1024).ok_or_else(upstream)?;
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(15)).build().map_err(|_|upstream())?;
  Ok((c,port))
@@ -125,4 +126,3 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras",get(we
  #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(cam["ffmpeg"]["inputs"][0]["path"],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }
-

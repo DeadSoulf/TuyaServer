@@ -9,6 +9,7 @@ fn camera_id(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_as
 fn jpeg(data:&[u8])->bool{data.len()>=4&&data.len()<=MAX_FRAME&&data.starts_with(&[0xff,0xd8])&&data.ends_with(&[0xff,0xd9])}
 pub(crate) enum FrameError{Invalid,Disabled,Busy,Unavailable}
 pub(crate) fn frame(production:bool,id:&str)->Result<Vec<u8>,FrameError>{
+    let _=rustls::crypto::ring::default_provider().install_default();
     if !camera_id(id){return Err(FrameError::Invalid)}
     if !production{return Err(FrameError::Disabled)}
     let port=std::env::var("TUYA_FRIGATE_PORT").ok().and_then(|s|port(&s)).ok_or(FrameError::Disabled)?;
@@ -42,6 +43,7 @@ fn version(raw:&[u8])->Option<String>{
     Some(s.to_owned())
 }
 pub(crate) fn probe(production:bool)->Value{
+    let _=rustls::crypto::ring::default_provider().install_default();
     if !production{return result("preview_disabled",None,vec![])}
     let raw=match std::env::var("TUYA_FRIGATE_PORT"){Ok(v)=>v,Err(std::env::VarError::NotPresent)=>return result("not_configured",None,vec![]),Err(_)=>return result("config_invalid",None,vec![])};
     let Some(port)=port(&raw)else{return result("config_invalid",None,vec![])};
