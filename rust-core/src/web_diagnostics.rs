@@ -4,7 +4,7 @@ use crate::{cache::{Cache,Identity,Observation},control::Network,vault::Vault,tu
 use rusqlite::params;
 use std::{net::Ipv4Addr,path::PathBuf,sync::Arc};
 pub(in crate::http) struct Diagnostics{pub key:PathBuf,pub networks:Vec<Network>,pub serial:Arc<crate::controller_lock::Controller>}
-#[derive(Clone,Copy)]enum Mode{Status,Preflight,Factory,Gateway,Child}
+#[derive(Clone,Copy)]enum Mode{Status,Preflight,Factory,Child}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Child{cid:String}
 fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректное устройство")}
 fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Нет подтверждённого ответа устройства")}
@@ -101,7 +101,7 @@ async fn read(app:Shared,h:HeaderMap,did:String,cid:Option<String>,mode:Mode)->A
         let Some((address,version,encrypted,category,model,product))=row else{return Err(bad())};
         let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
         if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
-        if (matches!(mode,Mode::Gateway|Mode::Child))!=(category=="wg2"){return Err(bad())}
+        if (matches!(mode,Mode::Child))!=(category=="wg2"){return Err(bad())}
         let relay_dp=match(model.as_str(),product.as_str(),category.as_str()){
             ("TO-Q-SY1-JWT","jdj6ccklup7btq3a",_)=>Some("1"),
             ("TO-Q-SYS-JWT","npz3qtdolailwnw3","dlq")=>Some("16"),_=>None
@@ -117,12 +117,6 @@ async fn read(app:Shared,h:HeaderMap,did:String,cid:Option<String>,mode:Mode)->A
         }else{None};
         let vault=Vault::open(&diag.key).map_err(internal)?;let key=vault.local_key(&encrypted).map_err(|_|unavailable())?;
         let mut cache=Cache::open(&app.db).map_err(internal)?;
-        if matches!(mode,Mode::Gateway){
-            return match read_gateway(addr,&version,key){
-                Ok(nodes)=>{if !cache.apply(&id,Observation::Gateway(&nodes)).map_err(internal)?{return Err(busy())}Ok(Json(json!({"found":nodes.len(),"online":nodes.values().filter(|v|**v).count()})))},
-                Err(_)=>{cache.apply(&id,Observation::GatewayFailed).map_err(internal)?;Err(unavailable())}
-            }
-        }
         let result=read_sample(addr,&version,key,cid.as_deref());
         if let Some((n,cat,prod))=child{
             let is_diagnostic=diagnostic_kind(&cat,&prod).is_some();
@@ -157,7 +151,37 @@ async fn read(app:Shared,h:HeaderMap,did:String,cid:Option<String>,mode:Mode)->A
 async fn status(State(a):State<Shared>,h:HeaderMap,axum::extract::Path(d):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{read(a,h,d,None,Mode::Status).await}
 async fn preflight(State(a):State<Shared>,h:HeaderMap,axum::extract::Path(d):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{read(a,h,d,None,Mode::Preflight).await}
 async fn factory_read(State(a):State<Shared>,h:HeaderMap,axum::extract::Path(d):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{read(a,h,d,None,Mode::Factory).await}
-async fn gateway(State(a):State<Shared>,h:HeaderMap,axum::extract::Path(d):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{read(a,h,d,None,Mode::Gateway).await}
+/// Enumerate children already joined to an authenticated gateway. No permit-join
+/// or control command, no inferred profile, and no new control grants.
+pub(in crate::http) fn refresh_gateway(app:&App,c:&Connection,did:&str,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+    if !mobile::source_valid(&format!("wifi:{did}")){return Err(bad())}
+    let Some(diag)=&app.diagnostics else{return Err(denied())};
+    let _guard=diag.serial.try_lock().map_err(|_|busy())?;
+    if !authorized()?{return Err(denied())}
+    let row:Option<(String,String,Vec<u8>,String,String)>=c.query_row("SELECT address,version,local_key,COALESCE(model,''),COALESCE(product,'') FROM devices WHERE id=?1 AND category='wg2' AND address IS NOT NULL AND local_key IS NOT NULL AND version IN ('3.4','3.5')",[did],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(internal)?;
+    let Some((address,version,encrypted,model,product))=row else{return Err(bad())};
+    let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
+    if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
+    let identity=Identity{did,address:&address,version:&version,encrypted:&encrypted,category:"wg2",model:&model,product:&product};
+    let key=Vault::open(&diag.key).map_err(internal)?.local_key(&encrypted).map_err(|_|unavailable())?;
+    let result=read_gateway(addr,&version,key);
+    if !authorized()?{return Err(denied())}
+    let mut cache=Cache::open(&app.db).map_err(internal)?;
+    match result{
+        Ok(nodes)=>{
+            if !cache.apply(&identity,Observation::Gateway(&nodes)).map_err(internal)?{return Err(busy())}
+            Ok(Json(json!({"found":nodes.len(),"online":nodes.values().filter(|v|**v).count(),"pairing_enabled":false,"profile_inferred":false})))
+        },
+        Err(_)=>{cache.apply(&identity,Observation::GatewayFailed).map_err(internal)?;Err(unavailable())}
+    }
+}
+async fn gateway(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):axum::extract::Path<String>,Json(_):Json<Empty>)->ApiResult{
+    work(app,move|app,db|{
+        let c=db.connection();let u=principal(app,c,&h)?.ok_or_else(unauth)?;
+        if u.role!="admin"{return Err(denied())}
+        refresh_gateway(app,c,&did,||Ok(principal(app,c,&h)?.as_ref()==Some(&u)))
+    }).await
+}
 async fn child(State(a):State<Shared>,h:HeaderMap,axum::extract::Path(d):axum::extract::Path<String>,Json(b):Json<Child>)->ApiResult{read(a,h,d,Some(b.cid),Mode::Child).await}
 async fn observations(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{

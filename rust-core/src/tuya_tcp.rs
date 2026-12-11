@@ -160,7 +160,7 @@ fn parsed_dps(v:Version,bytes:&[u8],cid:Option<&str>)->Result<Value>{
     Ok(dps.clone())
 }
 #[path="tuya_tcp_probe.rs"] mod probe;
-pub(crate) use probe::{probe_read,read_sample,read_sys_sample,capture_scene,read_gateway,read_poll_reports};
+pub(crate) use probe::{probe_read,read_sample,read_sys_sample,capture_scene,read_gateway,read_poll_reports,listen_gateway_window,ListenerRetry};
 #[cfg(test)] use probe::{read_sys_session,scene_report,parse_gateway};
 
 /// Fresh authenticated session per operation in the isolated control pilot.

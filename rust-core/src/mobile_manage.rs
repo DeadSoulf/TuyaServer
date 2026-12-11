@@ -49,6 +49,16 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Emp
         Ok(Json(json!({"devices":rows,"verified":false})))
     }).await
 }
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct GatewayRefresh{gateway_id:String}
+async fn zigbee_refresh(State(app):State<Shared>,h:HeaderMap,Json(b):Json<GatewayRefresh>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?;
+    work(app,move|app,db|{
+        let c=db.connection();let u=principal(app,c,&t)?;
+        if u.role!="admin"{return Err(denied())}
+        web::diagnostics::refresh_gateway(app,c,&b.gateway_id,||Ok(principal(app,c,&t)?==u))
+    }).await
+}
 async fn esphome_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Empty>)->ApiResult{
     post_header(&h)?;let t=token(&h)?;
     work(app,move|app,db|{
@@ -121,6 +131,7 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/devices/scan",post(scan)).route("/api/v1/devices/add",post(device_add))
  .route("/api/v1/event-feed",get(event_feed))
  .route("/api/v1/event-queue",get(event_queue).post(queue_add))
+ .route("/api/v1/zigbee/refresh",post(zigbee_refresh))
  .route("/api/v1/esphome/discover",post(esphome_discover)).route("/api/v1/esphome/add",post(esphome_add))
  .route("/api/v1/alerts/save",post(alert_save)).route("/api/v1/alerts/toggle",post(alert_toggle)).route("/api/v1/alerts/remove",post(alert_remove)).route("/api/v1/alerts/ack",post(alert_ack))
  .route("/api/v1/compound-alerts/save",post(compound_save)).route("/api/v1/compound-alerts/toggle",post(compound_toggle)).route("/api/v1/compound-alerts/remove",post(compound_remove))

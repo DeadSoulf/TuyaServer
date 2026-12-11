@@ -125,6 +125,55 @@
             server.join().unwrap();
         }
     }
+    #[test]fn persistent_receiver_rejects_missing_heartbeat_ack(){
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+        let server=thread::spawn(move||{
+            let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+            assert_eq!(receive_request(&mut s,Version::V35,&KEY).command,9);
+            // An event is not an acknowledgement of heartbeat.
+            reply(&mut s,Version::V35,&KEY,4,8,br#"{"cid":"known","dps":{"10":24}}"#);
+            let mut b=[0;1];assert_eq!(s.read(&mut b).unwrap(),0);
+        });
+        let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp,version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+        let known=std::collections::BTreeSet::from(["known".into()]);let mut reports=vec![];
+        let error=probe::listen_window(&mut s,"fixture",&known,Instant::now()+Duration::from_secs(2),Duration::from_millis(100),|c,v|reports.push((c,v))).unwrap_err();
+        assert_eq!(error.to_string(),"heartbeat not acknowledged");assert_eq!(reports.len(),1);drop(s);server.join().unwrap();
+    }
+    #[test]fn listener_renegotiates_session_after_disconnection(){
+        for v in [Version::V34,Version::V35]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+            let server=thread::spawn(move||{
+                for i in 0..2{
+                    let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    let start=receive_request(&mut s,v,&KEY);assert_eq!(start.command,3);
+                    let remote=[9+i as u8;16];let mac=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&start.payload);
+                    let mut payload=remote.to_vec();payload.extend(mac.as_ref());
+                    reply(&mut s,v,&KEY,if v==Version::V34{0}else{start.sequence},4,&payload);
+                    let finish=receive_request(&mut s,v,&KEY);assert_eq!(finish.command,5);
+                    hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&remote,&finish.payload).unwrap();
+                    let mut session=[0;16];for j in 0..16{session[j]=remote[j]^start.payload[j]}
+                    if v==Version::V34{
+                        use aes::{Aes128,cipher::{BlockEncrypt,KeyInit,generic_array::GenericArray}};
+                        Aes128::new(GenericArray::from_slice(&KEY)).encrypt_block(GenericArray::from_mut_slice(&mut session));
+                    }else{
+                        use ring::aead;
+                        let k=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM,&KEY).unwrap());
+                        let _tag=k.seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key(start.payload[..12].try_into().unwrap()),aead::Aad::empty(),&mut session).unwrap();
+                    }
+                    assert_eq!(receive_request(&mut s,v,&session).command,9);
+                    reply(&mut s,v,&session,4,9,b"");
+                    let value=json!({"cid":"known","dps":{"10":24+i}});
+                    reply(&mut s,v,&session,5,8,&serde_json::to_vec(&value).unwrap());
+                    // Deliberate emulator disconnect. No command 13 is accepted.
+                }
+            });
+            let known=std::collections::BTreeSet::from(["known".into()]);let mut reports=vec![];
+            for _ in 0..2{
+                assert!(probe::listen_gateway_window(addr,if v==Version::V34{"3.4"}else{"3.5"},Zeroizing::new(KEY),"fixture",&known,||false,|c,p|reports.push((c,p))).is_err());
+            }
+            assert_eq!(reports,vec![("known".into(),json!({"10":24})),("known".into(),json!({"10":25}))]);server.join().unwrap();
+        }
+    }
     #[test]fn fresh_control_sends_once_and_accepts_authenticated_independent_ack(){
         for v in [Version::V34,Version::V35]{
             let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();

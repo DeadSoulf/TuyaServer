@@ -345,6 +345,7 @@ public final class MainActivity extends Activity {
   if(admin()&&tab==DEVICES){
    tools.addView(button("Поиск устройств в сети",()->scanDevices()));
    tools.addView(button("+ Добавить устройство",()->addDevice(null)));
+   tools.addView(button("Найти устройства Zigbee через шлюз",()->refreshZigbee()));
    tools.addView(button("Поиск ESPHome",()->scanEspHome()));
    tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
 
@@ -359,6 +360,26 @@ public final class MainActivity extends Activity {
   });tools.addView(f);results=vertical();content.addView(results);
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){search=s.toString();renderDeviceList();}public void afterTextChanged(Editable e){}});
   renderDeviceList();
+ }
+ void refreshZigbee(){
+  if(!admin()||busy||token==null)return;
+  ArrayList<String> ids=new ArrayList<>(),names=new ArrayList<>();
+  for(int i=0;i<devices.length();i++){
+   JSONObject d=devices.optJSONObject(i);if(d==null||!"gateway".equals(d.optString("kind")))continue;
+   String source=d.optString("id");if(!source.startsWith("wifi:"))continue;
+   ids.add(source.substring(5));names.add(d.optString("name"));
+  }
+  if(ids.isEmpty()){new AlertDialog.Builder(this).setTitle("Zigbee").setMessage("Нет зарегистрированных шлюзов. Сначала добавьте шлюз.").setPositiveButton("Закрыть",null).show();return;}
+  final int g=generation;
+  new AlertDialog.Builder(this).setTitle("Обновить список подключённых устройств").setItems(names.toArray(new String[0]),(d,w)->{
+   if(g!=generation||!admin()||busy||token==null)return;
+   try{
+    Api client=api;String t=token;JSONObject body=new JSONObject().put("gateway_id",ids.get(w));JSONObject[] out=new JSONObject[1];
+    request(()->out[0]=client.post("/zigbee/refresh",t,body),()->{
+     status.setText("Шлюз подтвердил "+out[0].optInt("found")+" устройств. Режим сопряжения не включался.");load();
+    },false);
+   }catch(JSONException e){status.setText("Некорректный шлюз");}
+  }).setNegativeButton("Отмена",null).show();
  }
  void scanEspHome(){
   if(!admin()||busy||token==null)return;Api client=api;String t=token;JSONObject[] out=new JSONObject[1];
@@ -668,7 +689,16 @@ public final class MainActivity extends Activity {
 
  void renderEvents(){JSONArray a=arr(extra,"events");LinearLayout c=card("Последние события");c.addView(button("История событий — следующая страница",()->replayEvents(false)));c.addView(button("История событий — сначала",()->replayEvents(true)));if(a.length()==0)caption(c,extra==null?"Загрузка…":"Нет событий");for(int i=0;i<a.length();i++){JSONObject e=a.optJSONObject(i);if(e!=null){caption(c,val(e,"ts"));c.addView(text(val(e,"message"),15,TEXT));}}}
  String mib(JSONObject o,String key){return o.isNull(key)||!o.has(key)?"Нет данных":String.format(java.util.Locale.ROOT,"%.1f MiB",o.optLong(key)/1048576.0);}
- void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");JSONObject host=obj(extra,"host");if(host.has("core_rss_bytes")){metric(c,"RAM ядра",mib(host,"core_rss_bytes"));metric(c,"Свободная RAM",mib(host,"memory_available_bytes"));metric(c,"Свободное место",mib(host,"filesystem_available_bytes"));metric(c,"Нагрузка (1 мин)",val(host,"load_average_1m"));metric(c,"Сеть RX / TX",mib(host,"network_rx_bytes")+" / "+mib(host,"network_tx_bytes"));}JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
+ void renderDiagnostics(){LinearLayout c=card("Диагностика сервера");if(extra==null){caption(c,"Загрузка…");return;}metric(c,"Версия",val(extra,"version"));metric(c,"База данных",val(extra,"database"));caption(c,extra.optBoolean("production")?"Рабочий сервер":"Тестовый режим");JSONObject host=obj(extra,"host");if(host.has("core_rss_bytes")){metric(c,"RAM ядра",mib(host,"core_rss_bytes"));metric(c,"Свободная RAM",mib(host,"memory_available_bytes"));metric(c,"Свободное место",mib(host,"filesystem_available_bytes"));metric(c,"Нагрузка (1 мин)",val(host,"load_average_1m"));metric(c,"Сеть RX / TX",mib(host,"network_rx_bytes")+" / "+mib(host,"network_tx_bytes"));}JSONArray history=arr(obj(extra,"host_history"),"points");
+ if(history.length()>0){
+  caption(c,"История ресурсов за 24 часа · шаг около 5 минут");
+  String[] keys={"cpu","ram","disk","rx","tx"},labels={"CPU, %","RAM, %","Диск, %","RX, KiB/s","TX, KiB/s"};
+  for(int i=0;i<keys.length;i++){
+   caption(c,labels[i]);ResourceTrendView graph=new ResourceTrendView(this,history,keys[i],labels[i],i<3);
+   c.addView(graph,new LinearLayout.LayoutParams(-1,dp(88)));
+  }
+ }
+JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
  void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
    caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
    c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)

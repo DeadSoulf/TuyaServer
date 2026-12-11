@@ -111,35 +111,36 @@ pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizin
     }
     Ok(reports)
 }
-/// Retry schedule used only by the persistent-connection emulator until
-/// physical hubs prove parallel-session compatibility. No live connection.
-#[cfg(test)]
-pub(super) struct ListenerRetry{delay:u64}
-#[cfg(test)]
+/// Retry schedule for the opt-in isolated diagnostic receiver.
+pub(crate) struct ListenerRetry{delay:u64}
 impl ListenerRetry{
-    pub(super) fn new()->Self{Self{delay:1}}
-    pub(super) fn failed(&mut self)->Duration{let d=self.delay;self.delay=(d*2).min(60);Duration::from_secs(d)}
-    pub(super) fn healthy(&mut self,elapsed:Duration){if elapsed>=Duration::from_secs(30){self.delay=1}}
+    pub(crate) fn new()->Self{Self{delay:1}}
+    pub(crate) fn failed(&mut self)->Duration{let d=self.delay;self.delay=(d*2).min(60);Duration::from_secs(d)}
+    pub(crate) fn healthy(&mut self,elapsed:Duration){if elapsed>=Duration::from_secs(30){self.delay=1}}
 }
 /// Experimental persistent diagnostic session. Not attached to the live
 /// scheduler: parallel session support on physical hubs is unverified.
 /// A timeout after frame start or any protocol error closes the session.
 #[cfg(test)]
-pub(super) fn listen_window(s:&mut Session,did:&str,known:&std::collections::BTreeSet<String>,end:Instant,heartbeat:Duration,mut emit:impl FnMut(String,Value))->Result<()>{
+pub(super) fn listen_window(s:&mut Session,did:&str,known:&std::collections::BTreeSet<String>,end:Instant,heartbeat:Duration,emit:impl FnMut(String,Value))->Result<()>{
+    listen_until(s,did,known,end,heartbeat,||false,emit)
+}
+fn listen_until(s:&mut Session,did:&str,known:&std::collections::BTreeSet<String>,end:Instant,heartbeat:Duration,stopped:impl Fn()->bool,mut emit:impl FnMut(String,Value))->Result<()>{
     if heartbeat.is_zero()||known.is_empty()||known.len()>1000{bail!("invalid diagnostic session")}
-    let mut due=Instant::now();let mut peer=None;let mut seen=std::collections::BTreeSet::new();
+    let mut due=Instant::now();let mut peer=None;let mut seen=std::collections::BTreeSet::new();let mut pending=false;let mut heartbeat_seen=std::collections::BTreeSet::new();
     let mut frames=0usize;
     loop{
         let now=Instant::now();
-        if now>=end{return Ok(())}
+        if stopped()||now>=end{return Ok(())}
         if frames>=256{bail!("diagnostic frame budget")}
         if now>=due{
+            if pending{bail!("heartbeat not acknowledged")}
             s.send(9,&serde_json::to_vec(&json!({"gwId":did,"devId":did}))?,false)?;
-            due=Instant::now()+heartbeat;
+            due=Instant::now()+heartbeat;pending=true;
         }
         let remaining=end.min(due).saturating_duration_since(Instant::now());
         if remaining.is_zero(){continue}
-        s.tcp.set_read_timeout(Some(remaining))?;
+        s.tcp.set_read_timeout(Some(remaining.min(Duration::from_millis(200))))?;
         let mut byte=[0;1];
         match s.tcp.peek(&mut byte){
             Ok(0)=>bail!("connection closed"),
@@ -152,11 +153,17 @@ pub(super) fn listen_window(s:&mut Session,did:&str,known:&std::collections::BTr
         if s.version==Version::V35&&peer.is_some_and(|p|f.sequence<=p){bail!("replayed scene frame")}
         peer=Some(f.sequence);
         match f.command{
-            9=>{},
+            9=>{if heartbeat_seen.insert(f.sequence){pending=false}},
             8=>{if seen.insert(f.sequence){if let Some((cid,dp))=scene_report(s.version,&f.payload,known){emit(cid,dp)}}},
             _=>bail!("unexpected diagnostic command")
         }
     }
+}
+pub(crate) fn listen_gateway_window(address:SocketAddr,version:&str,key:Zeroizing<[u8;16]>,did:&str,known:&std::collections::BTreeSet<String>,stopped:impl Fn()->bool,emit:impl FnMut(String,Value))->Result<()>{
+    let v=match version{"3.4"=>Version::V34,"3.5"=>Version::V35,_=>bail!("unsupported version")};
+    if stopped(){return Ok(())}
+    let mut s=Session::connect(address,v,key)?;
+    listen_until(&mut s,did,known,Instant::now()+Duration::from_secs(60),Duration::from_secs(10),stopped,emit)
 }
 pub(super) fn parse_gateway(bytes:&[u8])->Result<std::collections::BTreeMap<String,bool>>{
     let val:Value=serde_json::from_slice(bytes)?;

@@ -44,6 +44,7 @@ mod automation;
 mod event_feed;
 mod event_queue;
 mod tariff;
+mod zigbee_listener;
 mod host_metrics;
 mod scheduled;
 

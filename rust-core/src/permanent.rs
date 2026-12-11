@@ -100,6 +100,14 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
     let mut recovered=0u64;
     let(mut queue_at,mut queue_completed,mut queue_errors)=(None,0u64,0u64);
+    let(mut host_at,mut host_errors)=(None,0u64);
+    let listener_id=std::env::var("TUYA_EXPERIMENTAL_ZIGBEE_LISTENER_GATEWAY").ok().filter(|s|!s.is_empty());
+    if listener_id.as_ref().is_some_and(|id|!valid(id,false)||seconds==0||path.file_name().and_then(|p|p.to_str())!=Some("rust-pilot.sqlite")){
+        bail!("persistent Zigbee listener requires finite isolated pilot")
+    }
+    let mut listener:Option<crate::zigbee_listener::Listener>=None;
+    let mut listener_at=None;let mut listener_errors=0u64;
+
     let alerts=std::env::var("TUYA_RUST_ALERTS").as_deref()==Ok("1");
     let mut alert_at=None;let mut alert_events=0usize;let mut compound_errors=0u64;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
@@ -119,7 +127,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
             value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());value["zigbee_auto_reports"]=serde_json::json!(reports_recorded);value["zigbee_report_errors"]=serde_json::json!(report_errors);value["zigbee_auto_reports_enabled"]=serde_json::json!(auto_reports);value["compound_errors"]=serde_json::json!(compound_errors);
-            value["queue_completed"]=serde_json::json!(queue_completed);value["queue_errors"]=serde_json::json!(queue_errors);value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
+            value["host_history_errors"]=serde_json::json!(host_errors);value["zigbee_listener"]=listener.as_ref().map(|l|l.status()).unwrap_or(serde_json::json!({"enabled":false}));value["zigbee_listener_errors"]=serde_json::json!(listener_errors);value["queue_completed"]=serde_json::json!(queue_completed);value["queue_errors"]=serde_json::json!(queue_errors);value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
                 println!("{}",serde_json::json!({"kind":"poll_progress","metrics":value}));
@@ -134,6 +142,36 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             Err(std::sync::TryLockError::WouldBlock)=>{thread::sleep(Duration::from_millis(50));continue},
             Err(_)=>bail!("controller lock poisoned")
         };
+        if let Some(did)=&listener_id{
+            if listener_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
+                let next=targets.get(&format!("wifi:{did}")).filter(|e|e.job.kind==Kind::Gateway).and_then(|e|{
+                    let profiles=crate::scene_values::diagnostic_profiles(db.connection(),did).ok()?;
+                    if profiles.is_empty(){return None}
+                    Some(crate::zigbee_listener::Config{did:did.clone(),address:e.address,version:e.version.clone(),encrypted:e.encrypted.clone(),model:e.model.clone(),product:e.product.clone(),profiles})
+                });
+                if listener.as_ref().map(|l|&l.config)!=next.as_ref()||listener.as_ref().is_some_and(|l|!l.alive()){
+                    listener.take();
+                    if let Some(config)=next{
+                        match vault.local_key(&config.encrypted).and_then(|key|crate::zigbee_listener::Listener::start(config,key)){
+                            Ok(l)=>listener=Some(l),Err(_)=>listener_errors=listener_errors.saturating_add(1)
+                        }
+                    }
+                }
+                listener_at=Some(now);
+            }
+            if let Some(l)=&listener{
+                let e=&l.config;let address=e.address.to_string();
+                let id=Identity{did:&e.did,address:&address,version:&e.version,encrypted:&e.encrypted,category:"wg2",model:&e.model,product:&e.product};
+                let reports=l.drain();
+                if !reports.is_empty(){
+                    match cache.auto_reports(&id,&e.profiles,&reports){Ok(n)=>reports_recorded=reports_recorded.saturating_add(n as u64),Err(_)=>listener_errors=listener_errors.saturating_add(1)}
+                }
+            }
+        }
+        if host_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(300)){
+            if crate::host_metrics::record(cache.writer(),path).is_err(){host_errors=host_errors.saturating_add(1)}
+            host_at=Some(now);
+        }
         if queue_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             match crate::event_queue::drain(cache.writer(),jiff::Timestamp::now().as_second()){
                 Ok(n)=>queue_completed=queue_completed.saturating_add(n as u64),

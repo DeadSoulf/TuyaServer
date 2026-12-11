@@ -46,7 +46,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
             Read::Diagnostics=>{
                 let check:String=tx.query_row("PRAGMA quick_check(1)",[],|r|r.get(0)).map_err(internal)?;
                 let count:i64=tx.query_row("SELECT count(*) FROM devices",[],|r|r.get(0)).map_err(internal)?;
-                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"devices":count,"tinytuya":"Rust preview","mode":"local","networks":[],"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone())),"subsystems":crate::modules::status(&tx,app.live_since,jiff::Timestamp::now().as_second()).map_err(internal)?,"host":crate::host_metrics::snapshot(&app.db),"manual_read_enabled":app.diagnostics.is_some(),"settings_write_enabled":app.admin_write&&app.writes_allowed()})
+                json!({"version":env!("CARGO_PKG_VERSION"),"database":check,"devices":count,"tinytuya":"Rust preview","mode":"local","networks":[],"polling":app.poll_metrics.as_ref().and_then(|v|v.lock().ok().map(|v|v.clone())),"subsystems":crate::modules::status(&tx,app.live_since,jiff::Timestamp::now().as_second()).map_err(internal)?,"host":crate::host_metrics::snapshot(&app.db),"host_history":crate::host_metrics::history(&tx,jiff::Timestamp::now().as_second()).map_err(internal)?,"manual_read_enabled":app.diagnostics.is_some(),"settings_write_enabled":app.admin_write&&app.writes_allowed()})
             },
         };
         tx.commit().map_err(internal)?;Ok(Json(value))

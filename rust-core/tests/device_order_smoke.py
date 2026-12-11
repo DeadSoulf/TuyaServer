@@ -171,6 +171,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         d,_=req("/api/diagnostics",headers=wh)
         assert d["host"]["network_scope"]=="host_non_loopback_cumulative"
         assert "filesystem_available_bytes" in d["host"]
+        assert d["host_history"]=={"interval_seconds":300,"retention_days":7,"points":[]}
+        md,_=req("/api/v1/diagnostics",headers=mh)
+        assert md["host_history"]==d["host_history"]
+        req("/api/v1/diagnostics",headers=vh,status=403)
+
         # Bounded load test with synthetic data, no production credentials/devices.
         import concurrent.futures,statistics
         def reads(_):
@@ -181,11 +186,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
             except AssertionError as ex:
                 if ex.args[0][1]!=429:raise
                 return (time.monotonic()-t)*1000,False
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            load=list(pool.map(reads,range(80)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            load=list(pool.map(reads,range(160)))
         ok=[ms for ms,success in load if success]
-        assert ok and len(load)==80
-        print("EVENT FEED PASS; isolated 80-request burst",json.dumps({"ok":len(ok),"rate_limited":80-len(ok),"median_ms":round(statistics.median(ok),2),"p95_ms":round(sorted(ok)[int(.95*(len(ok)-1))],2)}))
+        assert ok and len(load)==160
+        print("EVENT FEED PASS; isolated 160-request burst",json.dumps({"ok":len(ok),"rate_limited":160-len(ok),"median_ms":round(statistics.median(ok),2),"p95_ms":round(sorted(ok)[int(.95*(len(ok)-1))],2)}))
 
 
 
@@ -226,6 +231,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         req("/api/v1/devices/add",{**add,"id":"viewer_fixture","address":"192.0.2.101"},viewer,403)
         req("/api/v1/devices/scan",{},viewer,403)
         print("MOBILE REGISTRY PASS: create-only, network allowlist, auth audience, viewer denied")
+        req("/api/v1/zigbee/refresh",{"gateway_id":"hub_diag"},fresh,403)
+        req("/api/v1/zigbee/refresh",{"gateway_id":"hub_diag"},viewer,403)
+        req("/api/v1/zigbee/refresh",{"gateway_id":"hub_diag"},wh,401)
+        req("/api/v1/zigbee/refresh",{"gateway_id":"../invalid"},fresh,400)
+
         qbody={"request_id":"00000000-0000-4000-8000-000000000099","scenario_id":body["scenario_id"],"button":1,"event":"click"}
         job,_=req("/api/v1/event-queue",qbody,fresh)
         assert job["state"]=="pending" and job["commands_sent"]==0

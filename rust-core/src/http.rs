@@ -217,6 +217,10 @@ async fn serve_combined_inner(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,vault
             if std::env::var(flag).as_deref()==Ok("1"){anyhow::bail!("extended soak requires read-only local polling")}
         }
     }
+    if std::env::var("TUYA_EXPERIMENTAL_ZIGBEE_LISTENER_GATEWAY").is_ok_and(|s|!s.is_empty())&&
+       (production||seconds==0||seconds>3600||["TUYA_RUST_CONTROL_PILOT","TUYA_RUST_COMBINED_CONTROL","TUYA_RUST_COMBINED_WRITE","TUYA_RUST_ALERTS","TUYA_RUST_ZIGBEE_REPORTS","TUYA_RUST_MANUAL_READ","TUYA_RUST_SCENE_CAPTURE"].iter().any(|f|std::env::var(f).as_deref()==Ok("1"))){
+        anyhow::bail!("experimental Zigbee listener requires finite read-only isolated pilot")
+    }
     let writes=std::env::var("TUYA_RUST_COMBINED_WRITE").as_deref()==Ok("1");
     let requested_writes=["TUYA_PREVIEW_ADMIN_WRITE","TUYA_PREVIEW_FAVORITES_WRITE"].iter().any(|flag|std::env::var(flag).as_deref()==Ok("1"));
     if (requested_writes&&!writes)||writes&&seconds>3600||!production&&std::env::var("TUYA_RUST_YANDEX_REFRESH").as_deref()==Ok("1"){
