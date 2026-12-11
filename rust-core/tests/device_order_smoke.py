@@ -56,6 +56,8 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         mh={"Authorization":"Bearer "+m["access_token"]}
         v,_=req("/api/v1/auth/login",{"username":"viewer_test","password":password})
         vh={"Authorization":"Bearer "+v["access_token"]}
+        _,h=req("/api/login",{"username":"viewer_test","password":password})
+        vwh={"Cookie":h["Set-Cookie"].split(";",1)[0]}
         with sqlite3.connect(db) as c:
             c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('hub_diag','Fixture gateway','3.4','wg2')")
             for cid,cat,prod in [('wet','sj','rzeSU2h9uoklxEwq'),('smoke','ywbj','up3pngle'),('remote','wxkg','tzvbimpq'),('other','sj','unverified')]:
@@ -71,6 +73,10 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         assert req("/api/v1/device-order",headers=mh)[0]==a
         req("/api/v1/device-order",headers=wh,status=401)
         req("/api/device-order",headers=mh,status=401)
+        # Reject a valid session even if it is repackaged for the wrong audience.
+        cookie_name,web_token=wh["Cookie"].split("=",1)
+        req("/api/v1/device-order",headers={"Authorization":"Bearer "+web_token},status=401)
+        req("/api/device-order",headers={"Cookie":cookie_name+"="+m["access_token"]},status=401)
         payload={"order":["wifi:b","wifi:a"],"revision":a["revision"]}
         req("/api/v1/device-order",payload,vh,403)
         req("/api/v1/device-order",payload,{**mh,"X-Tuya-Request":"0"},403)
@@ -79,8 +85,14 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         saved,_=req("/api/v1/device-order",payload,mh)
         assert saved["order"]==payload["order"]
         assert req("/api/device-order",headers=wh)[0]==saved
-        assert req("/api/v1/device-order",headers=vh)[0]["order"]==["wifi:a"]
+        viewer_order,_=req("/api/v1/device-order",headers=vh)
+        assert viewer_order["order"]==["wifi:a"] and viewer_order["revision"]==saved["revision"]
+        assert req("/api/device-order",headers=vwh)[0]==viewer_order
+        req("/api/device-order",{"order":["wifi:a"],"revision":saved["revision"]},vwh,403)
         req("/api/v1/device-order",payload,mh,409)
+        req("/api/device-order",{"order":[],"revision":a["revision"]},wh,409)
+        assert req("/api/v1/device-order",headers=mh)[0]==saved
+        assert req("/api/device-order",saved,wh)[0]==saved  # unchanged order does not advance revision
         reset,_=req("/api/device-order",{"order":[],"revision":saved["revision"]},wh)
         assert req("/api/v1/device-order",headers=mh)[0]==reset
         print("SHARED ORDER PASS: both directions, read ACL, admin-only writes, CSRF, invalid keys, revision conflict")
@@ -101,6 +113,14 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         vp={**prefs,"groups":[{"id":"viewer-room","name":"Viewer room","keys":["wifi:a"]}]}
         own,_=req(mobile,{"revision":viewer["revision"],"prefs":vp},vh)
         assert req(mobile,headers=vh)[0]==own and req(personal,headers=wh)[0]==saved
+        assert req(personal,headers=vwh)[0]==own
+        assert req(personal,{"revision":own["revision"],"prefs":vp},vwh)[0]==own
+        viewer_edit={**vp,"widgets":["obsOverviewMain"]}
+        viewer_saved,_=req(personal,{"revision":own["revision"],"prefs":viewer_edit},vwh)
+        assert viewer_saved["revision"]==own["revision"]+1
+        assert req(mobile,headers=vh)[0]==viewer_saved
+        req(mobile,{"revision":own["revision"],"prefs":vp},vh,409)
+        assert req(personal,headers=wh)[0]==saved
         changed={**prefs,"tariff":{"value":5.3,"currency":"RUB"},"widgets":["obsOverviewMain","favoriteHome"]}
         saved2,_=req(personal,{"revision":saved["revision"],"prefs":changed},wh)
         assert req(mobile,headers=mh)[0]==saved2 and saved2["prefs"]==changed
@@ -175,6 +195,26 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         md,_=req("/api/v1/diagnostics",headers=mh)
         assert md["host_history"]==d["host_history"]
         req("/api/v1/diagnostics",headers=vh,status=403)
+
+        # The same real ACL update must invalidate both authentication audiences.
+        grants,_=req("/api/family-access?username=viewer_test",headers=wh)
+        req("/api/family-access",{"username":"viewer_test","revision":grants["revision"],"grants":{}},wh)
+        req(personal,headers=vwh,status=401)
+        req(mobile,headers=vh,status=401)
+        _,h=req("/api/login",{"username":"viewer_test","password":password})
+        revoked_web={"Cookie":h["Set-Cookie"].split(";",1)[0]}
+        v,_=req("/api/v1/auth/login",{"username":"viewer_test","password":password})
+        revoked_mobile={"Authorization":"Bearer "+v["access_token"]}
+        projected,_=req(personal,headers=revoked_web)
+        assert req(mobile,headers=revoked_mobile)[0]==projected
+        assert projected["prefs"]["groups"][0]["keys"]==[]
+        for endpoint,headers in [(personal,revoked_web),(mobile,revoked_mobile)]:
+            req(endpoint,{"revision":projected["revision"],"prefs":viewer_edit},headers,403)
+        current_grants,_=req("/api/family-access?username=viewer_test",headers=wh)
+        req("/api/family-access",{"username":"viewer_test","revision":current_grants["revision"],"grants":grants["grants"]},wh)
+        req(personal,headers=revoked_web,status=401)
+        req(mobile,headers=revoked_mobile,status=401)
+        print("CROSS-CLIENT ACL PASS: revoke, both sessions invalidated, projection and stale writes denied")
 
         # Bounded load test with synthetic data, no production credentials/devices.
         import concurrent.futures,statistics
