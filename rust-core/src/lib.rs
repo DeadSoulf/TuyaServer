@@ -35,6 +35,7 @@ mod esphome_native;
 mod esphome_store;
 mod modules;
 mod frigate;
+mod onvif;
 
 pub mod yandex;
 

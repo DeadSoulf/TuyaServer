@@ -154,6 +154,21 @@ use reads::{modules,cost,devices,zigbee,live,favorites,order,preferences,events,
 use relay_control::{wifi_switch,zig_switch,bulk_get,bulk_switch};
 
 async fn unsupported(req:Request)->ApiError{if req.uri().path().starts_with("/api/v1/"){ApiError(StatusCode::NOT_FOUND,"Not found")}else{ApiError(StatusCode::NOT_IMPLEMENTED,"Маршрут пока не перенесён в Rust")}}
+async fn onvif_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Value>)->ApiResult{
+    post_header(&h)?; let before=h.clone();
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&before)?.ok_or_else(unauth)?.role!="admin"||!app.production{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let production=app.production;
+    let result=tokio::task::spawn_blocking(move||crate::onvif::scan(production)).await.map_err(internal)?;
+    work(app,move|app,db|{
+        if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"||!app.production{return Err(denied())}
+        result.map(Json).map_err(|e|match e{
+            crate::onvif::ScanError::Disabled=>ApiError(StatusCode::FORBIDDEN,"Поиск отключён"),
+            crate::onvif::ScanError::Config=>ApiError(StatusCode::BAD_REQUEST,"Настройте разрешённую локальную сеть"),
+            crate::onvif::ScanError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Повторите поиск позднее"),
+            crate::onvif::ScanError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"ONVIF-поиск недоступен")
+        })
+    }).await
+}
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
     let production=app.production;
@@ -173,7 +188,7 @@ async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/updates/staged",get(updates::staged_status)).route("/api/updates/install-staged",post(updates::install_staged)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
-        .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
+        .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/onvif/discover",post(onvif_discover)).route("/api/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))
         .route("/api/events",get(events)).route("/api/users",get(users)).route("/api/diagnostics",get(diagnostics))
         .route("/api/yandex/account",get(yandex)).route("/api/energy",get(energy)).route("/api/energy/consumption",get(consumption)).route("/api/climate",get(climate)).route("/api/energy/history",get(energy_history)).route("/api/climate/history",get(climate_history))

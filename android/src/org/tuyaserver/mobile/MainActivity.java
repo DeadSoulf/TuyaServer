@@ -587,11 +587,22 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти ONVIF-камеры",()->onvifDiscover()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
+ void onvifDiscover(){
+  if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
+  request(()->result[0]=client.post("/onvif/discover",auth,new JSONObject()),()->{
+   if(tab!=INTEGRATIONS||result[0]==null||g!=generation||!visible||!admin())return;
+   JSONArray rows=arr(result[0],"devices");closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
+   panel.addView(text("Ответили: "+rows.length()+" · не проверены и не добавлены",16,TEXT));
+   for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · ONVIF",14,MUTED));}
+   ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Поиск камер").setView(scroll).setNegativeButton("Закрыть",null).create();
+   cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
+  },false);
+ }
  void frigateCheck(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};int g=generation;
   request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null||g!=generation||!visible||!admin())return;JSONObject d=data[0];String state=d.optString("state"),msg;
