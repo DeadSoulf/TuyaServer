@@ -13,6 +13,7 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Path(which):Path<String>)->Ap
         admin(app,&tx,&h)?;
         let value=match which.as_str(){
             "scenario-preview"=>a::scenario_listing(&tx).map_err(internal)?,
+            "event-queue"=>crate::event_queue::listing(&tx).map_err(internal)?,
             "alerts"=>a::alert_listing(&tx).map_err(internal)?,
             "alert-summary"=>a::alert_summary(&tx).map_err(internal)?,
             "compound-alerts"=>a::compound_listing(&tx).map_err(internal)?,
@@ -81,6 +82,7 @@ macro_rules! change{($n:ident,$ty:ty,$body:ident,$expr:expr)=>{
     }
 }}
 change!(scenario_save,a::Scenario,b,|c,b|a::scenario_save(c,b));
+change!(queue_add,crate::event_queue::Request,b,|c,b|crate::event_queue::enqueue(c,b,now()));
 change!(scenario_remove,ScenarioId,b,|c,b:ScenarioId|a::scenario_remove(c,b.scenario_id));
 change!(scenario_test,Test,b,|c,b:Test|a::simulate_once(c,b.scenario_id,b.button,&b.event,now(),b.request_id.as_deref()));
 async fn compound_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<a::Compound>)->ApiResult{
@@ -189,6 +191,7 @@ pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/smartlife/start",post(smart_start)).route("/api/smartlife/finish",post(smart_finish)).route("/api/smartlife/cancel",post(smart_cancel)).route("/api/scenario-preview",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("scenario-preview".into()))))
         .route("/api/alerts",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alerts".into()))))
         .route("/api/event-feed",get(event_feed))
+        .route("/api/event-queue",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("event-queue".into()))).post(queue_add))
         .route("/api/alerts/summary",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("alert-summary".into()))))
         .route("/api/cloud",get(|State(app):State<Shared>,h:HeaderMap|read(State(app),h,Path("cloud".into()))))
         .route("/api/scenario-preview/catalog",get(scenario_catalog)).route("/api/scenario-preview/save",post(scenario_save)).route("/api/scenario-preview/remove",post(scenario_remove)).route("/api/scenario-preview/test",post(scenario_test))

@@ -42,7 +42,7 @@ fn stream(c:&Connection,table:&str,projection:&str,after:Option<i64>,diagnostic:
     Ok(json!({"items":items,"next":next,"high":high,"more":more,"gap":gap,"reset":false}))
 }
 pub(crate) fn feed(c:&Connection,after:&Cursor)->Result<Value>{
-    Ok(json!({"contract_version":1,"delivery":"retained_history","physical_commands":false,
+    Ok(json!({"contract_version":1,"delivery":"retained_history","physical_commands":false,"summary":crate::automation::alert_summary(c)?,
         "alert":stream(c,"alert_events","substr(message,1,500)",after.alert,false)?,
         "compound":stream(c,"compound_alert_events","substr(name||': '||message,1,500)",after.compound,false)?,
         "zigbee":stream(c,"zigbee_observations","'Zigbee diagnostic observation'",after.zigbee,true)?}))

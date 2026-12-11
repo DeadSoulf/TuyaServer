@@ -115,7 +115,7 @@ final class MobileEditors {
    if(!can||r.optBoolean("physical"))continue;
    row.addView(a.button("Редактировать",()->edit(type,r)));
    if(type.equals("alerts")||type.equals("compound-alerts"))row.addView(a.button(enabled(r)?"Отключить":"Включить",()->confirm(enabled(r)?"Отключить правило?":"Включить правило?",()->write("/"+type+"/toggle",json("rule_id",r.optLong("id"),"enabled",!enabled(r))))));
-   if(type.equals("scenario-preview"))row.addView(a.button("Проверить сценарий (без команд)",()->testScenario(r)));
+   if(type.equals("scenario-preview"))row.addView(a.button("Проверить сценарий (без команд)",()->testScenario(r)));if(type.equals("scenario-preview")&&obj(a.automationCatalog,"scenarios").optBoolean("queue_supported"))row.addView(a.button("В очередь симуляций",()->queueScenario(r)));
    row.addView(a.button("Удалить…",()->confirm("Удалить правило?",()->write("/"+type+"/remove",json(type.equals("scenario-preview")?"scenario_id":"rule_id",r.optLong("id"))))));
   }
  }
@@ -156,6 +156,11 @@ final class MobileEditors {
   f.box.addView(a.button("+ Действие",()->{if(targets.size()<20)scenarioAction(f,cat,new JSONObject(),targets,actions);}));
   f.note("Сценарий только моделирует действия, без отправки команд.");
   f.show("Сценарий",()->{JSONArray list=new JSONArray();for(int i=0;i<targets.size();i++){String target=choice(targets.get(i));if(!target.isEmpty())list.put(json("target",target,"action",choice(actions.get(i))));}write("/scenario-preview/save",json("scenario_id",id(r,"id"),"name",str(name),"trigger",json("source",choice(source),"button",integer(button),"event",choice(event)),"actions",list));});
+ }
+ void queueScenario(JSONObject r){
+  if(!ready())return;JSONObject tr=obj(r,"trigger");Api api=a.api;String t=a.token;JSONObject[] result=new JSONObject[1];
+  JSONObject body=json("scenario_id",r.optLong("id"),"button",tr.optLong("button"),"event",tr.optString("event"),"request_id",UUID.randomUUID().toString());
+  a.request(()->result[0]=api.post("/event-queue",t,body),()->new AlertDialog.Builder(a).setTitle("Очередь симуляций").setMessage("Задание #"+result[0].optLong("id")+" · физических команд нет.").setPositiveButton("Закрыть",null).show(),false);
  }
  void scenarioAction(Form f,JSONObject cat,JSONObject r,ArrayList<Spinner> targets,ArrayList<Spinner> actions){targets.add(items(f,"Целевое реле (Нет — удалить действие)",arr(cat,"targets"),"id",r.optString("target"),true));actions.add(f.choose("Действие",new String[]{"Включить","Выключить","Переключить"},new String[]{"on","off","toggle"},r.optString("action","on")));}
  void testScenario(JSONObject r){JSONObject tr=obj(r,"trigger");confirm("Проверить сценарий без управления?",()->{

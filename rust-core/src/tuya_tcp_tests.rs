@@ -99,6 +99,12 @@
             assert_eq!(reports,vec![("known".into(),json!({"10":24}))]);server.join().unwrap();
         }
     }
+    #[test]fn persistent_listener_retry_is_bounded_and_requires_healthy_interval(){
+        let mut retry=probe::ListenerRetry::new();
+        for seconds in [1,2,4,8,16,32,60,60]{assert_eq!(retry.failed(),Duration::from_secs(seconds));}
+        retry.healthy(Duration::from_secs(1));assert_eq!(retry.failed(),Duration::from_secs(60));
+        retry.healthy(Duration::from_secs(30));assert_eq!(retry.failed(),Duration::from_secs(1));
+    }
     #[test]fn persistent_diagnostic_prototype_receives_between_heartbeats_and_closes_on_loss(){
         for v in [Version::V34,Version::V35]{
             let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();

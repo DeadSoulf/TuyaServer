@@ -58,6 +58,24 @@ try:
     # Merge is tested by unit test; never import real LAN advertisements in this fixture.
     ds=req('/api/esphome/discover',{},admin)[0];assert isinstance(ds,list)
     print('ESPHOME mDNS endpoint PASS; discovered count:',len(ds))
+    def mobile_req(path,body,token=None,code=200):
+     headers={'Content-Type':'application/json','X-Tuya-Request':'1'}
+     if token:headers['Authorization']='Bearer '+token
+     r=urllib.request.Request(url+path,data=json.dumps(body).encode(),headers=headers)
+     try:x=urllib.request.urlopen(r,context=ctx,timeout=15)
+     except urllib.error.HTTPError as e:x=e
+     with x:
+      assert x.status==code,(path,x.status,code)
+      raw=x.read();return json.loads(raw) if raw and x.headers.get_content_type()=='application/json' else raw
+    mobile=mobile_req('/api/v1/auth/login',{'username':'admin','password':password})['access_token']
+    mobile_viewer=mobile_req('/api/v1/auth/login',{'username':'viewer','password':password})['access_token']
+    mobile_req('/api/v1/esphome/discover',{},code=401)
+    mobile_req('/api/v1/esphome/discover',{},mobile_viewer,403)
+    assert isinstance(mobile_req('/api/v1/esphome/discover',{},mobile)['devices'],list)
+    mobile_req('/api/v1/esphome/add',{'address':'127.0.0.1','port':6053,'key':''},mobile,400)
+    mobile_req('/api/v1/esphome/add',{'address':ip,'port':6053,'key':''},mobile_viewer,403)
+    print('ESPHOME mobile discovery and registration ACL PASS')
+
     b={'address':ip,'port':server.server_port,'domain':'sensor','entity':'Temperature'}
     v=req('/api/esphome/read',b,admin)[0]
     assert v['state']=='21.5 C' and v['value']==21.5 and v['read_only'] and 'secret' not in v
@@ -75,7 +93,7 @@ try:
      req('/api/esphome/nodes',dict(b,key='invalid'),admin,400)
      assert req('/api/esphome/nodes',cookie=admin)[0]['nodes']==[]
      # The only successful handshake registers the synthetic device.
-     result=req('/api/esphome/nodes',b,admin)[0];assert result['components']==1
+     result=mobile_req('/api/v1/esphome/add',b,mobile);assert result['components']==1 and result['read_only'] is True
      node=result['id'];src='esphome:'+node
      command={'id':node,'key':'0-42','expected':False,'value':True}
      req('/api/esphome/switch',command,code=401)

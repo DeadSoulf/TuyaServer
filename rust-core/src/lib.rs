@@ -42,6 +42,7 @@ pub mod cloud_import;
 
 mod automation;
 mod event_feed;
+mod event_queue;
 mod host_metrics;
 mod scheduled;
 

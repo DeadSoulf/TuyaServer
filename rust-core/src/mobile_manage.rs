@@ -29,6 +29,9 @@ async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Conne
 }
 async fn order(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,|_,c,u|w::order_read(c,u)).await}
 async fn prefs(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,w::personal_read).await}
+async fn event_queue(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    read(app,h,true,|_,c,_|Ok(Json(crate::event_queue::listing(c).map_err(internal)?))).await
+}
 async fn event_feed(State(app):State<Shared>,h:HeaderMap,Query(cursor):Query<crate::event_feed::Cursor>)->ApiResult{
     read(app,h,true,move|_,c,_|{
         if !cursor.valid(){return Err(ApiError(StatusCode::BAD_REQUEST,"Некорректный курсор"))}
@@ -44,6 +47,24 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Emp
         let rows=crate::discovery::scan(&web::registry::scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
         if principal(app,db.connection(),&t)?!=u{return Err(denied())}
         Ok(Json(json!({"devices":rows,"verified":false})))
+    }).await
+}
+async fn esphome_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Empty>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?;
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&t)?;
+        if !app.production||u.role!="admin"{return Err(denied())}
+        let result=web::esphome::mobile_discover()?;
+        if principal(app,db.connection(),&t)?!=u{return Err(denied())}
+        Ok(result)
+    }).await
+}
+async fn esphome_add(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::esphome::NativeAdd>)->ApiResult{
+    post_header(&h)?;let t=token(&h)?;
+    work(app,move|app,db|{
+        let u=principal(app,db.connection(),&t)?;
+        if !app.production||u.role!="admin"{return Err(denied())}
+        web::esphome::register_native(app,b,|c|Ok(principal(app,c,&t)?==u))
     }).await
 }
 async fn alert_summary(State(app):State<Shared>,h:HeaderMap)->ApiResult{
@@ -77,6 +98,7 @@ change!(compound_toggle,Toggle,true,|_,c,_,b:Toggle|Ok(Json(a::compound_change(c
 change!(compound_remove,Id,true,|_,c,_,b:Id|Ok(Json(a::compound_change(c,b.rule_id,None).map_err(invalid)?)));
 change!(scenario_save,a::Scenario,true,|_,c,_,b|Ok(Json(a::scenario_save(c,b).map_err(invalid)?)));
 change!(scenario_remove,ScenarioId,true,|_,c,_,b:ScenarioId|Ok(Json(a::scenario_remove(c,b.scenario_id).map_err(invalid)?)));
+change!(queue_add,crate::event_queue::Request,true,|_,c,_,b|Ok(Json(crate::event_queue::enqueue(c,b,jiff::Timestamp::now().as_second()).map_err(invalid)?)));
 change!(scenario_test,Test,true,|_,c,_,b:Test|Ok(Json(a::simulate_once(c,b.scenario_id,b.button,&b.event,jiff::Timestamp::now().as_second(),b.request_id.as_deref()).map_err(invalid)?)));
 fn schedule_safe(c:&Connection,id:Option<i64>)->std::result::Result<(),ApiError>{
     if let Some(id)=id{
@@ -98,6 +120,8 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/alerts/summary",get(alert_summary))
  .route("/api/v1/devices/scan",post(scan)).route("/api/v1/devices/add",post(device_add))
  .route("/api/v1/event-feed",get(event_feed))
+ .route("/api/v1/event-queue",get(event_queue).post(queue_add))
+ .route("/api/v1/esphome/discover",post(esphome_discover)).route("/api/v1/esphome/add",post(esphome_add))
  .route("/api/v1/alerts/save",post(alert_save)).route("/api/v1/alerts/toggle",post(alert_toggle)).route("/api/v1/alerts/remove",post(alert_remove)).route("/api/v1/alerts/ack",post(alert_ack))
  .route("/api/v1/compound-alerts/save",post(compound_save)).route("/api/v1/compound-alerts/toggle",post(compound_toggle)).route("/api/v1/compound-alerts/remove",post(compound_remove))
  .route("/api/v1/scenario-preview/save",post(scenario_save)).route("/api/v1/scenario-preview/remove",post(scenario_remove)).route("/api/v1/scenario-preview/test",post(scenario_test))

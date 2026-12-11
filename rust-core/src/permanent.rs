@@ -99,6 +99,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
     poll.reconcile(targets.values().map(|e|e.job.clone()),start);
     let mut discovery=if std::env::var("TUYA_RUST_PASSIVE_DISCOVERY").as_deref()==Ok("1"){Some(crate::discovery::Discovery::open()?)}else{None};
     let mut recovered=0u64;
+    let(mut queue_at,mut queue_completed,mut queue_errors)=(None,0u64,0u64);
     let alerts=std::env::var("TUYA_RUST_ALERTS").as_deref()==Ok("1");
     let mut alert_at=None;let mut alert_events=0usize;let mut compound_errors=0u64;
     let mut refreshed=start;let mut pruned=None;let(mut ok,mut failed,mut stale)=(0u64,0u64,0u64);
@@ -118,7 +119,7 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
         if last_report.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
             let mut value=report(now.duration_since(start).as_secs(),ok,failed,stale,invalid_keys,phase_reports,targets.len(),recovered,alert_events,&stats);
             value["reported_at"]=serde_json::json!(jiff::Timestamp::now().as_second());value["zigbee_auto_reports"]=serde_json::json!(reports_recorded);value["zigbee_report_errors"]=serde_json::json!(report_errors);value["zigbee_auto_reports_enabled"]=serde_json::json!(auto_reports);value["compound_errors"]=serde_json::json!(compound_errors);
-            value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
+            value["queue_completed"]=serde_json::json!(queue_completed);value["queue_errors"]=serde_json::json!(queue_errors);value["by_kind_timing"]=serde_json::json!(&timing);value["phase_probe_cycles"]=serde_json::json!(phase_probe_cycles);value["phase_status_cycles"]=serde_json::json!(phase_status_cycles);
             if let Some(shared)=metrics{*shared.lock().map_err(|_|anyhow::anyhow!("metrics lock poisoned"))?=value.clone()}
             if last_log.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(60)){
                 println!("{}",serde_json::json!({"kind":"poll_progress","metrics":value}));
@@ -133,6 +134,13 @@ pub(crate) fn run_owned(path:&Path,key:&Path,networks:&[Network],seconds:u64,sto
             Err(std::sync::TryLockError::WouldBlock)=>{thread::sleep(Duration::from_millis(50));continue},
             Err(_)=>bail!("controller lock poisoned")
         };
+        if queue_at.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(5)){
+            match crate::event_queue::drain(cache.writer(),jiff::Timestamp::now().as_second()){
+                Ok(n)=>queue_completed=queue_completed.saturating_add(n as u64),
+                Err(_)=>queue_errors=queue_errors.saturating_add(1)
+            }
+            queue_at=Some(now);
+        }
         if pruned.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(86400)){
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
             cache.prune(epoch)?;pruned=Some(now);

@@ -35,6 +35,18 @@ public final class MainActivity extends Activity {
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  TextView alertSummaryView;boolean alertPolling=false;
  final long[] eventCursor=new long[3];String eventAccount="";
+ final long[] catchupCursor=new long[3];String catchupAccount="";long catchupCount=0;boolean catchupGap=false;
+ void resetCatchup(){Arrays.fill(catchupCursor,0);catchupAccount="";catchupCount=0;catchupGap=false;}
+ void applyCatchup(JSONObject feed){
+  if(feed==null)return;
+  String[] keys={"alert","compound","zigbee"};
+  for(int i=0;i<keys.length;i++){
+   JSONObject stream=feed.optJSONObject(keys[i]);if(stream==null)continue;
+   catchupCursor[i]=Math.max(0,stream.optLong("next"));
+   if(i<2){catchupGap|=stream.optBoolean("gap")||stream.optBoolean("reset");catchupCount+=arr(stream,"items").length();}
+  }
+ }
+
  void replayEvents(boolean reset){
   if(!admin()||token==null||busy)return;
   String account=api.base+"\n"+user;
@@ -62,14 +74,20 @@ public final class MainActivity extends Activity {
  final Runnable alertPoll=new Runnable(){public void run(){
   if(visible&&token!=null&&admin()&&!busy&&!alertPolling){
    final int g=generation;final Api client=api;final String t=token;alertPolling=true;
+   String account=api.base+"\n"+user;if(!account.equals(catchupAccount)){resetCatchup();catchupAccount=account;}
+   final String path="/event-feed?alert="+catchupCursor[0]+"&compound="+catchupCursor[1]+"&zigbee="+catchupCursor[2];
    executor.execute(()->{
-    JSONObject summary=null;try{summary=client.get("/alerts/summary",t);}catch(Exception ignored){}
-    final JSONObject result=summary;
+    JSONObject feed=null,summary=null;
+    try{feed=client.get(path,t);summary=feed.optJSONObject("summary");}catch(Exception ignored){}
+    if(summary==null)try{summary=client.get("/alerts/summary",t);}catch(Exception ignored){}
+    final JSONObject result=summary,history=feed;
     handler.post(()->{alertPolling=false;if(!visible||g!=generation||!Objects.equals(token,t)||!admin()||alertSummaryView==null)return;
      alertSummaryView.setVisibility(View.VISIBLE);
+     applyCatchup(history);
      if(result==null){alertSummaryView.setText("Сводка уведомлений недоступна");return;}
      int n=result.optInt("enabled_rules"),active=result.optInt("active_rules"),unknown=result.optInt("unknown_or_pending"),unread=result.optInt("unread");
-     alertSummaryView.setText(n==0?"Правила не настроены · "+unread+" непрочитанных":"Последняя сводка: "+active+" активных · "+unknown+" неизвестно/ожидание · "+unread+" непрочитанных");
+     String recovered=catchupCount>0?" · прочитано из истории: "+catchupCount:"";if(catchupGap)recovered+=" · история неполная";
+     alertSummaryView.setText((n==0?"Правила не настроены · "+unread+" непрочитанных":"Последняя сводка: "+active+" активных · "+unknown+" неизвестно/ожидание · "+unread+" непрочитанных")+recovered);
     });
    });
   }
@@ -145,8 +163,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){Arrays.fill(eventCursor,0);eventAccount="";resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
@@ -327,6 +345,9 @@ public final class MainActivity extends Activity {
   if(admin()&&tab==DEVICES){
    tools.addView(button("Поиск устройств в сети",()->scanDevices()));
    tools.addView(button("+ Добавить устройство",()->addDevice(null)));
+   tools.addView(button("Поиск ESPHome",()->scanEspHome()));
+   tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
+
    caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
   }
   EditText query=new EditText(this);query.setSingleLine(true);query.setTextColor(TEXT);query.setHintTextColor(MUTED);query.setHint("Поиск по имени или помещению");query.setText(search);tools.addView(query);
@@ -338,6 +359,37 @@ public final class MainActivity extends Activity {
   });tools.addView(f);results=vertical();content.addView(results);
   query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int count,int after){}public void onTextChanged(CharSequence s,int st,int before,int count){search=s.toString();renderDeviceList();}public void afterTextChanged(Editable e){}});
   renderDeviceList();
+ }
+ void scanEspHome(){
+  if(!admin()||busy||token==null)return;Api client=api;String t=token;JSONObject[] out=new JSONObject[1];
+  request(()->out[0]=client.post("/esphome/discover",t,new JSONObject()),()->{
+   if(!visible||!admin())return;
+   JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> devicesFound=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
+   for(int i=0;i<rows.length();i++){JSONObject n=rows.optJSONObject(i);if(n!=null&&n.optInt("api_port")>0){devicesFound.add(n);names.add(n.optString("name")+" · "+n.optString("address"));}}
+   if(devicesFound.isEmpty()){new AlertDialog.Builder(this).setTitle("ESPHome").setMessage("Не получены объявления Native API. Можно добавить адрес вручную.").setPositiveButton("Вручную",(d,w)->addEspHome(null)).setNegativeButton("Закрыть",null).show();return;}
+   new AlertDialog.Builder(this).setTitle("ESPHome · неподтверждённые узлы").setItems(names.toArray(new String[0]),(d,w)->addEspHome(devicesFound.get(w))).setNegativeButton("Закрыть",null).show();
+  },false);
+ }
+ void addEspHome(JSONObject candidate){
+  if(!admin()||busy||token==null)return;final int g=generation;
+  LinearLayout fields=vertical();fields.setPadding(dp(20),dp(8),dp(20),dp(12));
+  EditText ip=new EditText(this),port=new EditText(this),key=new EditText(this);
+  ip.setHint("IPv4");port.setHint("Порт Native API");key.setHint("Ключ шифрования Base64");
+  for(EditText e:new EditText[]{ip,port,key}){e.setSingleLine(true);e.setSaveEnabled(false);fields.addView(e);}
+  port.setInputType(InputType.TYPE_CLASS_NUMBER);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  port.setText(candidate==null?"6053":String.valueOf(candidate.optInt("api_port",6053)));if(candidate!=null)ip.setText(candidate.optString("address"));
+  TextView hint=text("Только ESPHome Native API с шифрованием. Регистрация не разрешает переключение реле.",14,MUTED);fields.addView(hint);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить ESPHome").setView(fields).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+  dialog.setOnDismissListener(d->key.setText(""));
+  dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   if(g!=generation||!admin()||token==null||busy)return;
+   try{
+    String address=ip.getText().toString().trim(),secret=key.getText().toString().trim();int p=Integer.parseInt(port.getText().toString());
+    if(!address.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||p<1||p>65535||!secret.matches("[A-Za-z0-9+/]{43}=")||android.util.Base64.decode(secret,android.util.Base64.DEFAULT).length!=32)throw new IllegalArgumentException();
+    JSONObject body=new JSONObject().put("address",address).put("port",p).put("key",secret);Api client=api;String t=token;key.setText("");dialog.dismiss();
+    request(()->client.post("/esphome/add",t,body),()->{status.setText("ESPHome зарегистрирован · только чтение");load();},false);
+   }catch(Exception ex){hint.setText("Проверьте IPv4, порт и ключ Base64 (32 байта).");}
+  }));dialog.show();
  }
  void scanDevices(){
   if(!admin()||busy||token==null)return;

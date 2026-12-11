@@ -20,7 +20,7 @@ pub(crate) fn scenario_catalog(c:&Connection)->Result<Value>{
             _=>{}
         }
     }
-    Ok(json!({"sources":sources,"targets":targets,"events":events(),"actions":actions(),"mode":"simulation_only","request_id_supported":true}))
+    Ok(json!({"sources":sources,"targets":targets,"events":events(),"actions":actions(),"mode":"simulation_only","request_id_supported":true,"queue_supported":true}))
 }
 pub(crate) fn scenario_listing(c:&Connection)->Result<Value>{
     let mut q=c.prepare("SELECT id,name,trigger_json,actions_json FROM scenario_drafts ORDER BY id")?;

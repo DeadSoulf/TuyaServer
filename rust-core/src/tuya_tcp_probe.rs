@@ -111,6 +111,16 @@ pub(crate) fn capture_scene(address:std::net::Ipv4Addr,version:&str,key:Zeroizin
     }
     Ok(reports)
 }
+/// Retry schedule used only by the persistent-connection emulator until
+/// physical hubs prove parallel-session compatibility. No live connection.
+#[cfg(test)]
+pub(super) struct ListenerRetry{delay:u64}
+#[cfg(test)]
+impl ListenerRetry{
+    pub(super) fn new()->Self{Self{delay:1}}
+    pub(super) fn failed(&mut self)->Duration{let d=self.delay;self.delay=(d*2).min(60);Duration::from_secs(d)}
+    pub(super) fn healthy(&mut self,elapsed:Duration){if elapsed>=Duration::from_secs(30){self.delay=1}}
+}
 /// Experimental persistent diagnostic session. Not attached to the live
 /// scheduler: parallel session support on physical hubs is unverified.
 /// A timeout after frame start or any protocol error closes the session.

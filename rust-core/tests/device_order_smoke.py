@@ -214,6 +214,26 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         req("/api/v1/devices/add",{**add,"id":"viewer_fixture","address":"192.0.2.101"},viewer,403)
         req("/api/v1/devices/scan",{},viewer,403)
         print("MOBILE REGISTRY PASS: create-only, network allowlist, auth audience, viewer denied")
+        qbody={"request_id":"00000000-0000-4000-8000-000000000099","scenario_id":body["scenario_id"],"button":1,"event":"click"}
+        job,_=req("/api/v1/event-queue",qbody,fresh)
+        assert job["state"]=="pending" and job["commands_sent"]==0
+        reused,_=req("/api/v1/event-queue",qbody,fresh)
+        assert reused["id"]==job["id"] and reused["reused"] is True
+        req("/api/v1/event-queue",{**qbody,"button":2},fresh,400)
+        req("/api/v1/event-queue",qbody,viewer,403)
+        req("/api/v1/event-queue",headers=viewer,status=403)
+        req("/api/event-queue",headers=fresh,status=401)
+        queued,_=req("/api/v1/event-queue",headers=fresh)
+        assert queued["pending"]==1 and queued["items"][0]["id"]==job["id"]
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT count(*) FROM event_work_queue").fetchone()[0]==1
+        print("EVENT QUEUE API PASS: durable insertion, duplicate, conflict, ACL")
+        req("/api/v1/esphome/discover",{},fresh,403)
+        req("/api/v1/esphome/discover",{},viewer,403)
+        req("/api/v1/esphome/add",{"address":"192.0.2.100","port":6053,"key":""},fresh,403)
+        req("/api/v1/esphome/add",{"address":"192.0.2.100","port":6053,"key":""},viewer,403)
+
+
 
     finally:
         if proc.poll() is None:

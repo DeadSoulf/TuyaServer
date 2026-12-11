@@ -79,6 +79,10 @@ fn results(records:&BTreeMap<(Ipv4Addr,String),Record>)->Vec<Value>{
     }
     nodes.into_iter().take(128).map(|((ip,host),(api,web))|json!({"name":host,"address":ip.to_string(),"api_port":api,"web_port":web,"verified":false})).collect()
 }
+pub(in crate::http) fn mobile_discover()->ApiResult{
+    let data=discover(&nets()?).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"mDNS-поиск ESPHome недоступен"))?;
+    Ok(Json(json!({"devices":data,"verified":false})))
+}
 fn discover(nets:&[Network])->Result<Vec<Value>>{
     let s=UdpSocket::bind("0.0.0.0:0")?;s.set_multicast_ttl_v4(1)?;
     for service in [NATIVE,WEB]{s.send_to(&query(service),("224.0.0.251",5353))?;}
@@ -134,15 +138,19 @@ async fn read(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Entity>)->ApiRes
     }).await
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct NativeAdd{address:String,port:u16,key:String}
+pub(in crate::http) struct NativeAdd{address:String,port:u16,key:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct NativeRemove{id:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct NativeHistory{id:String,key:String,hours:i64}
-async fn native_add(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<NativeAdd>)->ApiResult{
+async fn native_add(State(app):State<Shared>,h:HeaderMap,Json(b):Json<NativeAdd>)->ApiResult{
     work(app,move|app,db|{
         let u=admin(app,db.connection(),&h)?;
-        if !app.admin_write||!app.writes_allowed(){return Err(denied())}
+        register_native(app,b,|c|Ok(principal(app,c,&h)?.as_ref()==Some(&u)))
+    }).await
+}
+pub(in crate::http) fn register_native(app:&App,mut b:NativeAdd,authorized:impl FnOnce(&Connection)->std::result::Result<bool,ApiError>)->ApiResult{
+        if !app.production||!app.admin_write||!app.writes_allowed(){return Err(denied())}
         let address:Ipv4Addr=b.address.parse().map_err(|_|invalid())?;
         if !allowed(address,&nets()?)||b.port==0{return Err(invalid())}
         let raw=zeroize::Zeroizing::new(std::mem::take(&mut b.key));
@@ -153,11 +161,10 @@ async fn native_add(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<Native
         let _guard=app.write_guard()?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
-        if principal(app,&tx,&h)?.as_ref()!=Some(&u){return Err(denied())}
+        if !authorized(&tx)?{return Err(denied())}
         crate::esphome_store::register(&tx,address,b.port,&token,&v,jiff::Timestamp::now().as_second()).map_err(|_|ApiError(StatusCode::CONFLICT,"Узел уже зарегистрирован, достигнут лимит или реестр недоступен"))?;
         tx.commit().map_err(internal)?;
         Ok(Json(json!({"id":v.mac,"name":v.name,"components":v.entities.len(),"read_only":true})))
-    }).await
 }
 async fn native_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
