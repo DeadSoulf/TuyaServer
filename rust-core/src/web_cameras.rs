@@ -12,7 +12,7 @@ pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:Strin
 pub(in crate::http) struct Change{id:String,revision:i64}
 #[derive(serde::Serialize,Deserialize,zeroize::ZeroizeOnDrop)]
 struct Secret{username:String,password:String}
-#[derive(Debug)]
+#[derive(zeroize::ZeroizeOnDrop)]
 struct Row{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,sub_path:String,enabled:bool,mode:String,days:u16,archived:bool,saved_revision:i64}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры камеры")}
 fn denied()->ApiError{ApiError(StatusCode::FORBIDDEN,"Недостаточно прав")}
@@ -20,6 +20,31 @@ fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изм
 fn upstream()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Frigate не подтвердил изменение. Проверьте настройки и состояние модуля перед повтором.")}
 fn id_ok(id:&str)->bool{id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
 fn path_ok(p:&str)->bool{p.starts_with('/')&&!p.starts_with("//")&&p.len()<=512&&p.bytes().all(|b|b.is_ascii_alphanumeric()||b"/-_.~?&=+%:,$;".contains(&b))}
+// Auto-discovered paths can contain proprietary embedded credentials. Encrypt the entire
+// path, bind it to the exact camera address/RTSP port, and never project plaintext.
+#[derive(serde::Serialize,Deserialize,zeroize::ZeroizeOnDrop)]#[serde(deny_unknown_fields)]
+struct SealedPath{kind:String,address:String,port:u16,path:String}
+fn plain_path(p:&str)->bool{
+ let l=p.to_ascii_lowercase();path_ok(p)&&!["password","passwd","pwd=","user=","username","token=","auth=","secret=","key="].iter().any(|k|l.contains(k))&&!l.contains('%')
+}
+fn seal_path(app:&App,address:&str,port:u16,path:&str)->std::result::Result<String,ApiError>{
+ if !path_ok(path){return Err(invalid())}
+ let value=SealedPath{kind:"onvif-path-v1".into(),address:address.into(),port,path:path.into()};
+ let raw=zeroize::Zeroizing::new(serde_json::to_vec(&value).map_err(internal)?);
+ let token=vault(app)?.encrypt_camera(&raw).map_err(internal)?;
+ Ok(format!("onvif:{}",String::from_utf8(token).map_err(internal)?))
+}
+fn resolve_path(app:&App,address:&str,port:u16,path:&str)->std::result::Result<zeroize::Zeroizing<String>,ApiError>{
+ if let Some(token)=path.strip_prefix("onvif:"){
+  if token.len()>4096{return Err(invalid())}
+  let raw=vault(app)?.camera_secret(token.as_bytes()).map_err(|_|invalid())?;
+  let p:SealedPath=serde_json::from_slice(&raw).map_err(|_|invalid())?;
+  if p.kind!="onvif-path-v1"||p.address!=address||p.port!=port||!path_ok(&p.path){return Err(invalid())}
+  return Ok(zeroize::Zeroizing::new(p.path.clone()))
+ }
+ if !plain_path(path){return Err(invalid())}
+ Ok(zeroize::Zeroizing::new(path.to_owned()))
+}
 fn credentials(s:&Secret)->bool{s.username.len()<=128&&s.password.len()<=256&&!s.username.chars().any(char::is_control)&&!s.password.chars().any(char::is_control)&&(s.password.is_empty()||!s.username.is_empty())}
 fn encoded(s:&str)->String{let mut out=String::new();for b in s.bytes(){if b.is_ascii_alphanumeric()||b"-._~".contains(&b){out.push(b as char)}else{out.push_str(&format!("%{b:02X}"))}}out}
 fn url(row:&Row,path:&str,secret:&Secret)->zeroize::Zeroizing<String>{
@@ -42,7 +67,8 @@ fn new_id()->std::result::Result<String,ApiError>{let mut b=[0u8;16];getrandom::
 pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,mut b:Save)->ApiResult{
  if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
  let nets=super::registry::networks().map_err(|_|invalid())?;
- let name=b.name.trim();if name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!address_ok(&b.address,&nets)||b.port==0||!path_ok(&b.main_path)||!b.sub_path.is_empty()&&!path_ok(&b.sub_path)||!matches!(b.mode.as_str(),"off"|"continuous"|"motion")||!(1..=365).contains(&b.days)||b.revision<0{return Err(invalid())}
+ let name=b.name.trim();if name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!address_ok(&b.address,&nets)||b.port==0||!matches!(b.mode.as_str(),"off"|"continuous"|"motion")||!(1..=365).contains(&b.days)||b.revision<0{return Err(invalid())}
+ let _=resolve_path(app,&b.address,b.port,&b.main_path)?;if !b.sub_path.is_empty(){let _=resolve_path(app,&b.address,b.port,&b.sub_path)?;}
  c.execute_batch(TABLE).map_err(internal)?;
  let old=if b.id.is_empty(){if b.revision!=0{return Err(conflict())}if c.query_row("SELECT count(*) FROM camera_registry",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=128{return Err(conflict())}None}else{if !id_ok(&b.id){return Err(invalid())}let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if r.revision!=b.revision{return Err(conflict())}Some(r)};
  let id=if old.is_some(){b.id.clone()}else{new_id()?};
@@ -84,9 +110,10 @@ pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl 
  if !app.production||!app.admin_write||!app.writes_allowed()||!authorized()?{return Err(denied())}
  let _lock=LOCK.try_lock().map_err(|_|conflict())?;
  if !id_ok(&b.id)||!archive_ready(){return Err(invalid())}
- let row=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if row.revision!=b.revision{return Err(conflict())}
+ let mut row=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if row.revision!=b.revision{return Err(conflict())}
  let nets=super::registry::networks().map_err(|_|invalid())?;
- if !address_ok(&row.address,&nets)||row.port==0||!path_ok(&row.main_path)||!row.sub_path.is_empty()&&!path_ok(&row.sub_path){return Err(invalid())}
+ if !address_ok(&row.address,&nets)||row.port==0{return Err(invalid())}
+ row.main_path=resolve_path(app,&row.address,row.port,&row.main_path)?.to_string();if !row.sub_path.is_empty(){row.sub_path=resolve_path(app,&row.address,row.port,&row.sub_path)?.to_string();}
  let token:Vec<u8>=c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&row.id],|r|r.get(0)).map_err(internal)?;
  let raw=vault(app)?.camera_secret(&token).map_err(internal)?;let s:Secret=serde_json::from_slice(&raw).map_err(internal)?;if !credentials(&s){return Err(invalid())}
  let (client,port)=client()?;

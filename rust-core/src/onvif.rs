@@ -2,7 +2,7 @@
 //! endpoints: only the source IPv4 is returned and no follow-up is automatic.
 use crate::control::Network;
 use serde_json::{json,Value};
-use std::{collections::BTreeSet,net::{Ipv4Addr,SocketAddr,UdpSocket},sync::Mutex,time::{Duration,Instant}};
+use std::{collections::BTreeMap,net::{Ipv4Addr,SocketAddr,UdpSocket},sync::Mutex,time::{Duration,Instant}};
 const SOAP:&str="http://www.w3.org/2003/05/soap-envelope";
 const ADDRESS:&str="http://schemas.xmlsoap.org/ws/2004/08/addressing";
 const DISCOVERY:&str="http://schemas.xmlsoap.org/ws/2005/04/discovery";
@@ -37,6 +37,15 @@ fn response(packet:&[u8],id:&str)->bool{
         })
     })
 }
+// Only use advertised endpoints bound to the exact reply source. No redirects or credentials.
+fn advertised_port(packet:&[u8],ip:Ipv4Addr)->Option<u16>{
+    let doc=roxmltree::Document::parse_with_options(std::str::from_utf8(packet).ok()?,roxmltree::ParsingOptions{allow_dtd:false,nodes_limit:512,..Default::default()}).ok()?;
+    doc.descendants().filter(|n|n.has_tag_name((DISCOVERY,"XAddrs"))).filter_map(|n|n.text()).flat_map(str::split_whitespace).filter_map(|s|{
+        let u=reqwest::Url::parse(s).ok()?;
+        if u.scheme()!="http"||u.host_str()!=Some(ip.to_string().as_str())||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||u.path()!="/onvif/device_service"{return None}
+        u.port_or_known_default().filter(|p|*p!=0)
+    }).next()
+}
 pub(crate) fn scan(production:bool)->Result<Value,ScanError>{
     if !production{return Err(ScanError::Disabled)}
     let raw=std::env::var("TUYA_NETWORKS").map_err(|_|ScanError::Config)?;
@@ -57,22 +66,29 @@ fn discover(nets:&[Network])->anyhow::Result<Vec<Value>>{
     let socket=UdpSocket::bind("0.0.0.0:0")?;socket.set_multicast_ttl_v4(1)?;
     socket.send_to(query(&id).as_bytes(),("239.255.255.250",3702))?;
     let end=Instant::now()+Duration::from_secs(5);
-    let mut buf=[0;MAX_PACKET+1];let mut found=BTreeSet::new();
+    let mut buf=[0;MAX_PACKET+1];let mut found=BTreeMap::new();
     for _ in 0..256{
         let left=end.saturating_duration_since(Instant::now());if left.is_zero(){break}
         socket.set_read_timeout(Some(left))?;
         let (n,src)=match socket.recv_from(&mut buf){Ok(v)=>v,Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::TimedOut)=>break,Err(e)=>return Err(e.into())};
         let SocketAddr::V4(src)=src else{continue};let ip=*src.ip();
-        if allowed(ip,nets)&&response(&buf[..n],&id){found.insert(ip);}
+        if allowed(ip,nets)&&response(&buf[..n],&id){let port=advertised_port(&buf[..n],ip);found.entry(ip).and_modify(|p|{if port.is_some(){*p=port}}).or_insert(port);}
         if found.len()>=128{break}
     }
-    Ok(found.into_iter().map(|ip|json!({"address":ip.to_string(),"protocol":"onvif","verified":false})).collect())
+    Ok(found.into_iter().map(|(ip,port)|json!({"address":ip.to_string(),"onvif_port":port,"protocol":"onvif","verified":false})).collect())
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     fn fixture(id:&str)->String{format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESS}" xmlns:d="{DISCOVERY}" xmlns:n="{DEVICE}"><s:Header><a:RelatesTo>{id}</a:RelatesTo><a:Action>{DISCOVERY}/ProbeMatches</a:Action></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><d:Types>n:NetworkVideoTransmitter</d:Types><d:XAddrs>http://127.0.0.1/evil</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#)}
     #[test]fn correlated_namespace_match(){let f=fixture("urn:uuid:test");assert!(response(f.as_bytes(),"urn:uuid:test"));assert!(!response(f.as_bytes(),"other"));assert!(!response(f.replace(DEVICE,"urn:fake").as_bytes(),"urn:uuid:test"));assert!(!response(f.replace("ProbeMatches","Other").as_bytes(),"urn:uuid:test"));assert!(!response(f.replace("NetworkVideoTransmitter","Device").as_bytes(),"urn:uuid:test"));}
+    #[test]fn advertised_port_is_bound_to_source(){
+        let ip="10.10.10.3".parse().unwrap();let f=fixture("x");
+        let valid=f.replace("http://127.0.0.1/evil","http://10.10.10.3:8899/onvif/device_service");
+        assert_eq!(advertised_port(valid.as_bytes(),ip),Some(8899));
+        assert_eq!(advertised_port(f.as_bytes(),ip),None);
+        assert_eq!(advertised_port(valid.replace(":8899",":8899@10.10.10.3:80").as_bytes(),ip),None);
+    }
     #[test]fn malformed_and_bounded(){assert!(!response(b"<bad>","x"));assert!(!response(&vec![b'a';MAX_PACKET+1],"x"));let f=fixture("x");assert!(!response(format!("<!DOCTYPE s:Envelope []>{f}").as_bytes(),"x"));assert!(!response(f.replace("<a:RelatesTo>x</a:RelatesTo>","<a:RelatesTo>x</a:RelatesTo><a:RelatesTo>x</a:RelatesTo>").as_bytes(),"x"));}
     #[test]fn private_allowlist(){let n=[Network::parse("10.10.10.0/24").unwrap()];assert!(allowed("10.10.10.3".parse().unwrap(),&n));for ip in ["10.10.11.3","10.10.10.255","127.0.0.1","8.8.8.8"]{assert!(!allowed(ip.parse().unwrap(),&n))}assert!(matches!(scan(false),Err(ScanError::Disabled)));}
 }

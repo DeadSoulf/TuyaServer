@@ -40,6 +40,7 @@ httparse = "=1.10.1"
 esphome-client = { version = "=0.2.1", default-features = false, features = ["api-1-16"] }
 snow = "=0.10.3"
 roxmltree = "=0.21.1"
+digest_auth = "=0.4.0"
 
 [profile.release]
 lto = "thin"

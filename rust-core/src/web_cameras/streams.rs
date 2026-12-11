@@ -27,10 +27,31 @@ fn soap(c:&reqwest::blocking::Client,endpoint:&str,ns:&str,op:&str,content:&str,
   let mut h=ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);h.update(&nonce);h.update(created.as_bytes());h.update(p.password.as_bytes());
   format!(r#"<wsse:Security s:mustUnderstand="1"><wsse:UsernameToken><wsse:Username>{}</wsse:Username><wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</wsse:Password><wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</wsse:Nonce><wsu:Created>{}</wsu:Created></wsse:UsernameToken></wsse:Security>"#,esc(&p.username),Base64::encode_string(h.finish().as_ref()),Base64::encode_string(&nonce),created)
  };
- let request=zeroize::Zeroizing::new(format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{ns}" xmlns:tt="{TT}" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><s:Header>{header}</s:Header><s:Body><m:{op}>{content}</m:{op}></s:Body></s:Envelope>"#));
- let r=c.post(endpoint).timeout(left).header("Content-Type",format!("application/soap+xml; charset=utf-8; action=\"{ns}/{op}\"")).body(request.as_bytes().to_vec()).send().map_err(|_|anyhow::anyhow!("ONVIF connection failed"))?;
+ let envelope=|header:&str|zeroize::Zeroizing::new(format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{ns}" xmlns:tt="{TT}" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><s:Header>{header}</s:Header><s:Body><m:{op}>{content}</m:{op}></s:Body></s:Envelope>"#));
+ let send=|request:&str,auth:Option<&str>|->anyhow::Result<reqwest::blocking::Response>{
+  let left=end.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));if left.is_zero(){anyhow::bail!("deadline")}
+  let mut r=c.post(endpoint).timeout(left).header("Content-Type",format!("application/soap+xml; charset=utf-8; action=\"{ns}/{op}\"")).body(request.as_bytes().to_vec());
+  if let Some(a)=auth{r=r.header("Authorization",a)}
+  r.send().map_err(|_|anyhow::anyhow!("ONVIF connection failed"))
+ };
+ let request=envelope("");
+ let mut r=send(&request,None)?;
+ if r.status()==reqwest::StatusCode::UNAUTHORIZED&&!p.username.is_empty(){
+  let challenge=r.headers().get_all("www-authenticate").iter().filter_map(|v|v.to_str().ok()).find(|v|v.len()<=4096&&v.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("Digest "))).ok_or_else(||anyhow::anyhow!("unsupported ONVIF auth"))?;
+  let mut prompt=digest_auth::parse(challenge).map_err(|_|anyhow::anyhow!("invalid Digest challenge"))?;
+  let u=reqwest::Url::parse(endpoint)?;let context=digest_auth::AuthContext::new_post(p.username.as_str(),p.password.as_str(),u.path(),Some(request.as_bytes()));
+  let auth=zeroize::Zeroizing::new(prompt.respond(&context).map_err(|_|anyhow::anyhow!("Digest failed"))?.to_string());
+  r=send(&request,Some(&auth))?;
+ }else if !r.status().is_success()&&!header.is_empty(){
+  r=send(&envelope(&header),None)?;
+ }
  if !r.status().is_success(){anyhow::bail!("ONVIF request rejected")}
- let mut raw=zeroize::Zeroizing::new(String::new());r.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("oversized XML")}Ok(raw)
+ let mut raw=zeroize::Zeroizing::new(String::new());r.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("oversized XML")}
+ if !header.is_empty()&&parse(&raw).ok().is_some_and(|d|body(&d,SOAP,"Fault").is_some()){
+  let r=send(&envelope(&header),None)?;if !r.status().is_success(){anyhow::bail!("ONVIF request rejected")}
+  raw.clear();r.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("oversized XML")}
+ }
+ Ok(raw)
 }
 fn safe_media(raw:&str,ip:Ipv4Addr,port:u16)->Option<String>{
  let d=parse(raw).ok()?;let n=body(&d,DEV,"GetCapabilitiesResponse")?.children().find(|n|n.has_tag_name((DEV,"Capabilities")))?;
@@ -61,17 +82,16 @@ fn rtsp(raw:&str,ip:Ipv4Addr)->Option<(u16,String)>{
  let uri=zeroize::Zeroizing::new(text_of(n,TT,"Uri")?.to_string());let u=reqwest::Url::parse(&uri).ok()?;
  if u.scheme()!="rtsp"||u.host_str()!=Some(ip.to_string().as_str())||!u.username().is_empty()||u.password().is_some()||u.fragment().is_some(){return None}
  let port=u.port().unwrap_or(554);if port==0{return None}
- // Query parameters can contain opaque credentials; reject suspicious secret-bearing keys.
- if u.query_pairs().any(|(k,_)|{let k=k.to_ascii_lowercase();["pass","auth","token","secret","key","user"].iter().any(|s|k.contains(s))}){return None}
+ // All discovered paths, including proprietary credential-bearing queries, are sealed before projection.
  let path=if let Some(q)=u.query(){format!("{}?{}",u.path(),q)}else{u.path().to_owned()};
  super::path_ok(&path).then_some((port,path))
 }
-fn probe(p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
+fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build()?;
- let end=Instant::now()+Duration::from_secs(20);let device=format!("http://{ip}:{}/onvif/device_service",p.onvif_port);
+ let end=Instant::now()+Duration::from_secs(28);let device=format!("http://{ip}:{}/onvif/device_service",p.onvif_port);
  let media=soap(&c,&device,DEV,"GetCapabilities","<m:Category>Media</m:Category>",p,end).ok().and_then(|v|safe_media(&v,ip,p.onvif_port)).unwrap_or_else(||format!("http://{ip}:{}/onvif/media_service",p.onvif_port));
- let raw=soap(&c,&media,MEDIA,"GetProfiles","",p,end)?;let profiles=profiles(&raw)?;if profiles.is_empty(){anyhow::bail!("no video profiles")}
+ let raw=soap(&c,&media,MEDIA,"GetProfiles","",p,end).map_err(|_|anyhow::anyhow!("profiles request failed"))?;let profiles=profiles(&raw)?;if profiles.is_empty(){anyhow::bail!("no video profiles")}
  let mut found=vec![];
  for pr in profiles.iter().take(8){
   let content=format!("<m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup><m:ProfileToken>{}</m:ProfileToken>",esc(&pr.token));
@@ -80,19 +100,26 @@ fn probe(p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let Some((main,port,path))=found.first()else{anyhow::bail!("no safe RTSP URI")};
  let sub=found.iter().rev().find(|(pr,pt,pa)|!main.source.is_empty()&&pr.source==main.source&&pt==port&&pa!=path&&(u64::from(pr.width)*u64::from(pr.height)<u64::from(main.width)*u64::from(main.height)||pr.bitrate>0&&main.bitrate>pr.bitrate));
  let describe=|pr:&Profile|json!({"width":pr.width,"height":pr.height,"bitrate":pr.bitrate,"fps":pr.fps,"codec":pr.codec});
- Ok(json!({"port":port,"main_path":path,"main":describe(main),"sub_path":sub.map(|(_,_,path)|path.as_str()).unwrap_or(""),"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false}))
+ let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
+ let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
+ Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true}))
 }
 pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(super::denied())}
  let nets=super::super::registry::networks().map_err(|_|super::invalid())?;
  if !super::address_ok(&p.address,&nets)||p.onvif_port==0||p.username.len()>128||p.password.len()>256||p.username.chars().any(char::is_control)||p.password.chars().any(char::is_control)||p.username.is_empty()&&!p.password.is_empty(){return Err(super::invalid())}
  let mut g=PROBE.try_lock().map_err(|_|super::conflict())?;if g.is_some_and(|t|t.elapsed()<Duration::from_secs(3)){return Err(super::conflict())}
- *g=Some(Instant::now());let result=probe(&p,p.address.parse().map_err(|_|super::invalid())?);*g=Some(Instant::now());
- if !authorized()?{return Err(super::denied())}result.map(Json).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"ONVIF не вернул доступные потоки. Проверьте порт, учётную запись ONVIF или укажите RTSP вручную."))
+ *g=Some(Instant::now());let result=probe(app,&p,p.address.parse().map_err(|_|super::invalid())?);*g=Some(Instant::now());
+ if !authorized()?{return Err(super::denied())}result.map(Json).map_err(|e|ApiError(StatusCode::BAD_GATEWAY,match e.to_string().as_str(){
+  "profiles request failed"=>"ONVIF GetProfiles: камера не приняла запрос. Проверьте ONVIF-порт и учётные данные.",
+  "no video profiles"=>"ONVIF: ответ получен, но совместимые видеопрофили отсутствуют.",
+  "no safe RTSP URI"=>"ONVIF: профили получены, но камера не вернула допустимый RTSP URI.",
+  _=>"ONVIF: не удалось получить или безопасно сохранить потоки."
+ }))
 }
 #[cfg(test)]mod tests{
  use super::*;
- #[test]fn stream_uri_policy(){let ip="192.168.1.2".parse().unwrap();let fixture=|u:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetStreamUriResponse><m:MediaUri><t:Uri>{}</t:Uri></m:MediaUri></m:GetStreamUriResponse></s:Body></s:Envelope>"#,esc(u));assert_eq!(rtsp(&fixture("rtsp://192.168.1.2:554/Streaming/Channels/101"),ip),Some((554,"/Streaming/Channels/101".into())));for u in ["rtsp://127.0.0.1/x","http://192.168.1.2/x","rtsp://a:b@192.168.1.2/x","rtsp://192.168.1.2/x?token=abc"]{assert!(rtsp(&fixture(u),ip).is_none())}}
+ #[test]fn stream_uri_policy(){let ip="192.168.1.2".parse().unwrap();let fixture=|u:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetStreamUriResponse><m:MediaUri><t:Uri>{}</t:Uri></m:MediaUri></m:GetStreamUriResponse></s:Body></s:Envelope>"#,esc(u));assert_eq!(rtsp(&fixture("rtsp://192.168.1.2:554/Streaming/Channels/101"),ip),Some((554,"/Streaming/Channels/101".into())));for u in ["rtsp://127.0.0.1/x","http://192.168.1.2/x","rtsp://a:b@192.168.1.2/x"]{assert!(rtsp(&fixture(u),ip).is_none())}}
  #[test]fn ranked_profiles(){let p=|token:&str,w:u32,h:u32|format!(r#"<m:Profiles token="{token}"><t:VideoSourceConfiguration><t:SourceToken>sensor1</t:SourceToken></t:VideoSourceConfiguration><t:VideoEncoderConfiguration><t:Resolution><t:Width>{w}</t:Width><t:Height>{h}</t:Height></t:Resolution><t:Encoding>H264</t:Encoding></t:VideoEncoderConfiguration></m:Profiles>"#);let f=format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetProfilesResponse>{}{}</m:GetProfilesResponse></s:Body></s:Envelope>"#,p("sub",640,360),p("main",1920,1080));let a=profiles(&f).unwrap();assert_eq!(a[0].token,"main");assert_eq!(a[1].token,"sub");}
 }
 
