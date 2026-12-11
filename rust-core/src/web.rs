@@ -5,6 +5,7 @@ use super::*;
 #[path="web_settings.rs"]pub(super) mod settings;
 #[path="web_energy.rs"]mod energy_admin;
 #[path="web_registry.rs"]pub(super) mod registry;
+#[path="web_cameras.rs"]pub(super) mod cameras;
 #[path="web_esphome.rs"]pub(super) mod esphome;
 #[path="web_station.rs"]pub(super) mod station;
 #[path="web_diagnostics.rs"]pub(super) mod diagnostics;
@@ -186,7 +187,7 @@ async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(
     Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
 }
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
+    Router::new().merge(cameras::routes()).route("/",get(home)).route("/manifest.webmanifest",get(manifest)).route("/app-icon-192.png",get(icon192)).route("/app-icon-512.png",get(icon512))
         .route("/api/health",get(health)).route("/api/updates/check",get(updates::check)).route("/api/updates/staged",get(updates::staged_status)).route("/api/updates/install-staged",post(updates::install_staged)).route("/api/session",get(session)).route("/api/login",post(login)).route("/api/logout",post(logout))
         .route("/api/modules",get(modules)).route("/api/frigate/status",get(frigate_status)).route("/api/onvif/discover",post(onvif_discover)).route("/api/frigate/cameras/{id}/frame",get(frigate_frame)).route("/api/energy/cost",get(cost)).route("/api/devices",get(devices)).route("/api/zigbee",get(zigbee)).route("/api/cards/live",get(live))
         .route("/api/favorites",get(favorites)).route("/api/device-order",get(order)).route("/api/card-preferences",get(preferences))

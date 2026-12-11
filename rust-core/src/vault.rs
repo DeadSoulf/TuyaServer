@@ -31,6 +31,11 @@ impl Vault {
             let mut q=db.connection().prepare("SELECT key_token FROM esphome_nodes")?;
             for r in q.query_map([],|r|r.get::<_,Vec<u8>>(0))?{let _=self.esphome_key(&r?)?;}
         }
+        let cameras:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0))?;
+        if cameras{
+            let mut q=db.connection().prepare("SELECT secret FROM camera_registry")?;
+            for r in q.query_map([],|r|r.get::<_,Vec<u8>>(0))?{let _=self.camera_secret(&r?)?;}
+        }
         Ok(count)
     }
     pub(crate) fn read_json(&self,path:&Path)->Result<serde_json::Value>{
@@ -71,6 +76,17 @@ impl Vault {
         let result=(||->Result<()>{f.write_all(encrypted.as_bytes())?;f.sync_all()?;renameat(&dir,tmp.as_str(),&dir,name)?;dir.sync_all()?;Ok(())})();
         if result.is_err(){let _=unlinkat(&dir,tmp.as_str(),AtFlags::empty());}
         result
+    }
+    pub(crate) fn encrypt_camera(&self,raw:&[u8])->Result<Vec<u8>>{
+        if raw.len()>2048{bail!("invalid camera secret length")}
+        let mut data=Zeroizing::new(b"camera-secret-v1:".to_vec());data.extend_from_slice(raw);
+        Ok(self.0.encrypt(&data).into_bytes())
+    }
+    pub(crate) fn camera_secret(&self,token:&[u8])->Result<Zeroizing<Vec<u8>>>{
+        if token.len()>4096{bail!("invalid camera token")}
+        let raw=Zeroizing::new(self.0.decrypt(std::str::from_utf8(token)?).map_err(|_|anyhow::anyhow!("camera secret authentication failed"))?);
+        let secret=raw.strip_prefix(b"camera-secret-v1:").filter(|s|s.len()<=2048).ok_or_else(||anyhow::anyhow!("invalid camera secret"))?;
+        Ok(Zeroizing::new(secret.to_vec()))
     }
     pub(crate) fn encrypt_esphome(&self,raw:&[u8])->Result<Vec<u8>>{
         if raw.len()!=32{bail!("invalid ESPHome key length")}
