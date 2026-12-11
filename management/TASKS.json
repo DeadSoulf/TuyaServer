@@ -62,7 +62,7 @@
         "TS-02",
         "TS-03"
       ],
-      "evidence": "1.1.32 содержит совместимый H.264 и оригинал; UI на 8080 присутствует. Нужна приёмка."
+      "evidence": "1.1.32 содержит совместимый H.264 и оригинал; UI на 8080 присутствует. Нужна приёмка. Коммит 3ee9549: полуоткрытые интервалы архива, хронологическая сортировка, регрессии. Native Linux packages PASS; предыдущая установленная 1.1.32 и пользовательская приёмка без изменения."
     },
     {
       "id": "TS-07",
@@ -74,7 +74,7 @@
         "TS-02",
         "TS-03"
       ],
-      "evidence": "В 1.1.32; оба потока проверены на одной камере ранее; браузерная приёмка ожидает."
+      "evidence": "В 1.1.32; оба потока проверены на одной камере ранее; браузерная приёмка ожидает. 3ee9549: loopback smoke отличает байты main/sub, отсутствие sub не подменяет main. Native Linux packages PASS; нагрузка/браузерная приёмка не выполнены."
     },
     {
       "id": "TS-08",
@@ -83,7 +83,7 @@
       "priority": "high",
       "status": "partial",
       "depends_on": [],
-      "evidence": "ONVIF + SSDP; нужны прочие безопасные механизмы и реальная проверка."
+      "evidence": "ONVIF + SSDP; нужны прочие безопасные механизмы и реальная проверка. 3c2c67c: добавлен bounded DNS-SD RTSP PTR-поиск с IP allowlist, корреляцией, TTL=1, объединением ONVIF/SSDP. CI и Web-метка mdns/реальная совместимость ожидаются."
     },
     {
       "id": "TS-09",
@@ -94,7 +94,7 @@
       "depends_on": [
         "TS-08"
       ],
-      "evidence": "RTSP TCP/UDP, HTTP MJPEG/FLV, RTMP: schema PASS; реальная совместимость альтернативных камер и фирменные адаптеры не подтверждены."
+      "evidence": "RTSP TCP/UDP, HTTP MJPEG/FLV, RTMP: schema PASS; реальная совместимость альтернативных камер и фирменные адаптеры не подтверждены. 10bc52a: статические RTSP-шаблоны Hikvision, Dahua, Reolink, без сетевых действий. Не фирменные SDK; RTSP TCP/UDP, MJPEG/FLV, RTMP конфигурации имеются. CI, UI и реальные адаптеры остаются."
     },
     {
       "id": "TS-10",
@@ -105,18 +105,18 @@
       "depends_on": [
         "TS-08"
       ],
-      "evidence": "ONVIF GetDeviceInformation реализован в 1.1.32; проверка разных производителей ожидает."
+      "evidence": "ONVIF GetDeviceInformation реализован в 1.1.32; проверка разных производителей ожидает. 3c2c67c: проекция ONVIF metadata отбрасывает дубликаты, nested и serial; синтетические тесты добавлены. CI/проверка производителей ожидаются."
     },
     {
       "id": "TS-11",
       "title": "Проверка получения видео до сохранения камеры",
       "owner": "video",
       "priority": "high",
-      "status": "todo",
+      "status": "partial",
       "depends_on": [
         "TS-09"
       ],
-      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial."
+      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial. 88c7c64: отдельный Web admin pre-save HTTP MJPEG probe, два декодируемых кадра, bounded IO, secret-free FFmpeg argv. Синтетический вызов FFmpeg в изолированной среде PASS; весь Rust CI и независимый аудит ожидаются. RTSP/RTMP/FLV, привязка к сохранению, Web/Android и физическая проверка не готовы."
     },
     {
       "id": "TS-12",
@@ -150,7 +150,7 @@
       "depends_on": [
         "TS-06"
       ],
-      "evidence": "Оригинальный фрагмент скачивается; экспорт выбранного диапазона не готов."
+      "evidence": "Оригинальный фрагмент скачивается; экспорт выбранного диапазона не готов. 670aba0: bounded MP4 export API (60 с, 16 МиБ, один upstream), auth before/after, no-store, MP4 box checks. Native Linux packages PASS (run 48788296213). Web UI, реальные файлы и точность GOP/пробелы ожидаются."
     },
     {
       "id": "TS-15",
@@ -161,18 +161,18 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки."
+      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки. 10bc52a: безопасная проекция enabled/detection_fps/process_fps/skipped_fps из Frigate. Не включает детекцию; CI и нагрузка/физическая приёмка не подтверждены."
     },
     {
       "id": "TS-16",
       "title": "PTZ",
       "owner": "video",
       "priority": "medium",
-      "status": "todo",
+      "status": "partial",
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture."
+      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются."
     },
     {
       "id": "TS-17",
@@ -205,7 +205,7 @@
       "priority": "high",
       "status": "installed",
       "depends_on": [],
-      "evidence": "UI и 85/95% предупреждения в 1.1.32; проверить пороги и отсутствие диска."
+      "evidence": "UI и 85/95% предупреждения в 1.1.32; проверить пороги и отсутствие диска. 3ee9549, 670aba0: 85/95% тесты, fail-closed mount/директории и statvfs/zero usable. Native Linux packages PASS для обеих правок; конкретный UUID HDD и физическое снятие диска не проверены."
     },
     {
       "id": "TS-20",
