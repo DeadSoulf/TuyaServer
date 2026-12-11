@@ -20,11 +20,13 @@
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",
-    "active_workers": "not_started",
+    "active_workers": "none_after_first_wave",
     "limit": 3
   },
   "notes": [
     "Runtime observations taken from connected server read-only inspection.",
-    "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md."
-  ]
+    "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md.",
+    "Первая волна: исследование TS-11 и TS-20, ограниченное статическое ревью TS-30; выпуск и физические испытания не проводились."
+  ],
+  "development_base": "9635160bddacb2e70739520cad779ea0db6259c1"
 }
