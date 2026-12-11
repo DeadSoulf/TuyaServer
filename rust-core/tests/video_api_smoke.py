@@ -20,7 +20,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Range")=="bytes=0-99":
                 self.reply(206,segment[:100],"video/mp4",{"Content-Range":f"bytes 0-99/{len(segment)}"})
             else:self.reply(200,segment,"video/mp4")
-        elif self.path==f"/live/mse/api/ws?src={camera}" and self.headers.get("Upgrade","").lower()=="websocket":
+        elif self.path in (f"/live/mse/api/ws?src={camera}",f"/live/mse/api/ws?src={camera}_sub") and self.headers.get("Upgrade","").lower()=="websocket":
             key=self.headers["Sec-WebSocket-Key"]
             accept=base64.b64encode(hashlib.sha1((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
             self.send_response(101);self.send_header("Upgrade","websocket");self.send_header("Connection","Upgrade");self.send_header("Sec-WebSocket-Accept",accept);self.end_headers()
@@ -48,8 +48,8 @@ try:
         p=pathlib.Path(td);data=p/"data";data.mkdir(mode=0o700)
         password=subprocess.check_output([str(binary),"init",str(data)],text=True).strip()
         with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
-            c.execute("CREATE TABLE camera_registry(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,archived INTEGER NOT NULL)")
-            c.execute("INSERT INTO camera_registry VALUES(?,1,0)",(camera,))
+            c.execute("CREATE TABLE camera_registry(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,archived INTEGER NOT NULL,sub_path TEXT NOT NULL)")
+            c.execute("INSERT INTO camera_registry VALUES(?,1,0,?)",(camera,"/fixture-sub"))
         cert=p/"cert.pem";key=p/"key.pem"
         subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
@@ -66,10 +66,10 @@ try:
                 except urllib.error.HTTPError as e:x=e
                 with x:
                     raw=x.read();assert x.status==code,(path,x.status,code);return raw,x.headers
-            def ws(origin,cookie,expect):
+            def ws(origin,cookie,expect,stream="main"):
                 with ctx.wrap_socket(socket.create_connection(("127.0.0.1",port),timeout=5),server_hostname="127.0.0.1") as s:
                     s.settimeout(10);key=base64.b64encode(os.urandom(16)).decode()
-                    request=f"GET /api/video/{camera}/live?hevc=false HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n"
+                    request=f"GET /api/video/{camera}/live?hevc=false&stream={stream} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n"
                     if cookie:request+=f"Cookie: {cookie}\r\n"
                     s.sendall((request+"\r\n").encode())
                     with s.makefile("rb") as f:
@@ -92,7 +92,8 @@ try:
                 raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=0-99"});assert raw==segment[:100] and h["Content-Range"].startswith("bytes 0-99/")
                 req(route,cookie=cookie,code=400,extra={"Range":"bytes=1-2,3-4"})
                 req(route,code=401)
-                ws("https://example.invalid",cookie,403);ws(url,None,401);ws(url,cookie,101)
+                req(f"/api/video/{camera}/compatible/{now}",code=401)
+                ws("https://example.invalid",cookie,403);ws(url,None,401);ws(url,cookie,101);ws(url,cookie,101,"sub");ws(url,cookie,400,"invalid")
                 print("VIDEO API PASS: archive timeline, range, admin-only camera registry, Origin, fixed MSE handshake and binary relay")
             finally:
                 proc.terminate()

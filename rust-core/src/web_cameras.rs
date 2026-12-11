@@ -56,7 +56,7 @@ fn exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FR
 fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?})}
 const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabled,mode,days,archived,saved_revision FROM camera_registry";
 fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}Ok(c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?)}
-fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":r.main_path,"sub_path":r.sub_path,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
+fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":r.main_path,"sub_path":r.sub_path,"has_substream":!r.sub_path.is_empty(),"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
 fn list(c:&Connection)->ApiResult{
  let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{rows.push(public(&r.map_err(internal)?));}}
@@ -92,7 +92,13 @@ fn config(r:&Row,s:&Secret)->Value{
  let main=url(r,&r.main_path,s);
  let inputs=if r.sub_path.is_empty(){json!([{"path":main.as_str(),"roles":["record","detect"]}])}else{let sub=url(r,&r.sub_path,s);json!([{"path":main.as_str(),"roles":["record"]},{"path":sub.as_str(),"roles":["detect"]}])};
  let enabled=r.enabled&&!r.archived;
- json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":{(r.id.clone()):[main.as_str(),format!("ffmpeg:{}#video=h264#width=640",r.id)]}},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
+ let mut streams=serde_json::Map::new();
+ streams.insert(r.id.clone(),json!([main.as_str(),format!("ffmpeg:{}#video=h264#width=1280",r.id)]));
+ if !r.sub_path.is_empty(){
+  let sub=url(r,&r.sub_path,s);let id=format!("{}_sub",r.id);
+  streams.insert(id.clone(),json!([sub.as_str(),format!("ffmpeg:{id}#video=h264")]));
+ }
+ json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":streams},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":false,"fps":5},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}},"motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}})
 }
 fn client()->std::result::Result<(reqwest::blocking::Client,u16),ApiError>{
  let _=rustls::crypto::ring::default_provider().install_default();
@@ -126,7 +132,7 @@ pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl 
  let mut body=config(&row,&s);let encoded=zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(internal)?);
  use zeroize::Zeroize;
  if let Some(inputs)=body["config_data"]["cameras"][&row.id]["ffmpeg"]["inputs"].as_array_mut(){for input in inputs{if let Value::String(mut p)=std::mem::take(&mut input["path"]){p.zeroize();}}}
- if let Some(streams)=body["config_data"]["go2rtc"]["streams"][&row.id].as_array_mut(){for x in streams{if let Value::String(mut p)=std::mem::take(x){p.zeroize();}}}
+ if let Some(streams)=body["config_data"]["go2rtc"]["streams"].as_object_mut(){for stream in streams.values_mut(){if let Some(items)=stream.as_array_mut(){for x in items{if let Value::String(mut p)=std::mem::take(x){p.zeroize();}}}}}
  let result=response(client.put(format!("http://127.0.0.1:{port}/api/config/set")).header("Content-Type","application/json").body(encoded.to_vec()).send().map_err(|_|upstream())?)?;
  if result["success"]!=true{return Err(upstream())}
  let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;

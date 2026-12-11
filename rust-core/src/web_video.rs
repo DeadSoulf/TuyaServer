@@ -7,6 +7,7 @@ use tokio::{sync::Semaphore,time::{timeout,Instant}};
 use tokio_tungstenite::{connect_async_with_config,tungstenite::{Message as UpMessage,protocol::WebSocketConfig}};
 static LIVE:Semaphore=Semaphore::const_new(16);
 static ARCHIVE:Semaphore=Semaphore::const_new(4);
+static TRANSCODE:Semaphore=Semaphore::const_new(1);
 const MAX_SEGMENT:usize=64*1024*1024;
 fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Видеоданные недоступны")}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры видео")}
@@ -98,7 +99,39 @@ async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(St
  if let Some(v)=range{out=out.header(header::CONTENT_RANGE,v)}
  out.body(Body::from_stream(stream)).map_err(internal)
 }
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct LiveQuery{#[serde(default)]hevc:bool}
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+fn compatible_file(path:&str,p:u16)->std::result::Result<Vec<u8>,ApiError>{
+ use std::{fs,os::unix::fs::DirBuilderExt,process::{Command,Stdio},io::Write};
+ let mut random=[0u8;16];getrandom::getrandom(&mut random).map_err(internal)?;
+ let dir=std::env::temp_dir().join(format!("tuya-video-{}",hex::encode(random)));
+ fs::DirBuilder::new().mode(0o700).create(&dir).map_err(internal)?;
+ let _cleanup=Scratch(dir.clone());let input=dir.join("source.mp4");let output=dir.join("compatible.mp4");
+ let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
+ if r.status()==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
+ if !r.status().is_success()||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+ let len=r.content_length().filter(|n|*n>0&&*n<=MAX_SEGMENT as u64).ok_or_else(unavailable)?;
+ let mut file=fs::File::create(&input).map_err(internal)?;
+ let n=std::io::copy(&mut r.take(len+1),&mut file).map_err(|_|unavailable())?;
+ if n!=len{return Err(unavailable())}file.flush().map_err(internal)?;drop(file);
+ let mut child=Command::new("/usr/bin/ffmpeg").env_clear().env("PATH","/usr/bin:/bin")
+  .args(["-nostdin","-hide_banner","-loglevel","error","-max_alloc","67108864","-threads","2","-filter_threads","1","-protocol_whitelist","file,pipe","-f","mov","-enable_drefs","0","-use_absolute_path","0","-i"])
+  .arg(&input).args(["-map","0:v:0","-map","0:a:0?","-t","120","-vf","scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2","-c:v","libx264","-threads","2","-preset","ultrafast","-crf","24","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-movflags","+faststart","-fs","16777216","-f","mp4"])
+  .arg(&output).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_|ApiError(StatusCode::SERVICE_UNAVAILABLE,"FFmpeg для совместимого архива недоступен"))?;
+ let end=std::time::Instant::now()+Duration::from_secs(35);
+ loop{match child.try_wait(){Ok(Some(status)) if status.success()=>break,Ok(Some(_))=>return Err(unavailable()),Ok(None) if std::time::Instant::now()<end=>std::thread::sleep(Duration::from_millis(100)),_=>{let _=child.kill();let _=child.wait();return Err(unavailable())}}}
+ let size=fs::metadata(&output).map_err(|_|unavailable())?.len();if size<16||size>=16*1024*1024{return Err(unavailable())}
+ let data=fs::read(output).map_err(|_|unavailable())?;if data.get(4..8)!=Some(b"ftyp"){return Err(unavailable())}Ok(data)
+}
+async fn compatible(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
+ let path=segment_path(&id,ts).ok_or_else(invalid)?;authorize(app.clone(),h.clone(),id.clone(),false).await?;
+ let p=port()?;let permit=TRANSCODE.try_acquire().map_err(|_|busy())?;
+ let bytes=tokio::task::spawn_blocking(move||{let _permit=permit;compatible_file(&path,p)}).await.map_err(internal)??;
+ authorize(app,h,id,false).await?;
+ Ok(([(header::CONTENT_TYPE,"video/mp4"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct LiveQuery{#[serde(default)]hevc:bool,#[serde(default)]stream:StreamChoice}
+#[derive(Deserialize,Default,Clone,Copy)]#[serde(rename_all="lowercase")]enum StreamChoice{#[default]Main,Sub}
 async fn live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>,ws:WebSocketUpgrade)->std::result::Result<Response,ApiError>{
  if !camera(&id){return Err(invalid())}
  // Browser WebSockets carry cookies; require the exact same HTTPS Origin.
@@ -107,14 +140,23 @@ async fn live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Que
  if origin!=Some(format!("https://{host}").as_str()){return Err(denied())}
  authorize(app.clone(),h.clone(),id.clone(),true).await?;
  let p=port()?;let permit=LIVE.try_acquire().map_err(|_|busy())?;
+ let source=match q.stream{StreamChoice::Main=>id.clone(),StreamChoice::Sub=>{
+  let check=id.clone();
+  let _=work(app.clone(),move|_,db|{
+   let available:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND sub_path<>'' AND enabled=1 AND archived=0)",[check],|r|r.get(0)).map_err(internal)?;
+   if !available{return Err(ApiError(StatusCode::NOT_FOUND,"Дополнительный поток не настроен"))}Ok(Json(json!(true)))
+  }).await?;
+  format!("{id}_sub")
+ }};
+
  Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move|socket|async move{
-  let _permit=permit;live_socket(socket,app,h,id,p,q.hevc).await;
+  let _permit=permit;live_socket(socket,app,h,id,source,p,q.hevc).await;
  }))
 }
 async fn send(socket:&mut WebSocket,m:Message)->bool{matches!(timeout(Duration::from_secs(5),socket.send(m)).await,Ok(Ok(())))}
-async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,p:u16,hevc:bool){
+async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,source:String,p:u16,hevc:bool){
  let config=WebSocketConfig::default().max_message_size(Some(4*1024*1024)).max_frame_size(Some(4*1024*1024));
- let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={id}");
+ let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={source}");
  let Ok(Ok((mut upstream,_)))=timeout(Duration::from_secs(5),connect_async_with_config(endpoint,Some(config),false)).await else{
   let _=send(&mut socket,Message::Text(r#"{"type":"error","value":"Поток go2rtc недоступен"}"#.into())).await;return
  };
@@ -146,7 +188,7 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,p:u16
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}
