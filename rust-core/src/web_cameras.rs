@@ -1,5 +1,6 @@
 //! Camera registry. Desired settings are independent from active Frigate state.
 use super::*;
+#[path="web_cameras/streams.rs"]pub(in crate::http) mod streams;
 use rusqlite::{Connection,OptionalExtension,params};
 use crate::vault::Vault;
 use std::{net::Ipv4Addr,io::Read,sync::Mutex,time::Duration,os::unix::fs::MetadataExt};
@@ -118,7 +119,8 @@ async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiR
 async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate(app,h,true,move|app,c,u|archive_in(app,c,u,b)).await}
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
 async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
+async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
  fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0}}

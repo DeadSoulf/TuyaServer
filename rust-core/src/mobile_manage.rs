@@ -27,6 +27,7 @@ async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Conne
         let result=f(app,&tx,&u)?;tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
+async fn cameras_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::streams::Probe>)->ApiResult{post_header(&h)?;let t=token(&h)?;work(app,move|a,db|web::cameras::streams::probe_in(a,b,||Ok(principal(a,db.connection(),&t)?.role=="admin"))).await}
 async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,true,web::cameras::read_in).await}
 async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate(app,h,true,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
 async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate(app,h,true,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
@@ -132,7 +133,7 @@ change!(schedule_remove,Id,true,|_,c,u:&PublicAccount,b:Id|{
     if !u.owner{return Err(denied())}schedule_safe(c,Some(b.rule_id))?;Ok(Json(crate::scheduled::remove(c,b.rule_id).map_err(invalid)?))
 });
 pub(super) fn routes()->Router<Shared>{
- Router::new().route("/api/v1/cameras",get(cameras_list).post(cameras_save)).route("/api/v1/cameras/archive",post(cameras_archive)).route("/api/v1/cameras/apply",post(cameras_apply)).route("/api/v1/cameras/restart-frigate",post(cameras_restart)).route("/api/v1/device-order",get(order).post(order_save)).route("/api/v1/personal-preferences",get(prefs).post(prefs_save))
+ Router::new().route("/api/v1/cameras/probe",post(cameras_probe)).route("/api/v1/cameras",get(cameras_list).post(cameras_save)).route("/api/v1/cameras/archive",post(cameras_archive)).route("/api/v1/cameras/apply",post(cameras_apply)).route("/api/v1/cameras/restart-frigate",post(cameras_restart)).route("/api/v1/device-order",get(order).post(order_save)).route("/api/v1/personal-preferences",get(prefs).post(prefs_save))
  .route("/api/v1/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024)))
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))
