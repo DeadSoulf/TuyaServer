@@ -83,7 +83,7 @@
       "priority": "high",
       "status": "partial",
       "depends_on": [],
-      "evidence": "ONVIF + SSDP; нужны прочие безопасные механизмы и реальная проверка. 3c2c67c: добавлен bounded DNS-SD RTSP PTR-поиск с IP allowlist, корреляцией, TTL=1, объединением ONVIF/SSDP. CI и Web-метка mdns/реальная совместимость ожидаются."
+      "evidence": "ONVIF + SSDP; нужны прочие безопасные механизмы и реальная проверка. 3c2c67c: добавлен bounded DNS-SD RTSP PTR-поиск с IP allowlist, корреляцией, TTL=1, объединением ONVIF/SSDP. Web показывает mDNS, ONVIF и SSDP отдельно, включая совпавшие способы; синтетический JS-тест PASS. Реальная совместимость и приёмка ожидаются."
     },
     {
       "id": "TS-09",
@@ -150,7 +150,7 @@
       "depends_on": [
         "TS-06"
       ],
-      "evidence": "Оригинальный фрагмент скачивается; экспорт выбранного диапазона не готов. 670aba0: bounded MP4 export API (60 с, 16 МиБ, один upstream), auth before/after, no-store, MP4 box checks. Native Linux packages PASS (run 48788296213). Web UI, реальные файлы и точность GOP/пробелы ожидаются."
+      "evidence": "670aba0: bounded MP4 export API (до 60 с, 16 МиБ; Native Linux packages PASS, run 48788296213). В Web диапазон выбирается от отметки на шкале; оригинальный фрагмент скачивается отдельной кнопкой. Синтетический тест JS проверяет границы, успешную передачу файла, отказ в доступе и отмену. Реальные записи, браузерная приёмка и работа на сервере не подтверждены."
     },
     {
       "id": "TS-15",
