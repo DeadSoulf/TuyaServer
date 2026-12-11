@@ -1985,7 +1985,7 @@ function prefetchArchiveNext(){
  const ahead={id,file,abort,promise:null};archiveAhead=ahead;
  ahead.promise=fetchCompatible(id,file,abort.signal).catch(()=>null);
 }
-function cancelArchiveVideo(){archivePlayEpoch++;if(archiveFetch)archiveFetch.abort();archiveFetch=null;const v=$('archiveVideo');v.pause();v.removeAttribute('src');v.load();if(archiveObject)URL.revokeObjectURL(archiveObject);archiveObject=null;archiveSeek=null;}
+function cancelArchiveVideo(){archivePlayEpoch++;if(archiveFetch)archiveFetch.abort();archiveFetch=null;const v=$('archiveVideo');v.pause();v.removeAttribute('src');v.load();if(archiveObject)URL.revokeObjectURL(archiveObject);archiveObject=null;archiveSeek=null;archiveWantPlay=false;}
 function stopArchive(){archiveEpoch++;archiveIndex=-1;clearArchiveAhead();cancelArchiveVideo();archiveSegments=[];archiveWindow=null;archiveView=null;$('archiveStatus').textContent='';drawArchive();}
 function videoMode(mode){if(!isAdmin())return;videoTab=mode;for(const k of ['live','archive','settings']){$('videoTab'+k).setAttribute('aria-pressed',String(k===mode));$('videoPane'+k).hidden=k!==mode;}if(mode!=='live')stopLive();if(mode!=='archive')stopArchive();if(mode==='live')run(refreshLive);if(mode==='archive')run(prepareArchive);if(mode==='settings')run(frigateCheck);}
 function fullVideo(node){if(document.fullscreenElement){document.exitFullscreen().catch(()=>{});return}if(node.requestFullscreen)node.requestFullscreen().catch(()=>{});else if(node.querySelector('video')?.webkitEnterFullscreen)node.querySelector('video').webkitEnterFullscreen();}
@@ -2066,7 +2066,20 @@ async function loadArchive(){stopArchive();const epoch=archiveEpoch,id=$('archiv
  if(!archiveSegments.length){$('archiveStatus').textContent='На выбранную дату нет записей';return}
  $('archiveStatus').textContent='Фрагментов: '+archiveSegments.length+' · выберите время';setArchiveView(Math.max(w.after,Math.floor(archiveSegments[0].start)));$('archiveTime').textContent=clock(Number(slider.value));drawArchive();
  }catch(e){if(epoch===archiveEpoch)$('archiveStatus').textContent=e.message}}
-function archiveAt(t,play=true){if(!archiveSegments.length)return;let i=archiveSegments.findIndex(s=>s.start<=t&&s.end>t);if(i<0)i=archiveSegments.findIndex(s=>s.start>=t);if(i<0){$('archiveStatus').textContent='После выбранного времени записей нет';return}const s=archiveSegments[i];openArchiveSegment(i,Math.max(0,t-s.start),play);}
+function archiveAt(t,play=true){
+ if(!archiveWindow||!archiveSegments.length||!Number.isFinite(t))return;
+ t=Math.max(archiveWindow.after,Math.min(archiveWindow.before-1,Math.floor(t)));
+ let i=archiveSegments.findIndex(s=>s.start<=t&&s.end>t);
+ if(i<0)i=archiveSegments.findIndex(s=>s.start>=t&&s.start<archiveWindow.before);
+ if(i<0){
+  // An empty tail of the selected day must not leave the old clip playing.
+  archiveIndex=-1;clearArchiveAhead();cancelArchiveVideo();
+  if(!archiveView||t<archiveView.after||t>=archiveView.before)setArchiveView(t);
+  $('archiveCursor').value=t;$('archiveTime').textContent=clock(t);drawArchive();
+  $('archiveStatus').textContent='После выбранного времени записей нет';return;
+ }
+ const s=archiveSegments[i];openArchiveSegment(i,Math.max(0,t-s.start),play);
+}
 async function openArchiveSegment(i,offset=0,play=true){if(i<0||i>=archiveSegments.length)return;const id=$('archiveCamera').value,s=archiveSegments[i],v=$('archiveVideo');if(!validVideoId(id))return;
  archiveIndex=-1;cancelArchiveVideo();archiveIndex=i;archiveSeek=offset;archiveWantPlay=play;const epoch=archivePlayEpoch,who=activeUser,t=Math.floor(s.start+offset);
  if(!archiveView||t<archiveView.after||t>=archiveView.before)setArchiveView(t);
@@ -2087,7 +2100,7 @@ async function openArchiveSegment(i,offset=0,play=true){if(i<0||i>=archiveSegmen
 $('archiveVideo').onloadedmetadata=()=>{const v=$('archiveVideo');if(archiveIndex<0)return;v.playbackRate=Number($('archiveSpeed').value);if(archiveSeek!=null){v.currentTime=Math.max(0,Math.min(archiveSeek,Math.max(0,v.duration-.05)));archiveSeek=null}if(archiveWantPlay)v.play().catch(()=>{$('archiveStatus').textContent+=' · нажмите Play'})};
 $('archiveVideo').onplaying=()=>prefetchArchiveNext();
 $('archiveVideo').ontimeupdate=()=>{if(archiveIndex<0||!archiveSegments[archiveIndex])return;const t=archiveSegments[archiveIndex].start+$('archiveVideo').currentTime;if(archiveView&&(t<archiveView.after||t>=archiveView.before))setArchiveView(Math.floor(t));$('archiveCursor').value=Math.floor(t);$('archiveTime').textContent=clock(t);drawArchive()};
-$('archiveVideo').onended=()=>{if(archiveIndex+1<archiveSegments.length)openArchiveSegment(archiveIndex+1);else $('archiveStatus').textContent='Конец доступной записи'};
+$('archiveVideo').onended=()=>{if(archiveIndex<0||!$('archiveVideo').ended)return;const next=archiveSegments[archiveIndex+1];if(next&&archiveWindow&&next.start<archiveWindow.before)openArchiveSegment(archiveIndex+1);else $('archiveStatus').textContent='Конец доступной записи'};
 $('archiveVideo').onerror=()=>{if(archiveIndex>=0)$('archiveStatus').textContent='Не удалось воспроизвести фрагмент. Проверьте кодек или выберите другое время.'};
 $('archiveTimeline').onclick=e=>{if(!archiveView)return;const rect=e.currentTarget.getBoundingClientRect(),f=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));const t=Math.min(archiveView.before-1,Math.floor(archiveView.after+f*(archiveView.before-archiveView.after)));archiveAt(t)};
 $('archiveCursor').oninput=()=>{$('archiveTime').textContent=clock(Number($('archiveCursor').value));drawArchive()};
