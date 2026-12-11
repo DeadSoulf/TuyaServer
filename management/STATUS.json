@@ -27,7 +27,7 @@
     "Runtime observations taken from connected server read-only inspection.",
     "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md.",
     "Первая волна: исследование TS-11 и TS-20, ограниченное статическое ревью TS-30; выпуск и физические испытания не проводились.",
-    "TS-21/23: проект очереди и журнала команд; TS-31: исследование миграции путей. Rust offline тест не стартовал из-за отсутствия anyhow; Linux-среда не подтверждена."
+    "TS-21/23: проект очереди и журнала команд; TS-31: исследование миграции путей. Rust offline тест не стартовал из-за отсутствия anyhow; Ubuntu WSL доступна при расширенных правах, но cargo и rustc не обнаружены."
   ],
   "development_base": "a1bae879ea3ddd55393d41412a99dd836cb3186b"
 }
