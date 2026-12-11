@@ -8,6 +8,9 @@ camera="fixture_cam"
 now=int(time.time())-60
 segment=b"\x00\x00\x00\x18ftyp"+b"0"*1016
 sub_segment=b"\x00\x00\x00\x18ftyp"+b"1"*1016
+def box(kind,data):
+    return struct.pack("!I",8+len(data))+kind+data
+clip=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x")
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     def reply(self,code,body,content_type="application/json",headers=None):
@@ -17,6 +20,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith(f"/api/{camera}/recordings?"):
             self.reply(200,json.dumps([{"start_time":now,"end_time":now+10,"motion":3,"path":"/secret"}]).encode())
+        elif self.path==f"/api/{camera}/start/{now}/end/{now+10}/clip.mp4":
+            self.reply(200,clip,"video/mp4")
+        elif self.path==f"/api/{camera}/start/{now}/end/{now+11}/clip.mp4":
+            self.reply(200,clip[:-1],"video/mp4")
+        elif self.path==f"/api/{camera}/start/{now}/end/{now+12}/clip.mp4":
+            self.reply(302,b"",headers={"Location":"http://127.0.0.1:1/"})
         elif self.path.startswith("/recordings/") and self.path.endswith(f"/{camera}/{time.strftime('%M.%S',time.gmtime(now))}.mp4"):
             if self.headers.get("Range")=="bytes=0-99":
                 self.reply(206,segment[:100],"video/mp4",{"Content-Range":f"bytes 0-99/{len(segment)}"})
@@ -93,6 +102,14 @@ try:
                 raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=0-99"});assert raw==segment[:100] and h["Content-Range"].startswith("bytes 0-99/")
                 req(route,cookie=cookie,code=400,extra={"Range":"bytes=1-2,3-4"})
                 req(route,code=401)
+                export=f"/api/video/{camera}/export?after={now}&before="
+                req(export+str(now+10),code=401)
+                raw,h=req(export+str(now+10),cookie=cookie);assert raw==clip and h["Content-Disposition"]==f'attachment; filename="{camera}-{now}-{now+10}.mp4"'
+                assert h["Cache-Control"]=="no-store"
+                req(export+str(now+11),cookie=cookie,code=502)
+                req(export+str(now+12),cookie=cookie,code=502)
+                req(export+str(now+61),cookie=cookie,code=400)
+                req(export.replace(camera,"unknown_cam")+str(now+10),cookie=cookie,code=404)
                 req(f"/api/video/{camera}/compatible/{now}",code=401)
                 ws("https://example.invalid",cookie,403);ws(url,None,401);ws(url,cookie,101);ws(url,cookie,101,"sub");ws(url,cookie,400,"invalid")
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:

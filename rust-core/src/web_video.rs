@@ -8,6 +8,9 @@ use tokio_tungstenite::{connect_async_with_config,tungstenite::{Message as UpMes
 static LIVE:Semaphore=Semaphore::const_new(16);
 static ARCHIVE:Semaphore=Semaphore::const_new(4);
 static TRANSCODE:Semaphore=Semaphore::const_new(1);
+static EXPORT:Semaphore=Semaphore::const_new(1);
+const MAX_EXPORT:usize=16*1024*1024;
+const MAX_EXPORT_SECONDS:i64=60;
 const MAX_SEGMENT:usize=64*1024*1024;
 fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Видеоданные недоступны")}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры видео")}
@@ -64,6 +67,47 @@ async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<Strin
   timeline(&raw,&q).map(Json).ok_or_else(unavailable)
  }).await.map_err(internal)?;
  drop(permit);authorize(app,h,check_id,false).await?;result
+}
+fn export_path(id:&str,q:&Window)->Option<String>{
+ if !camera(id)||!valid_window(q)||q.before-q.after>MAX_EXPORT_SECONDS||q.before>jiff::Timestamp::now().as_second(){return None}
+ Some(format!("api/{id}/start/{}/end/{}/clip.mp4",q.after,q.before))
+}
+// Reject malformed or cut-off top-level MP4 boxes, including ftyp-only replies.
+// This is structural validation, not a codec or exact time-range guarantee.
+fn complete_mp4(data:&[u8])->bool{
+ let mut pos=0usize;let(mut ftyp,mut moov,mut mdat)=(false,false,false);
+ while pos<data.len(){
+  let Some(head)=data.get(pos..pos.saturating_add(8))else{return false};
+  let size=u32::from_be_bytes(head[..4].try_into().unwrap());
+  let(kind,header,n)=if size==1{
+   let Some(ext)=data.get(pos+8..pos+16)else{return false};
+   (&head[4..8],16usize,u64::from_be_bytes(ext.try_into().unwrap()))
+  }else if size==0{return false}else{(&head[4..8],8usize,u64::from(size))};
+  let Ok(n)=usize::try_from(n)else{return false};
+  if n<header||n>data.len()-pos{return false}
+  if pos==0&&kind!=b"ftyp"{return false}
+  match kind{b"ftyp"=>ftyp=n>=header+8,b"moov"=>moov=n>header,b"mdat"=>mdat|=n>header,_=>{}}
+  pos+=n;
+ }
+ ftyp&&moov&&mdat
+}
+async fn export(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->std::result::Result<Response,ApiError>{
+ let path=export_path(&id,&q).ok_or_else(invalid)?;
+ authorize(app.clone(),h.clone(),id.clone(),false).await?;
+ let p=port()?;let permit=EXPORT.try_acquire().map_err(|_|busy())?;
+ let bytes=tokio::task::spawn_blocking(move||->std::result::Result<Vec<u8>,ApiError>{
+  let _permit=permit;
+  let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
+  if r.status()==StatusCode::NOT_FOUND||r.status()==StatusCode::BAD_REQUEST{return Err(ApiError(StatusCode::NOT_FOUND,"Запись за указанный период не найдена"))}
+  if r.status()!=StatusCode::OK||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+  let expected=r.content_length();if expected.is_some_and(|n|n==0||n>MAX_EXPORT as u64){return Err(unavailable())}
+  let mut bytes=Vec::new();r.take(MAX_EXPORT as u64+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
+  if bytes.len()>MAX_EXPORT||expected.is_some_and(|n|n!=bytes.len() as u64)||!complete_mp4(&bytes){return Err(unavailable())}
+  Ok(bytes)
+ }).await.map_err(internal)??;
+ let filename=format!("attachment; filename=\"{id}-{}-{}.mp4\"",q.after,q.before);
+ authorize(app,h,id,false).await?;
+ Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE,"video/mp4").header(header::CONTENT_DISPOSITION,filename).header(header::CACHE_CONTROL,"no-store").header(header::X_CONTENT_TYPE_OPTIONS,"nosniff").body(Body::from(bytes)).map_err(internal)
 }
 fn segment_path(id:&str,ts:i64)->Option<String>{
  if !camera(id)||!valid_time(ts){return None}
@@ -192,25 +236,45 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
+fn archive_mount(root_dev:u64,archive_dev:u64,frigate_dev:u64,archive_dir:bool,frigate_dir:bool)->bool{
+ archive_dir&&frigate_dir&&root_dev!=archive_dev&&archive_dev==frigate_dev
+}
 fn storage_warning(pct:u64)->&'static str{if pct>=95{"critical"}else if pct>=85{"high"}else{"ok"}}
 async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
  work(app,move|a,db|{
   if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
   let path=std::path::Path::new("/mnt/video-archive");
   use std::os::unix::fs::MetadataExt;
-  let mounted=std::fs::metadata(path).ok().zip(std::fs::metadata("/").ok()).is_some_and(|(a,b)|a.dev()!=b.dev())&&path.join("frigate").is_dir();
+  let mounted=std::fs::symlink_metadata(path).ok().zip(std::fs::metadata("/").ok()).zip(std::fs::symlink_metadata(path.join("frigate")).ok()).is_some_and(|((a,b),f)|archive_mount(b.dev(),a.dev(),f.dev(),a.is_dir(),f.is_dir()));
   if !mounted{return Ok(Json(json!({"mounted":false,"warning":"archive_unavailable"})))}
-  let s=rustix::fs::statvfs(path).map_err(internal)?;
+  let Ok(s)=rustix::fs::statvfs(path)else{return Ok(Json(json!({"mounted":false,"warning":"archive_unavailable"})))};
   let total=s.f_blocks.checked_mul(s.f_frsize).ok_or_else(unavailable)?;
   let free=s.f_bavail.checked_mul(s.f_frsize).ok_or_else(unavailable)?;
   let used=total.saturating_sub(s.f_bfree.checked_mul(s.f_frsize).ok_or_else(unavailable)?);
-  let usable=used.saturating_add(free);let pct=if usable>0{(u128::from(used)*100/u128::from(usable)) as u64}else{0};
+  let usable=used.saturating_add(free);if usable==0{return Ok(Json(json!({"mounted":false,"warning":"archive_unavailable"})))}let pct=(u128::from(used)*100/u128::from(usable)) as u64;
   Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":storage_warning(pct)})))
  }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn export_bounds_and_mp4(){
+  let q=Window{after:1577836800,before:1577836860};
+  assert_eq!(export_path("fixture_cam",&q).as_deref(),Some("api/fixture_cam/start/1577836800/end/1577836860/clip.mp4"));
+  assert!(export_path("../bad",&q).is_none());
+  assert!(export_path("fixture_cam",&Window{after:q.after,before:q.before+1}).is_none());
+  assert!(export_path("fixture_cam",&Window{after:q.before,before:q.after}).is_none());
+  let mut data=vec![];
+  for (name,payload) in [(b"ftyp",b"isom0000".as_slice()),(b"moov",b"x".as_slice()),(b"mdat",b"x".as_slice())]{
+   data.extend_from_slice(&((8+payload.len()) as u32).to_be_bytes());data.extend_from_slice(name);data.extend_from_slice(payload);
+  }
+  assert!(complete_mp4(&data));assert!(!complete_mp4(&data[..data.len()-1]));assert!(!complete_mp4(&data[..16]));
+  data[..4].copy_from_slice(&0u32.to_be_bytes());assert!(!complete_mp4(&data));
+ }
+ #[test]fn archive_mount_missing_or_wrong_device(){
+  assert!(archive_mount(1,2,2,true,true));
+  for (r,a,f,ad,fd) in [(1,1,1,true,true),(1,2,3,true,true),(1,2,2,false,true),(1,2,2,true,false)]{assert!(!archive_mount(r,a,f,ad,fd))}
+ }
  #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}
  #[test]fn archive_interval_boundaries(){
   assert!(!archive_interval(90.0,100.0,100,200));
