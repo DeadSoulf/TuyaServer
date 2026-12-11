@@ -2051,16 +2051,16 @@ function clock(t){return formatStamp(t,{hour:'2-digit',minute:'2-digit',second:'
 function setArchiveView(t){
  if(!archiveWindow)return;const a=archiveWindow.after,b=archiveWindow.before,span=Math.min(b-a,Number($('archiveZoom').value)*3600);
  const start=Math.max(a,Math.min(b-span,Math.floor(t-span/2)));archiveView={after:start,before:start+span};
- const slider=$('archiveCursor');slider.min=start;slider.max=start+span-1;slider.value=Math.max(start,Math.min(start+span-1,t));drawArchive();
+ const slider=$('archiveCursor');slider.min=start;slider.max=start+span-1;slider.value=Math.max(start,Math.min(start+span-1,t));slider.disabled=false;$('archiveTime').textContent=clock(Number(slider.value));drawArchive();
 }
-function drawArchive(){const canvas=$('archiveTimeline'),ctx=canvas.getContext('2d');if(!ctx)return;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#394454';ctx.fillRect(0,0,canvas.width,canvas.height);if(!archiveView)return;
+function drawArchive(){const canvas=$('archiveTimeline'),ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#394454';ctx.fillRect(0,0,canvas.width,canvas.height);}if(!archiveView){$('archiveCursor').disabled=true;for(const id of ['archiveBegin','archiveEnd','archiveZone','archiveTime'])$(id).textContent='—';return;}if(!ctx)return;
  const a=archiveView.after,d=archiveView.before-a,w=canvas.width;for(const s of archiveSegments){const x=Math.max(0,(s.start-a)/d*w),end=Math.min(w,(s.end-a)/d*w);if(end<=x)continue;ctx.fillStyle=s.motion?'#e9a23b':'#34a77b';ctx.fillRect(x,4,Math.max(1,end-x),canvas.height-8);}
  ctx.strokeStyle='#b4c0ce';ctx.lineWidth=1;for(let i=1;i<6;i++){const x=i*w/6;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,canvas.height);ctx.stroke();}
  const x=(Number($('archiveCursor').value)-a)/d*w;ctx.fillStyle='#f87171';ctx.fillRect(Math.max(0,Math.min(w-2,x)),0,2,canvas.height);
  $('archiveBegin').textContent=clock(a);$('archiveEnd').textContent=clock(archiveView.before);$('archiveZone').textContent=houseTimezone;
 }
 async function prepareArchive(){stopArchive();const epoch=archiveEpoch;const who=activeUser;try{const rows=await videoInventory();if(epoch!==archiveEpoch||who!==activeUser||videoTab!=='archive')return;const s=$('archiveCamera'),prev=s.value;s.replaceChildren();for(const c of rows)s.append(new Option(c.name,c.id));if(rows.some(c=>c.id===prev))s.value=prev;if(!$('archiveDate').value)$('archiveDate').value=localDate(new Date());if(!rows.length){$('archiveStatus').textContent='Камер нет';return}await loadArchive()}catch(e){if(epoch===archiveEpoch)$('archiveStatus').textContent=e.message}}
-async function loadArchive(){stopArchive();const epoch=archiveEpoch,id=$('archiveCamera').value,w=dateBounds();if(!validVideoId(id)||!w)return;archiveWindow=w;setArchiveView(w.after);const slider=$('archiveCursor');$('archiveTime').textContent='00:00:00';$('archiveStatus').textContent='Загрузка записей…';try{
+async function loadArchive(){stopArchive();const epoch=archiveEpoch,id=$('archiveCamera').value,w=dateBounds();if(!validVideoId(id)||!w)return;archiveWindow=w;setArchiveView(w.after);const slider=$('archiveCursor');$('archiveStatus').textContent='Загрузка записей…';try{
  const d=await api('video/'+encodeURIComponent(id)+'/recordings?after='+w.after+'&before='+w.before);if(epoch!==archiveEpoch||videoTab!=='archive')return;
  archiveSegments=(d.segments||[]).filter(x=>Number.isFinite(x.start)&&Number.isFinite(x.end)&&Number.isInteger(x.file)&&x.end>x.start).sort((a,b)=>a.start-b.start);drawArchive();
  if(!archiveSegments.length){$('archiveStatus').textContent='На выбранную дату нет записей';return}
