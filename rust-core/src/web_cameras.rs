@@ -203,8 +203,15 @@ pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicA
 }
 fn config(r:&Row,s:&Secret)->Value{
  let main=url(r,&r.main_path,s);
- let input=|path:&str,roles:&[&str]|json!({"path":path,"roles":roles,"input_args":preset(&r.transport)});
- let inputs=if r.sub_path.is_empty(){json!([input(main.as_str(),&["record","detect"])])}else{let sub=url(r,&r.sub_path,s);json!([input(main.as_str(),&["record"]),input(sub.as_str(),&["detect"])])};
+ // For Hikvision channel URLs use the same local go2rtc producer as live
+ // playback. This avoids separate camera logins by Frigate FFmpeg.
+ let channel=|path:&str|path.to_ascii_lowercase().strip_prefix("/streaming/channels/").is_some_and(|id|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit()));
+ let restream=r.transport=="rtsp_tcp"&&channel(&r.main_path)&&(r.sub_path.is_empty()||channel(&r.sub_path));
+ let input=|path:&str,suffix:&str,roles:&[&str]|{
+  if restream{json!({"path":format!("rtsp://127.0.0.1:8554/{}{suffix}",r.id),"roles":roles,"input_args":"preset-rtsp-restream"})}
+  else{json!({"path":path,"roles":roles,"input_args":preset(&r.transport)})}
+ };
+ let inputs=if r.sub_path.is_empty(){json!([input(main.as_str(),"",&["record","detect"])])}else{let sub=url(r,&r.sub_path,s);json!([input(main.as_str(),"",&["record"]),input(sub.as_str(),"_sub",&["detect"])])};
  let enabled=r.enabled&&!r.archived;
  let mut streams=serde_json::Map::new();
  streams.insert(r.id.clone(),json!([main.as_str(),format!("ffmpeg:{}#video=h264#width=1280",r.id)]));
@@ -315,7 +322,19 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
  #[test]fn vendor_hints_only_paths(){let v=vendor_presets();assert_eq!(v["verified_stream"],false);for p in v["presets"].as_array().unwrap(){assert_eq!(p["transport"],"rtsp_tcp");assert!(path_ok(p["main_path"].as_str().unwrap()));assert!(path_ok(p["sub_path"].as_str().unwrap()));assert_ne!(p["main_path"],p["sub_path"]);assert!(p.get("username").is_none());assert!(p.get("password").is_none())}}
  fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false,mac:String::new()}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}
- #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(cam["ffmpeg"]["inputs"][0]["path"],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
+ #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(c["config_data"]["go2rtc"]["streams"][&r.id][0],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
+ #[test]fn channel_restream_roles_and_fallback(){
+  let mut r=fixture();let s=Secret{username:"u".into(),password:"p".into()};
+  let inputs=|r:&Row|config(r,&s)["config_data"]["cameras"][&r.id]["ffmpeg"]["inputs"].clone();
+  let pair=inputs(&r);
+  for (i,suffix,role) in [(0usize,"","record"),(1,"_sub","detect")]{
+   assert_eq!(pair[i]["path"],format!("rtsp://127.0.0.1:8554/{}{suffix}",r.id));
+   assert_eq!(pair[i]["roles"],json!([role]));
+   assert_eq!(pair[i]["input_args"],"preset-rtsp-restream");
+  }
+  r.sub_path.clear();assert_eq!(inputs(&r)[0]["roles"],json!(["record","detect"]));
+  r.main_path="/live/stream".into();assert_eq!(inputs(&r)[0]["input_args"],"preset-rtsp-generic");
+ }
  #[test]fn transport_and_detection_projection(){
   let mut r=fixture();let s=Secret{username:String::new(),password:String::new()};
   for (t,scheme,preset) in [("rtsp_udp","rtsp","preset-rtsp-udp"),("http_mjpeg","http","preset-http-mjpeg-generic"),("http_flv","http","preset-http-reolink"),("rtmp","rtmp","preset-rtmp-generic")]{
@@ -347,7 +366,7 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
   assert_eq!(prepare_path(&v,"192.168.100.10",554,&onvif,None,None).ok().unwrap(),onvif);
   assert!(paths_match_transport("rtsp_tcp",&onvif,""));assert!(!paths_match_transport("http_mjpeg",&onvif,""));
   let mut c=fixture();c.main_path=resolve_path_with_vault(&v,"192.168.100.10",554,&onvif).ok().unwrap().to_string();c.sub_path.clear();
-  let cfg=config(&c,&Secret{username:String::new(),password:String::new()});assert!(cfg["config_data"]["cameras"][&c.id]["ffmpeg"]["inputs"][0]["path"].as_str().unwrap().ends_with(&discovered.path));
+  let cfg=config(&c,&Secret{username:String::new(),password:String::new()});assert!(cfg["config_data"]["go2rtc"]["streams"][&c.id][0].as_str().unwrap().ends_with(&discovered.path));
   assert!(resolve_path_with_vault(&v,"192.168.100.10",554,"path:forged").is_err());
   assert!(prepare_path(&v,"192.168.100.10",554,"/encoded%2Fpath",None,None).is_err());
   let token=prepare_path(&v,"192.168.100.10",554,"/stream?token=synthetic",None,None).ok().unwrap();assert!(!token.contains("synthetic"));
