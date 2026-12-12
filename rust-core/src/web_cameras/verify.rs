@@ -1,4 +1,4 @@
-//! Explicit, read-only verification for a new HTTP MJPEG camera. No secret in decoder argv,
+//! Explicit, read-only verification for configured and proposed camera streams. No secret in decoder argv,
 //! no persistent configuration, no automatic protocol fallback, no external network.
 use super::*;
 use std::{io::{BufReader,Read},time::Instant,fs,os::unix::fs::DirBuilderExt,process::{Command,Stdio}};
@@ -121,8 +121,152 @@ pub(super) fn verify_in(app:&App,b:Verify,authorized:impl Fn()->std::result::Res
  *guard=Some(Instant::now());
  if !authorized()?{return Err(denied())}result
 }
+// New API keeps the legacy MJPEG endpoint unchanged. Saved credentials and
+// sealed ONVIF paths may be used only for the same registered endpoint.
+#[derive(Deserialize,zeroize::ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VerifyStreams{
+ #[serde(default)]id:String,#[serde(default)]revision:i64,address:String,port:u16,
+ transport:String,main_path:String,#[serde(default)]sub_path:String,
+ #[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>
+}
+fn state(state:&str,reachable:Option<bool>)->Value{
+ json!({"state":state,"reachable":reachable,"verified_stream":false,"authorization":if state=="auth_error"{"rejected"}else{"unknown"}})
+}
+fn verified(w:u64,h:u64,codec:Option<&str>,fps:Option<f64>,nominal:Option<f64>)->Value{
+ json!({"state":"verified","reachable":true,"verified_stream":true,"authorization":"stream_access_confirmed","frames":2,"width":w,"height":h,"codec":codec,"sample_fps":fps,"nominal_fps":nominal})
+}
+fn projection(raw:&Value)->Value{
+ let reach=raw["reachable"].as_bool();
+ let status=raw["state"].as_str().unwrap_or("");
+ if status=="verified"&&raw["verified_stream"]==true&&raw["frames"]==2{
+  if let (Some(w),Some(h))=(raw["width"].as_u64(),raw["height"].as_u64()){
+   if (1..=4096).contains(&w)&&(1..=4096).contains(&h)&&w*h<=8_388_608&&reach==Some(true){
+    let codec=raw["codec"].as_str().filter(|v|matches!(*v,"H264"|"H265"|"MJPEG"|"MPEG4"|"MPEG2"|"VP8"|"VP9"|"AV1"));
+    let fps=raw["sample_fps"].as_f64().filter(|v|v.is_finite()&&(0.1..=250.0).contains(v));
+    let nominal=raw["nominal_fps"].as_f64().filter(|v|v.is_finite()&&(0.1..=250.0).contains(v));
+    return verified(w,h,codec,fps,nominal)
+   }
+  }
+  return state("no_video",reach)
+ }
+ state(match status{
+  "auth_error"=>"auth_error","unreachable"=>"unreachable","path_not_found"=>"path_not_found",
+  "timeout"=>"timeout","transport_rejected"=>"transport_rejected","limit"=>"limit",
+  "sandbox_unavailable"=>"sandbox_unavailable","unsupported"=>"unsupported",
+  _=>"no_video"
+ },reach)
+}
+fn relay_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
+ use std::io::Write;
+ const SOURCE:&str=include_str!("verify_relay.py");
+ let request=zeroize::Zeroizing::new(serde_json::to_vec(&json!({
+   "address":b.address,"port":b.port,"transport":b.transport,"path":path,
+   "username":secret.username,"password":secret.password
+ })).unwrap_or_default());
+ if request.is_empty()||request.len()>16384{return state("limit",None)}
+ // The helper source is a signed Core constant; credentials are stdin only.
+ let Ok(mut proc)=Command::new("/usr/bin/python3").env_clear().env("PATH","/usr/bin:/bin").env("LC_ALL","C")
+   .args(["-I","-S","-c",SOURCE,SOURCE]).current_dir("/")
+   .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+ else{return state("sandbox_unavailable",None)};
+ if proc.stdin.take().is_none_or(|mut input|input.write_all(&request).is_err()){
+  let _=proc.kill();let _=proc.wait();return state("sandbox_unavailable",None)
+ }
+ let end=Instant::now()+Duration::from_secs(14);
+ loop{match proc.try_wait(){
+  Ok(Some(status)) if status.success()=>break,
+  Ok(Some(_))=>return state("sandbox_unavailable",None),
+  Ok(None) if Instant::now()<end=>std::thread::sleep(Duration::from_millis(40)),
+  _=>{let _=proc.kill();let _=proc.wait();return state("timeout",None)}
+ }}
+ let mut raw=Vec::new();
+ if proc.stdout.take().is_none_or(|out|out.take(4097).read_to_end(&mut raw).is_err())||raw.len()>4096{return state("limit",None)}
+ serde_json::from_slice::<Value>(&raw).ok().as_ref().map(projection).unwrap_or_else(||state("sandbox_unavailable",None))
+}
+fn mjpeg_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
+ let _=rustls::crypto::ring::default_provider().install_default();
+ let Ok(client)=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(8)).build()else{return state("sandbox_unavailable",None)};
+ let url=zeroize::Zeroizing::new(format!("http://{}:{}{}",b.address,b.port,path));
+ let mut request=client.get(url.as_str());if !secret.username.is_empty(){request=request.basic_auth(&secret.username,Some(&secret.password))}
+ let response=match request.send(){Ok(r)=>r,Err(e)=>return state(if e.is_connect(){"unreachable"}else if e.is_timeout(){"timeout"}else{"no_video"},if e.is_connect(){Some(false)}else{None})};
+ let status=response.status();
+ if status==StatusCode::UNAUTHORIZED||status==StatusCode::FORBIDDEN{return state("auth_error",Some(true))}
+ if status==StatusCode::NOT_FOUND{return state("path_not_found",Some(true))}
+ if status!=StatusCode::OK{return state("no_video",Some(true))}
+ let Some(delimiter)=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).and_then(boundary)else{return state("no_video",Some(true))};
+ let mut reader=BufReader::new(response.take((2*MAX_FRAME+64*1024) as u64));
+ let Some(a)=frame(&mut reader,&delimiter)else{return state("no_video",Some(true))};
+ let Some(second)=frame(&mut reader,&delimiter)else{return state("no_video",Some(true))};drop(reader);
+ let Ok((w,h))=decode(&a)else{return state("no_video",Some(true))};
+ if !decode(&second).is_ok_and(|dims|dims==(w,h)){return state("no_video",Some(true))}
+ verified(w.into(),h.into(),Some("MJPEG"),None,None)
+}
+fn check_path(v:&Vault,b:&VerifyStreams,prior:Option<&Row>,input:&str,main:bool)->std::result::Result<zeroize::Zeroizing<String>,ApiError>{
+ if input.is_empty()&&!main{return Ok(zeroize::Zeroizing::new(String::new()))}
+ if input=="stored:"{
+  let r=prior.filter(|r|r.address==b.address&&r.port==b.port&&r.transport==b.transport).ok_or_else(invalid)?;
+  let old=if main{&r.main_path}else{&r.sub_path};
+  if old.is_empty(){return Err(invalid())}
+  return resolve_path_with_vault(v,&b.address,b.port,old)
+ }
+ if input.starts_with("onvif:"){
+  if !b.transport.starts_with("rtsp_"){return Err(invalid())}
+  return resolve_path_with_vault(v,&b.address,b.port,input)
+ }
+ if !path_ok(input)||input.contains('%'){return Err(invalid())}
+ Ok(zeroize::Zeroizing::new(input.to_owned()))
+}
+pub(super) fn verify_streams_in(app:&App,c:&Connection,b:VerifyStreams,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+ if !app.production||!authorized()?{return Err(denied())}
+ let nets=super::super::registry::networks().map_err(|_|invalid())?;
+ if !address_ok(&b.address,&nets)||b.port==0||!transport_ok(&b.transport)||b.revision<0{return Err(invalid())}
+ let mut guard=VERIFY.try_lock().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"Проверка видеопотоков уже выполняется"))?;
+ if guard.is_some_and(|t|t.elapsed()<Duration::from_secs(5)){return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Повторите проверку через несколько секунд"))}
+ let prior=if b.id.is_empty(){if b.revision!=0{return Err(invalid())}None}else{
+  if !id_ok(&b.id){return Err(invalid())}
+  let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;
+  if r.revision!=b.revision{return Err(conflict())}Some(r)
+ };
+ let v=vault(app)?;
+ let main=check_path(&v,&b,prior.as_ref(),&b.main_path,true)?;
+ let sub=check_path(&v,&b,prior.as_ref(),&b.sub_path,false)?;
+ let secret=match (&b.username,&b.password){
+  (Some(username),Some(password))=>Secret{username:username.clone(),password:password.clone()},
+  (None,None) if prior.is_some()=>{
+   if !prior.as_ref().is_some_and(|r|r.address==b.address&&r.port==b.port&&r.transport==b.transport){return Err(invalid())}
+   let token=c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&b.id],|r|r.get::<_,Vec<u8>>(0)).map_err(internal)?;
+   serde_json::from_slice::<Secret>(&v.camera_secret(&token).map_err(internal)?).map_err(internal)?
+  },
+  (None,None)=>Secret{username:String::new(),password:String::new()},
+  _=>return Err(invalid())
+ };
+ if !credentials(&secret){return Err(invalid())}
+ // Resolve and recheck identity before opening either connection. No write
+ // transaction, no temporary Frigate stream, no physical control commands.
+ let current=||->std::result::Result<(),ApiError>{
+  if !authorized()?{return Err(denied())}
+  if !b.id.is_empty()&&get_row(c,&b.id).map_err(internal)?.is_none_or(|r|r.revision!=b.revision){return Err(conflict())}
+  Ok(())
+ };
+ current()?;*guard=Some(Instant::now());
+ let check=|path:&str|if b.transport=="http_mjpeg"{mjpeg_check(&b,path,&secret)}else{relay_check(&b,path,&secret)};
+ let result=(||->ApiResult{
+  let primary=check(&main);current()?;
+  let secondary=if sub.is_empty(){state("not_configured",None)}else{let r=check(&sub);current()?;r};
+  Ok(Json(json!({"transport":b.transport,"main":primary,"sub":secondary,"read_only":true,"saved":false})))
+ })();
+ *guard=Some(Instant::now());result
+}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn relay_projection_is_bounded_and_redacted(){
+  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":160,"height":120,"codec":"H264","sample_fps":5.0,"url":"private"}));
+  assert_eq!(r["verified_stream"],true);assert_eq!(r["codec"],"H264");assert_eq!(r["sample_fps"],5.0);assert!(!r.to_string().contains("private"));
+  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":999999,"height":120}));assert_eq!(r["verified_stream"],false);
+  let r=projection(&json!({"state":"rtsp://private","reachable":true}));assert_eq!(r["state"],"no_video");assert!(!r.to_string().contains("private"));
+  assert_eq!(projection(&json!({"state":"auth_error","reachable":true}))["authorization"],"rejected");
+ }
  #[test]fn multipart_bounded_and_exact(){
   assert_eq!(boundary("multipart/x-mixed-replace; boundary=\"frame\"").as_deref(),Some("--frame"));
   assert!(boundary("image/jpeg").is_none());assert!(boundary("multipart/x-mixed-replace; boundary=x; boundary=y").is_none());

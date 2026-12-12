@@ -118,3 +118,7 @@ Native Linux CI 48939256845 и Android CI 48939256832 завершены success
 ## 12.12.2026 — исправление camera save 409
 
 База bc3faba36f9b35550131f8669a1a94c51d036af8. Пользователь получил «Контроллер занят; повторите изменение». Только camera save/archive теперь ждут освобождения общего контроллера до 8 секунд; priority explicit command/update, frozen/poison/timeout deny, single metadata reservation. ACL/transaction/revision сохранены; автоповторов и физических действий нет. 7 lock tests, 8 camera tests и Web smoke PASS. Версия 1.1.36 подготовлена; signed CI, установка и пользовательская приёмка ожидаются.
+
+## 12.12.2026 — универсальная pre-save проверка
+
+База 00c19f1cab77b60583082446c842d8d208a25df3. Новый Web /api/cameras/verify-streams, оба потока независимо; stored/onvif binding, admin/revision recheck, no writes. HTTP MJPEG strict multipart; RTSP TCP/UDP, HTTP FLV, RTMP — embedded Python + FFmpeg in user/network namespace, single selected IP/port TCP relay, bounded unicast receive-only RTP/RTCP UDP, fail closed, no secret argv/log/output. Rust 5 verify tests, Web mock, 4 synthetic transports and HTTPS isolated API smoke PASS. Реальная проверка 5 зарегистрированных камер: 3/5 (6/10 потоков H265), 2 камеры auth_error, 1 из работающих pending Frigate. Без изменения камер/Frigate. Android UI и независимый аудит остаются. Core 1.1.36/Noise 1.1.32 active; signed 1.1.37 candidate not installed.

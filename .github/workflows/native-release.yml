@@ -98,7 +98,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools ffmpeg python3 util-linux iproute2
       - run: rustup toolchain install 1.100.1 --profile minimal --target "${{ matrix.target }}"
       - working-directory: rust-core
         env:
@@ -122,6 +122,9 @@ jobs:
           node rust-core/tests/scenario_editor_smoke.js app/index.html
           node rust-core/tests/web_diagnostics_queue_smoke.js app/index.html
           node rust-core/tests/web_camera_tools_smoke.js app/index.html
+          node rust-core/tests/web_mjpeg_verify_smoke.js app/index.html
+          python3 rust-core/tests/verify_relay_smoke.py --skip-if-unavailable
+          python3 rust-core/tests/verify_streams_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html --skip-if-unavailable
           python3 rust-core/tests/device_order_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           python3 rust-core/tests/video_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           python3 rust-core/tests/camera_path_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html

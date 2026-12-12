@@ -245,7 +245,18 @@ async fn web_presets(State(app):State<Shared>,h:HeaderMap)->ApiResult{
  work(app,move|a,db|{if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(vendor_presets()))}).await
 }
 async fn web_verify(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::Verify>)->ApiResult{post_header(&h)?;work(app,move|a,db|verify::verify_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
+static VERIFY_STREAMS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+async fn web_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::VerifyStreams>)->ApiResult{
+ post_header(&h)?;
+ let _=work(app.clone(),{let h=h.clone();move|a,db|{if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}}).await?;
+ let permit=VERIFY_STREAMS.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"Проверка видеопотоков уже выполняется"))?;
+ let result=tokio::task::spawn_blocking(move||{
+  let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();
+  verify::verify_streams_in(&app,c,b,||Ok(principal(&app,c,&h)?.is_some_and(|u|u.role=="admin")))
+ }).await.map_err(internal)?;
+ drop(permit);result
+}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/verify-streams",post(web_verify_streams)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn discovery_marks_registry_matches_without_secrets_or_collapsing_channels(){

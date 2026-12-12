@@ -33,6 +33,13 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
    req('/api/cameras',status=401)
    cookie=req('/api/login',{'username':'admin','password':password})[1]['Set-Cookie'].split(';',1)[0]
    mobile=req('/api/v1/auth/login',{'username':'admin','password':password})[0]['access_token']
+   verification={'id':'','revision':0,'address':'192.168.100.10','port':554,'transport':'rtsp_tcp','main_path':'/fixture','sub_path':''}
+   req('/api/cameras/verify-streams',verification,status=401)
+   req('/api/cameras/verify-streams',verification,cookie,403,False)
+   req('/api/cameras/verify-streams',dict(verification,address='127.0.0.1'),cookie,400)
+   req('/api/cameras/verify-streams',dict(verification,main_path='//outside'),cookie,400)
+   req('/api/cameras/verify-streams',dict(verification,main_path='stored:'),cookie,400)
+   req('/api/cameras/verify-streams',dict(verification,username='fixture'),cookie,400)
    for transport in ['rtsp_tcp','rtsp_udp','http_mjpeg','http_flv','rtmp']:
     secret='/synthetic_segment/stream?token=synthetic_query'
     body={'id':'','revision':0,'name':'Synthetic camera','address':'192.168.100.10','port':554,'main_path':secret,'sub_path':'/sub?pass=synthetic_sub','username':'fixture','password':'synthetic_credential','enabled':False,'mode':'continuous','days':30,'transport':transport}
@@ -43,6 +50,11 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
      main,sub=c.execute('SELECT main_path,sub_path FROM camera_registry WHERE id=?',(cid,)).fetchone()
      assert main.startswith('path:') and sub.startswith('path:') and 'synthetic' not in main+sub
     body.update(id=cid,revision=r['revision'],main_path='stored:',sub_path='stored:');body.pop('username');body.pop('password')
+    check={k:body[k] for k in ['id','revision','address','port','transport','main_path','sub_path']}
+    req('/api/cameras/verify-streams',dict(check,address='192.168.100.11'),cookie,400)
+    req('/api/cameras/verify-streams',dict(check,port=555),cookie,400)
+    req('/api/cameras/verify-streams',dict(check,revision=0),cookie,409)
+
     req('/api/cameras',dict(body,address='192.168.100.11'),cookie,400)
     req('/api/cameras',dict(body,port=555),cookie,400)
     req('/api/cameras',dict(body,main_path=main),cookie,400)
