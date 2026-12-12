@@ -80,6 +80,22 @@ async function main(){
  assert.ok(captions(cards()[0]).some(s=>s.startsWith('В архиве')));
  assert.ok(captions(cards()[2]).some(s=>s.includes('Уже добавлено')));
  assert.ok(!captions(cards()[2]).includes('Добавить'));
+ // Compact cards retain actions, but technical details are collapsed.
+ vm.runInContext(section('function formatDetectionStatus(', 'async function frigateCheck(')+section('function cameraRegistryCard(', 'async function cameraList('),ctx);
+ const diagnostic=ctx.cameraDiagnosticCard({id:'cam_internal',state:'receiving',fps:5,detection:{enabled:false},go2rtc:{main:{state:'negotiated',codecs:['H264']}}},'Front',ctx.activeUser);
+ assert.deepEqual(captions(diagnostic),['Front','Видео поступает','Посмотреть кадр','']);
+ const detail=diagnostic.children[3];assert.equal(detail.tag,'details');assert.notEqual(detail.open,true);assert.ok(captions(detail).includes('ID: cam_internal'));assert.ok(captions(detail).includes('5 FPS'));
+ const registry={id:'cam_internal',name:'Front',address:'192.168.1.2',port:554,enabled:true,pending:false,archived:false,revision:2};
+ const compact=ctx.cameraRegistryCard(registry,ctx.activeUser);
+ assert.deepEqual(captions(compact),['Front','Включена','Настройки','']);
+ assert.ok(captions(compact.children[3]).includes('192.168.1.2:554'));
+ assert.ok(captions(compact.children[3]).includes('Убрать из активных'));
+ assert.ok(captions(compact.children[3]).includes('Передать настройки Frigate'));
+ const pendingCard=ctx.cameraRegistryCard({...registry,pending:true},ctx.activeUser);
+ assert.ok(captions(pendingCard).includes('Передать настройки Frigate'));
+ assert.ok(captions(pendingCard).includes('Включена · Не применено'));
+ let edits=0;ctx.cameraEdit=()=>edits++;compact.children[2].onclick();assert.equal(edits,1);
+ ctx.activeUser={role:'viewer'};compact.children[2].onclick();assert.equal(edits,1);
  console.log('WEB CAMERA PASS: source syntax, mDNS/ONVIF/SSDP, range limits, file handoff, errors, denied role, cancellation');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

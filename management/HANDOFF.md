@@ -126,3 +126,7 @@ Native Linux CI 48939256845 и Android CI 48939256832 завершены success
 ## 12.12.2026 — Android проверка видеопотоков
 
 База fca5a18c296af46b73f408723dcdf1e5417003ec; v1.1.37 published и установлен. TS-11: добавлен mobile bearer endpoint /api/v1/cameras/verify-streams (общие Web semaphore/VERIFY/cooldown, admin/production/CSRF/revision, no writes). Android 0.5.32: две read-only формы для зарегистрированной и новой камеры, независимые результаты всех пяти транспортов, без показа сохранённых секретов, увеличенный HTTPS timeout только для проверки, lifecycle guard. Rust unit 5 PASS, build 1.1.38 PASS, relay TCP/UDP/FLV/RTMP PASS, Web mock PASS, HTTPS synthetic API Web + mobile PASS (bearer, no auth, CSRF, cooldown, unchanged revision). В первом тесте проверка cooldown была после медленного login и ожидание 429 не выполнялось, login перенесён перед пробой, повторный тест PASS. Не считать APK/phone/Noise actual acceptance выполненной. Не реализованы preview до сохранения, автоматический подбор альтернативных путей и независимый аудит. Production не изменялся.
+
+## 12.12.2026 — компактные карточки камер
+
+База b47bef321aa8faa97613e03133e4ef6437302546. Web-only: компактный онлайн-заголовок, настройки/диагностика со свёрнутыми деталями, сохранены кнопки и предупреждение pending. Имя вместо ID в диагностике, повторная проверка текущей сессии в действиях. Кандидат 1.1.39; Web camera/diagnostics/verify smoke PASS; реальные браузер и установка ожидаются. API, Android, production и Frigate не менялись.
