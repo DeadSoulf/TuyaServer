@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
     req('/api/cameras/verify-streams',dict(check,revision=0),cookie,409)
 
     req('/api/cameras',dict(body,address='192.168.100.11'),cookie,400)
+    req('/api/cameras',dict(body,address='192.168.100.11',main_path='/replacement',sub_path=''),cookie,400)
     req('/api/cameras',dict(body,port=555),cookie,400)
     req('/api/cameras',dict(body,main_path=main),cookie,400)
     updated=req('/api/cameras',body,cookie)[0];assert updated['main_path']=='stored:'

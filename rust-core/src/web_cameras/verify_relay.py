@@ -1,6 +1,7 @@
 # Embedded Linux-only decoder broker. No credentials in arguments, logs or files.
 # The child has its own network namespace and only a single configured fake
 # camera endpoint on lo. The parent never connects anywhere else.
+import base64
 import ipaddress
 import fcntl
 import json
@@ -203,14 +204,17 @@ def decode(cfg, deadline):
         script += "option rw_timeout 3000000\noption format_whitelist flv\noption analyzeduration 1000000\noption probesize 1048576\n"
         if cfg["transport"]=="rtmp":
             script+="option rtmp_live live\n"
+    preview = cfg.get("preview") is True
+    frame_bytes = 320*180*3 if preview else 1
+    output_limit = 2*frame_bytes
     cmd = ["/usr/bin/ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-xerror",
            "-max_alloc", "33554432", "-max_pixels", "8388608", "-threads", "1", "-filter_threads", "1",
            "-protocol_whitelist", "pipe,tcp,rtp,udp,rtsp,http,rtmp",
            "-probesize", "2097152", "-analyzeduration", "3000000",
            "-f", "concat", "-safe", "0", "-i", "pipe:0",
            "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "2",
-           "-vf", "showinfo,scale=1:1", "-fps_mode", "passthrough",
-           "-pix_fmt", "gray", "-threads", "1", "-f", "rawvideo", "pipe:1"]
+           "-vf", ("showinfo,scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2" if preview else "showinfo,scale=1:1"), "-fps_mode", "passthrough",
+           "-pix_fmt", ("bgr24" if preview else "gray"), "-threads", "1", "-f", "rawvideo", "pipe:1"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=ENV, cwd="/", start_new_session=False)
     out = bytearray()
@@ -230,9 +234,9 @@ def decode(cfg, deadline):
                         sel.unregister(k.fileobj)
                         continue
                     k.data.extend(chunk)
-                    if len(out) > 2 or len(err) > 65536:
+                    if len(out) > output_limit or len(err) > 65536:
                         return failure("limit")
-        if proc.wait(timeout=max(.1, deadline-time.monotonic())) != 0 or len(out) != 2:
+        if proc.wait(timeout=max(.1, deadline-time.monotonic())) != 0 or len(out) != output_limit:
             msg = err.decode("utf-8", "replace").lower()
             if re.search(r"\b(?:401|403)\b|unauthorized|authentication failed|forbidden", msg):
                 return failure("auth_error")
@@ -254,9 +258,12 @@ def decode(cfg, deadline):
             return failure("limit")
         delta = float(frames[1][1]) - float(frames[0][1])
         fps = round(1/delta,2) if .004 <= delta <= 10 else None
-        return {"state":"verified","verified_stream":True,"frames":2,"width":w,"height":h,
+        result = {"state":"verified","verified_stream":True,"frames":2,"width":w,"height":h,
                 "codec":CODECS.get(codec.group(1).lower()) if codec else None,
                 "sample_fps":fps,"nominal_fps":float(nominal.group(1)) if nominal else None}
+        if preview:
+            result["preview_bgr"] = base64.b64encode(out[frame_bytes:]).decode("ascii")
+        return result
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -337,7 +344,7 @@ def parent(cfg):
                                   stderr=subprocess.DEVNULL,env=ENV,cwd="/",start_new_session=True)
             try:
                 raw,_=proc.communicate(json.dumps(cfg).encode(),timeout=11)
-                if proc.returncode or len(raw)>4096:
+                if proc.returncode or len(raw)>(240*1024 if cfg.get("preview") is True else 4096):
                     return failure("sandbox_unavailable")
                 result=json.loads(raw)
                 if result.get("state")!="verified" and connections and not any(connections):

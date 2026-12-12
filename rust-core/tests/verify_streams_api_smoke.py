@@ -59,11 +59,16 @@ try:
                 cookie=req("/api/login",{"username":"admin","password":password})[1]["Set-Cookie"].split(";",1)[0]
                 mobile=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
                 body={"id":"","revision":0,"address":"192.168.100.10","port":fixture.server_port,"transport":"http_flv","main_path":"/fixture","sub_path":"/missing","username":"synthetic","password":"fixture"}
-                result=req("/api/cameras/verify-streams",body,cookie)[0]
+                result=req("/api/cameras/verify-streams",dict(body,preview=True),cookie)[0]
                 assert result["read_only"] and not result["saved"],result
-                assert result["main"]["state"]=="verified",result
-                assert result["sub"]["state"]=="path_not_found",result
+                assert result["main"]["state"]=="verified",result["main"]["state"]
+                assert result["sub"]["state"]=="path_not_found",result["sub"]["state"]
                 assert result["main"]["frames"]==2 and result["main"]["codec"]=="H264"
+                bmp=base64.b64decode(result["main"]["preview_bmp"],validate=True)
+                assert len(bmp)==54+320*180*3 and bmp[:2]==b"BM"
+                assert int.from_bytes(bmp[18:22],"little",signed=True)==320
+                assert int.from_bytes(bmp[22:26],"little",signed=True)==-180
+                assert "preview_bmp" not in result["sub"]
                 assert "synthetic" not in json.dumps(result) and "/fixture" not in json.dumps(result)
                 assert req("/api/cameras",cookie=cookie)[0]["cameras"]==[]
                 saved=req("/api/cameras",dict(body,name="Fixture",enabled=False,mode="off",days=30),cookie)[0]
@@ -80,6 +85,7 @@ try:
                 time.sleep(5.2)
                 mobile_result=req("/api/v1/cameras/verify-streams",stored,token=mobile)[0]
                 assert mobile_result["main"]["state"]=="verified" and mobile_result["sub"]["state"]=="path_not_found",mobile_result
+                assert "preview_bmp" not in mobile_result["main"]
                 assert req("/api/cameras",cookie=cookie)[0]["cameras"][0]["revision"]==saved["revision"]
                 assert "synthetic" not in json.dumps(mobile_result) and "/fixture" not in json.dumps(mobile_result)
                 print("PASS: mobile bearer verification, shared Web cooldown, CSRF, stored secret and unchanged revision",flush=True)

@@ -74,7 +74,22 @@ fn jpeg_dimensions(data:&[u8])->Option<(u16,u16)>{
 }
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-fn decode(data:&[u8])->std::result::Result<(u16,u16),ApiError>{
+const PREVIEW_BYTES:usize=320*180*3;
+// Fixed-size, server-generated, uncompressed BMP; no upstream metadata,
+// executable content, arbitrary URL, or decoder-controlled image header.
+fn preview_bmp(pixels:&[u8])->Option<String>{
+ use base64ct::{Base64,Encoding};
+ if pixels.len()!=PREVIEW_BYTES{return None}
+ let mut bmp=zeroize::Zeroizing::new(Vec::with_capacity(54+PREVIEW_BYTES));
+ bmp.extend_from_slice(b"BM");bmp.extend_from_slice(&((54+PREVIEW_BYTES) as u32).to_le_bytes());
+ bmp.extend_from_slice(&[0;4]);bmp.extend_from_slice(&54u32.to_le_bytes());
+ bmp.extend_from_slice(&40u32.to_le_bytes());bmp.extend_from_slice(&320i32.to_le_bytes());bmp.extend_from_slice(&(-180i32).to_le_bytes());
+ bmp.extend_from_slice(&1u16.to_le_bytes());bmp.extend_from_slice(&24u16.to_le_bytes());bmp.extend_from_slice(&0u32.to_le_bytes());
+ bmp.extend_from_slice(&(PREVIEW_BYTES as u32).to_le_bytes());bmp.extend_from_slice(&[0;16]);bmp.extend_from_slice(pixels);
+ Some(Base64::encode_string(&bmp))
+}
+fn decode(data:&[u8])->std::result::Result<(u16,u16),ApiError>{decode_frame(data,false).map(|(dims,_)|dims)}
+fn decode_frame(data:&[u8],preview:bool)->std::result::Result<((u16,u16),Option<String>),ApiError>{
  let dims=jpeg_dimensions(data).ok_or_else(failed)?;
  let mut random=[0u8;16];getrandom::getrandom(&mut random).map_err(internal)?;
  let dir=std::env::temp_dir().join(format!("tuya-mjpeg-{}",hex::encode(random)));
@@ -83,7 +98,7 @@ fn decode(data:&[u8])->std::result::Result<(u16,u16),ApiError>{
  fs::write(&input,data).map_err(internal)?;
  let mut child=Command::new("/usr/bin/ffmpeg").env_clear().env("PATH","/usr/bin:/bin")
   .args(["-nostdin","-hide_banner","-loglevel","error","-xerror","-max_alloc","33554432","-threads","1","-filter_threads","1","-protocol_whitelist","file,pipe","-f","mjpeg","-i"])
-  .arg(&input).args(["-map","0:v:0","-frames:v","1","-vf","scale=1:1","-pix_fmt","gray","-c:v","rawvideo","-threads","1","-fs","16","-f","rawvideo"]).arg(&output)
+  .arg(&input).args(["-map","0:v:0","-frames:v","1","-vf",if preview{"scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2"}else{"scale=1:1"},"-pix_fmt",if preview{"bgr24"}else{"gray"},"-c:v","rawvideo","-threads","1","-fs",if preview{"172800"}else{"16"},"-f","rawvideo"]).arg(&output)
   .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_|ApiError(StatusCode::SERVICE_UNAVAILABLE,"Декодер FFmpeg недоступен"))?;
  let end=Instant::now()+Duration::from_secs(4);
  loop{match child.try_wait(){
@@ -92,8 +107,10 @@ fn decode(data:&[u8])->std::result::Result<(u16,u16),ApiError>{
   Ok(None) if Instant::now()<end=>std::thread::sleep(Duration::from_millis(50)),
   _=>{let _=child.kill();let _=child.wait();return Err(failed())}
  }}
- if fs::metadata(output).map_err(|_|failed())?.len()!=1{return Err(failed())}
- Ok(dims)
+ let expected=if preview{PREVIEW_BYTES}else{1};
+ if fs::metadata(&output).map_err(|_|failed())?.len()!=expected as u64{return Err(failed())}
+ let image=if preview{let mut raw=zeroize::Zeroizing::new(Vec::new());fs::File::open(&output).map_err(|_|failed())?.take((PREVIEW_BYTES+1) as u64).read_to_end(&mut raw).map_err(|_|failed())?;Some(preview_bmp(&raw).ok_or_else(failed)?)}else{None};
+ Ok((dims,image))
 }
 pub(super) fn verify_in(app:&App,b:Verify,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(denied())}
@@ -128,7 +145,8 @@ pub(super) fn verify_in(app:&App,b:Verify,authorized:impl Fn()->std::result::Res
 pub(in crate::http) struct VerifyStreams{
  #[serde(default)]id:String,#[serde(default)]revision:i64,address:String,port:u16,
  transport:String,main_path:String,#[serde(default)]sub_path:String,
- #[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>
+ #[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,
+ #[serde(default)]preview:bool
 }
 fn state(state:&str,reachable:Option<bool>)->Value{
  json!({"state":state,"reachable":reachable,"verified_stream":false,"authorization":if state=="auth_error"{"rejected"}else{"unknown"}})
@@ -136,7 +154,7 @@ fn state(state:&str,reachable:Option<bool>)->Value{
 fn verified(w:u64,h:u64,codec:Option<&str>,fps:Option<f64>,nominal:Option<f64>)->Value{
  json!({"state":"verified","reachable":true,"verified_stream":true,"authorization":"stream_access_confirmed","frames":2,"width":w,"height":h,"codec":codec,"sample_fps":fps,"nominal_fps":nominal})
 }
-fn projection(raw:&Value)->Value{
+fn projection(raw:&Value,preview:bool)->Value{
  let reach=raw["reachable"].as_bool();
  let status=raw["state"].as_str().unwrap_or("");
  if status=="verified"&&raw["verified_stream"]==true&&raw["frames"]==2{
@@ -145,7 +163,14 @@ fn projection(raw:&Value)->Value{
     let codec=raw["codec"].as_str().filter(|v|matches!(*v,"H264"|"H265"|"MJPEG"|"MPEG4"|"MPEG2"|"VP8"|"VP9"|"AV1"));
     let fps=raw["sample_fps"].as_f64().filter(|v|v.is_finite()&&(0.1..=250.0).contains(v));
     let nominal=raw["nominal_fps"].as_f64().filter(|v|v.is_finite()&&(0.1..=250.0).contains(v));
-    return verified(w,h,codec,fps,nominal)
+    let mut result=verified(w,h,codec,fps,nominal);
+    if preview{
+     use base64ct::{Base64,Encoding};
+     if let Some(encoded)=raw["preview_bgr"].as_str().filter(|s|s.len()==PREVIEW_BYTES/3*4){
+      if let Ok(pixels)=Base64::decode_vec(encoded){let pixels=zeroize::Zeroizing::new(pixels);if let Some(bmp)=preview_bmp(&pixels){result["preview_bmp"]=json!(bmp)}}
+     }
+    }
+    return result
    }
   }
   return state("no_video",reach)
@@ -162,7 +187,7 @@ fn relay_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
  const SOURCE:&str=include_str!("verify_relay.py");
  let request=zeroize::Zeroizing::new(serde_json::to_vec(&json!({
    "address":b.address,"port":b.port,"transport":b.transport,"path":path,
-   "username":secret.username,"password":secret.password
+   "username":secret.username,"password":secret.password,"preview":b.preview
  })).unwrap_or_default());
  if request.is_empty()||request.len()>16384{return state("limit",None)}
  // The helper source is a signed Core constant; credentials are stdin only.
@@ -173,16 +198,20 @@ fn relay_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
  if proc.stdin.take().is_none_or(|mut input|input.write_all(&request).is_err()){
   let _=proc.kill();let _=proc.wait();return state("sandbox_unavailable",None)
  }
+ // Drain while the helper runs; waiting first deadlocks on preview-sized pipes.
+ let Some(stdout)=proc.stdout.take()else{let _=proc.kill();let _=proc.wait();return state("sandbox_unavailable",None)};
+ let cap=if b.preview{240*1024}else{4096};
+ let reader=std::thread::spawn(move||{let mut raw=zeroize::Zeroizing::new(Vec::new());stdout.take((cap+1) as u64).read_to_end(&mut raw).ok()?;if raw.len()>cap{return None}Some(raw)});
  let end=Instant::now()+Duration::from_secs(14);
- loop{match proc.try_wait(){
-  Ok(Some(status)) if status.success()=>break,
-  Ok(Some(_))=>return state("sandbox_unavailable",None),
+ let ok=loop{match proc.try_wait(){
+  Ok(Some(status))=>break status.success(),
   Ok(None) if Instant::now()<end=>std::thread::sleep(Duration::from_millis(40)),
-  _=>{let _=proc.kill();let _=proc.wait();return state("timeout",None)}
- }}
- let mut raw=Vec::new();
- if proc.stdout.take().is_none_or(|out|out.take(4097).read_to_end(&mut raw).is_err())||raw.len()>4096{return state("limit",None)}
- serde_json::from_slice::<Value>(&raw).ok().as_ref().map(projection).unwrap_or_else(||state("sandbox_unavailable",None))
+  _=>{let _=proc.kill();let _=proc.wait();break false}
+ }};
+ let raw=reader.join().ok().flatten();
+ if !ok{return state(if Instant::now()>=end{"timeout"}else{"sandbox_unavailable"},None)}
+ let Some(raw)=raw else{return state("limit",None)};
+ serde_json::from_slice::<Value>(&raw).ok().as_ref().map(|r|projection(r,b.preview)).unwrap_or_else(||state("sandbox_unavailable",None))
 }
 fn mjpeg_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
  let _=rustls::crypto::ring::default_provider().install_default();
@@ -199,8 +228,11 @@ fn mjpeg_check(b:&VerifyStreams,path:&str,secret:&Secret)->Value{
  let Some(a)=frame(&mut reader,&delimiter)else{return state("no_video",Some(true))};
  let Some(second)=frame(&mut reader,&delimiter)else{return state("no_video",Some(true))};drop(reader);
  let Ok((w,h))=decode(&a)else{return state("no_video",Some(true))};
- if !decode(&second).is_ok_and(|dims|dims==(w,h)){return state("no_video",Some(true))}
- verified(w.into(),h.into(),Some("MJPEG"),None,None)
+ let Ok((dims,image))=decode_frame(&second,b.preview)else{return state("no_video",Some(true))};
+ if dims!=(w,h){return state("no_video",Some(true))}
+ let mut result=verified(w.into(),h.into(),Some("MJPEG"),None,None);
+ if let Some(image)=image{result["preview_bmp"]=json!(image)}
+ result
 }
 fn check_path(v:&Vault,b:&VerifyStreams,prior:Option<&Row>,input:&str,main:bool)->std::result::Result<zeroize::Zeroizing<String>,ApiError>{
  if input.is_empty()&&!main{return Ok(zeroize::Zeroizing::new(String::new()))}
@@ -260,12 +292,20 @@ pub(in crate::http) fn verify_streams_in(app:&App,c:&Connection,b:VerifyStreams,
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn preview_is_opt_in_fixed_bmp(){
+  use base64ct::{Base64,Encoding};
+  let pixels=vec![17u8;PREVIEW_BYTES];let raw=json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":160,"height":120,"preview_bgr":Base64::encode_string(&pixels)});
+  assert!(projection(&raw,false).get("preview_bmp").is_none());
+  let r=projection(&raw,true);let bmp=Base64::decode_vec(r["preview_bmp"].as_str().unwrap()).unwrap();
+  assert_eq!(bmp.len(),54+PREVIEW_BYTES);assert_eq!(&bmp[..2],b"BM");assert_eq!(&bmp[54..],pixels.as_slice());
+  assert!(preview_bmp(&pixels[..12]).is_none());
+ }
  #[test]fn relay_projection_is_bounded_and_redacted(){
-  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":160,"height":120,"codec":"H264","sample_fps":5.0,"url":"private"}));
+  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":160,"height":120,"codec":"H264","sample_fps":5.0,"url":"private"}),false);
   assert_eq!(r["verified_stream"],true);assert_eq!(r["codec"],"H264");assert_eq!(r["sample_fps"],5.0);assert!(!r.to_string().contains("private"));
-  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":999999,"height":120}));assert_eq!(r["verified_stream"],false);
-  let r=projection(&json!({"state":"rtsp://private","reachable":true}));assert_eq!(r["state"],"no_video");assert!(!r.to_string().contains("private"));
-  assert_eq!(projection(&json!({"state":"auth_error","reachable":true}))["authorization"],"rejected");
+  let r=projection(&json!({"state":"verified","reachable":true,"verified_stream":true,"frames":2,"width":999999,"height":120}),false);assert_eq!(r["verified_stream"],false);
+  let r=projection(&json!({"state":"rtsp://private","reachable":true}),false);assert_eq!(r["state"],"no_video");assert!(!r.to_string().contains("private"));
+  assert_eq!(projection(&json!({"state":"auth_error","reachable":true}),false)["authorization"],"rejected");
  }
  #[test]fn multipart_bounded_and_exact(){
   assert_eq!(boundary("multipart/x-mixed-replace; boundary=\"frame\"").as_deref(),Some("--frame"));

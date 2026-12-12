@@ -130,3 +130,7 @@ Native Linux CI 48939256845 и Android CI 48939256832 завершены success
 ## 12.12.2026 — компактные карточки камер
 
 База b47bef321aa8faa97613e03133e4ef6437302546. Web-only: компактный онлайн-заголовок, настройки/диагностика со свёрнутыми деталями, сохранены кнопки и предупреждение pending. Имя вместо ID в диагностике, повторная проверка текущей сессии в действиях. Кандидат 1.1.39; Web camera/diagnostics/verify smoke PASS; реальные браузер и установка ожидаются. API, Android, production и Frigate не менялись.
+
+## 12.12.2026 — 1.1.40 camera preview
+
+Base 869d712adfa54b7506d694e6389b83e6012b2073. TS-11: optional preview=true, 2 decoded frames / stream, fixed server BMP 320×180, isolated bounded raw BGR output, concurrent pipe drain, no-store, preview reset. Web vendor/channel hints 1–64, no automatic guesses or credentials retry. Camera save rejects implicit credential reuse at changed endpoint/transport; path tests include this regression. Live MSE stall watchdog/backoff/jitter. Rust 6 unit PASS, debug build 1.1.40 PASS, relay four transports preview PASS, HTTPS fixture and camera path PASS, three Web tests PASS. Combined API/path test exceeded 115s timeout; separate reruns PASS. Actual browser/real camera acceptance pending; no production changes, MAC tracking/automatic enumeration still pending. Candidate signed CI pending.

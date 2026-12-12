@@ -145,7 +145,10 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
 
  let token=match (b.username.take(),b.password.take()){
  (Some(username),Some(password))=>{let s=Secret{username,password};if !credentials(&s){return Err(invalid())}let raw=zeroize::Zeroizing::new(serde_json::to_vec(&s).map_err(internal)?);vault(app)?.encrypt_camera(&raw).map_err(internal)?},
- (None,None) if old.is_some()=>c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&id],|r|r.get::<_,Vec<u8>>(0)).map_err(internal)?,
+ (None,None) if old.is_some()=>{
+  if !old.as_ref().is_some_and(|r|r.address==b.address&&r.port==b.port&&r.transport==transport){return Err(invalid())}
+  c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&id],|r|r.get::<_,Vec<u8>>(0)).map_err(internal)?
+ },
  (None,None)=>{let raw=zeroize::Zeroizing::new(serde_json::to_vec(&Secret{username:String::new(),password:String::new()}).map_err(internal)?);vault(app)?.encrypt_camera(&raw).map_err(internal)?},
  _=>return Err(invalid())
  };

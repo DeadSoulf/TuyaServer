@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Synthetic video transport tests. All servers bind loopback, no real camera."""
+import base64
 import contextlib
 import http.server
 import json
@@ -21,17 +22,19 @@ def port(host=HOST,kind=socket.SOCK_STREAM):
         s.bind((host,0))
         return s.getsockname()[1]
 
-def check(transport,p,path="/fixture"):
-    config=dict(address=HOST,port=p,path=path,transport=transport,username="",password="")
+def check(transport,p,path="/fixture",preview=True):
+    config=dict(address=HOST,port=p,path=path,transport=transport,username="",password="",preview=preview)
     reply=subprocess.run(["/usr/bin/python3","-I","-S","-c",SOURCE,SOURCE],input=json.dumps(config).encode(),
                          capture_output=True,timeout=16,check=True)
     assert not reply.stderr, "helper emitted unexpected diagnostics"
     return json.loads(reply.stdout)
 
 def verified(result):
-    assert result["state"]=="verified",result
+    assert result["state"]=="verified",result.get("state")
     assert result["reachable"] is True and result["frames"]==2
     assert (result["width"],result["height"],result["codec"])==(160,120,"H264")
+    pixels=base64.b64decode(result["preview_bgr"],validate=True)
+    assert len(pixels)==320*180*3 and len(set(pixels))>8
 
 def stop(p):
     if p.poll() is None:p.terminate()
@@ -100,7 +103,7 @@ def rtsp(udp):
     try:
         result=check("rtsp_udp" if udp else "rtsp_tcp",p)
         verified(result)
-        print("PASS RTSP UDP" if udp else "PASS RTSP TCP",result,flush=True)
+        print("PASS RTSP UDP" if udp else "PASS RTSP TCP",{k:v for k,v in result.items() if k!="preview_bgr"},flush=True)
     finally:
         listener.close();t.join(12)
 
