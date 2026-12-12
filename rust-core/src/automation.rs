@@ -169,6 +169,7 @@ pub(crate) fn alert_catalog_since(c:&Connection,now:i64,live:bool,since:i64)->Re
             add(&source,&name,&format!("{metric}_unavailable"),"Нет свежих данных","",Some(if valid{0.}else{1.}));
         }
     }
+    out.extend(camera_catalog(c)?);
     out.extend(crate::esphome_store::alerts(c,now,live,since)?);
     Ok(out)
 }
@@ -454,5 +455,54 @@ pub(crate) fn compound_evaluate(c:&Connection,now:i64,values:&[Value])->Result<u
         assert_eq!(evaluate(&c,86400,&[]).unwrap(),1);
         assert_eq!(evaluate(&c,86430,&[]).unwrap(),0);
         assert_eq!(evaluate(&c,0,&[]).unwrap(),0); // clock rollback cannot replay daily reminder
+    }
+}
+
+fn camera_catalog(c:&Connection)->Result<Vec<Value>>{
+    if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get::<_,bool>(0))?{return Ok(vec![])}
+    let mut q=c.prepare("SELECT id,name FROM camera_registry WHERE archived=0 AND enabled=1 AND revision=saved_revision AND revision>0 ORDER BY id LIMIT 128")?;
+    let mut out=vec![];
+    for row in q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?{
+        let (id,name)=row?;
+        for (metric,label,unit) in [("fps","Частота кадров","FPS"),("no_frames","Нет кадров","")]{
+            out.push(json!({"source":format!("camera:{id}"),"name":name,"metric":metric,"label":label,"unit":unit,"value":null}));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn apply_camera_stats(values:&mut [Value],stats:&[Value]){
+    for item in values{
+        let Some(id)=item["source"].as_str().and_then(|s|s.strip_prefix("camera:")) else{continue};
+        let fps=stats.iter().find(|r|r["id"]==id).and_then(|r|r["fps"].as_f64()).filter(|f|f.is_finite()&&(0.0..=1000.0).contains(f));
+        item["value"]=match (item["metric"].as_str(),fps){
+            (Some("fps"),Some(f))=>json!(f),
+            (Some("no_frames"),Some(f))=>json!(if f==0.0{1.0}else{0.0}),
+            _=>Value::Null
+        };
+    }
+}
+
+#[test]
+fn camera_alerts_only_applied_and_known(){
+    let c=Connection::open_in_memory().unwrap();
+    assert!(camera_catalog(&c).unwrap().is_empty());
+    c.execute_batch("CREATE TABLE camera_registry(id,name,archived,enabled,revision,saved_revision);
+        INSERT INTO camera_registry VALUES ('a','Entrance',0,1,2,2),('b','Pending',0,1,2,1),('c','Archived',1,1,1,1),('d','Off',0,0,1,1)").unwrap();
+    let mut v=camera_catalog(&c).unwrap();
+    assert_eq!(v.len(),2);
+    assert_eq!(v[0]["source"],"camera:a");
+    for (fps,expected) in [(json!(0),json!(1.0)),(json!(5),json!(0.0)),(json!(-1),Value::Null),(Value::Null,Value::Null)]{
+        apply_camera_stats(&mut v,&[json!({"id":"b","fps":9}),json!({"id":"a","fps":fps})]);
+        assert_eq!(v[1]["value"],expected);
+    }
+    apply_camera_stats(&mut v,&[]);
+    assert!(v.iter().all(|x|x["value"].is_null()));
+    c.execute_batch(include_str!("schema22.sql")).unwrap();
+    let rule:Rule=serde_json::from_value(json!({"name":"Entrance","kind":"threshold","source":"camera:a","metric":"no_frames","op":"gt","threshold":0.5,"enabled":true})).unwrap();
+    alert_save(&c,rule,&v).unwrap();
+    for (time,fps,count) in [(1000,0,1),(1030,0,0),(1060,-1,0),(1090,0,0),(1120,5,1)]{
+        apply_camera_stats(&mut v,&[json!({"id":"a","fps":fps})]);
+        assert_eq!(evaluate(&c,time,&v).unwrap(),count);
     }
 }

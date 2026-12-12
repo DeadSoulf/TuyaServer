@@ -118,3 +118,16 @@ pub(crate) fn probe(production:bool)->Value{
     #[test]fn frame_validation(){for s in ["","../x","a/b","a?x","%2f","a.b"]{assert!(!camera_id(s));}assert!(camera_id("front_01"));assert!(!jpeg(b"<html>"));assert!(jpeg(&[0xff,0xd8,0xff,0xd9]));assert!(matches!(frame(false,"front"),Err(FrameError::Disabled)));assert!(matches!(frame(true,"../x"),Err(FrameError::Invalid)));}
     #[test]fn version_safe(){assert_eq!(version(b"0.18.2-abcdef\n").as_deref(),Some("0.18.2-abcdef"));assert!(version(b"<html>").is_none());assert_eq!(probe(false)["state"],"preview_disabled");}
 }
+
+// Read only aggregate stats. Never hold a SQLite write transaction during HTTP.
+pub(crate) fn alert_stats(db:&rusqlite::Connection)->Option<Vec<Value>> {
+    let port=port(&std::env::var("TUYA_FRIGATE_PORT").ok()?)?;
+    let enabled=|sql| db.query_row(sql,[],|r|r.get::<_,bool>(0)).unwrap_or(false);
+    if !enabled("SELECT EXISTS(SELECT 1 FROM alert_rules WHERE enabled=1 AND source LIKE 'camera:%')")
+        && !enabled("SELECT EXISTS(SELECT 1 FROM compound_alert_rules WHERE enabled=1 AND instr(definition,'camera:')>0)") {return None}
+    let _guard=PROBE.try_lock().ok()?;
+    let client=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_millis(750)).build().ok()?;
+    let raw=read(&client,port,"stats",MAX_STATS).ok()?;
+    camera_rows(&serde_json::from_slice(&raw).ok()?)
+}

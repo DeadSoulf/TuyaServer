@@ -48,7 +48,8 @@
     "12.12: пользователь сообщил 409 при создании камеры. Установленный Core 1.1.35; SQLite quick_check OK, одна запись. Причина в мгновенном try_lock при конкуренции с опросом. Candidate 1.1.36: bounded camera metadata wait 8s, отдельная резервация, физические команды сохраняют приоритет, freeze fail closed; 7 lock + 8 camera tests PASS, Web smoke PASS. CI/установка/повторное сохранение не подтверждены.",
     "12.12: 1.1.36 установлен, обе службы active; 5 активных камер, 1 pending Frigate. 1.1.37 candidate: универсальная проверка пяти транспортов до сохранения, два потока и изолированный декодер, Rust/JS/relay/API smoke PASS. Реальная read-only RTSP проверка: 3/5 камер, 6/10 потоков, 2 auth_error. Android UI не изменён, independent audit/CI/install pending.",
     "12.12: Core 1.1.37 installed/active; 1.1.38 candidate mobile verify-streams + Android 0.5.32 draft and saved diagnostics; Rust/relay/HTTPS fixture incl mobile auth + shared cooldown PASS, Web JS PASS. APK/phone and signed release pending. No production changes.",
-    "12.12: read-only production: 5 активных камер в реестре, 4 в Frigate; 1 с кадрами и записью, 3 возвращают 401, 1 конфигурация pending. Подпись и репетиция на временной копии SQLite/vault для 1.1.42 PASS. Web не игнорирует введённые данные при снятом флаге. Production не изменён."
+    "12.12: read-only production: 5 активных камер в реестре, 4 в Frigate; 1 с кадрами и записью, 3 возвращают 401, 1 конфигурация pending. Подпись и репетиция на временной копии SQLite/vault для 1.1.42 PASS. Web не игнорирует введённые данные при снятом флаге. Production не изменён.",
+    "13.12: Core 1.1.41 health ok, Noise active, кадры у 1 из 4 камер Frigate. Кандидат 1.1.43 не установлен. Подписанный 1.1.42 не включает правку 4d4dcf8."
   ],
-  "development_base": "10bc52a42782dfcfcf30f6fb846a6e21a95b15d1"
+  "development_base": "4d4dcf886ab607cf6c4a5420928bfdf9de0c02e7"
 }

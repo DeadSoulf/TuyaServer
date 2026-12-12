@@ -25,7 +25,9 @@ async function main(){
  for(const transport of ['rtsp_udp','rtmp','http_flv','http_mjpeg']){
   nodes.camTransport.value=transport;ctx.resetCameraVerify();result=good(transport);await button.onclick();assert.equal(JSON.parse(sent.at(-1).options.body).transport,transport);
  }
- ctx.cameraEditing={id:'cam_fixture',revision:7};nodes.camMain.value='stored:';nodes.camSub.value='';nodes.camChangeSecret.checked=false;result=good('http_mjpeg');await button.onclick();
+ ctx.cameraEditing={id:'cam_fixture',revision:7};nodes.camMain.value='stored:';nodes.camSub.value='';nodes.camChangeSecret.checked=false;result=good('http_mjpeg');
+ const before=sent.length;await button.onclick();assert.equal(sent.length,before);
+ nodes.camUsername.value='';nodes.camPassword.value='';await button.onclick();assert.equal(sent.length,before+1);
  const body=JSON.parse(sent.at(-1).options.body);assert.equal(body.id,'cam_fixture');assert.equal(body.revision,7);assert.equal(body.main_path,'stored:');assert.ok(!('password' in body));
  result={status:429};await button.onclick();assert.match(status.textContent,/занята/);
  result={status:403};await button.onclick();assert.match(status.textContent,/Нет доступа/);
