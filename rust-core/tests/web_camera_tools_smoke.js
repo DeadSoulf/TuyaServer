@@ -46,6 +46,9 @@ async function main(){
  assert.doesNotMatch(label({protocol:'mdns',mdns:true}),/SSDP/);
  assert.match(label({protocol:'onvif',onvif_port:8000,ssdp:true,http_port:80,mdns:true}),/ONVIF 8000.*SSDP.*mDNS/);
  assert.equal(label({protocol:'ssdp',ssdp:true,http_port:8080}).match(/SSDP/g).length,1);
+ assert.match(label({protocol:'sadp',sadp:true,vendor:'Hikvision-family',model:'DS-2CD-Test',device_kind:'ipc',sdk_port:8000}),/SADP.*DS-2CD-Test.*IP-камера.*SDK 8000/);
+ const groups=ctx.cameraDiscoveryGroups({devices:[{protocol:'onvif'},{protocol:'rtsp'},{protocol:'lan_hint'}],stream_candidates:[{protocol:'mdns'}],other_hosts:[{source:'arp_cache'}]});
+ assert.equal(groups[0].length,1);assert.equal(groups[1].length,2);assert.equal(groups[2].length,2);
  assert.match(label({protocol:'new'}),/неизвестен/);
  assert.match(label({protocol:'rtsp',rtsp_ports:[8554],rtsp_open_ports:[554],vendor_open_ports:[37777]}),/Ответ RTSP 8554.*Открытый порт RTSP 554.*Фирменные порты/);
  assert.match(label({protocol:'mjpeg',mjpeg_ports:[81]}),/возможный MJPEG.*81/);

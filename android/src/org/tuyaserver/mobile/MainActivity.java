@@ -634,6 +634,8 @@ public final class MainActivity extends Activity {
  void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
  String cameraDiscoveryLabel(JSONObject item){
   ArrayList<String> ways=new ArrayList<>();String protocol=item.optString("protocol");
+  if(item.optBoolean("sadp")||"sadp".equals(protocol)){String kind=item.optString("device_kind");ways.add("SADP "+item.optString("model")+" · "+("ipc".equals(kind)?"IP-камера":"recorder".equals(kind)?"Регистратор":"intercom_or_access".equals(kind)?"Домофон / СКУД":"Тип не определён"));if(item.optInt("sdk_port")>0)ways.add("SDK "+item.optInt("sdk_port"));}
+  if(!item.optString("mac").isEmpty())ways.add("MAC "+item.optString("mac"));
   if("onvif".equals(protocol))ways.add("ONVIF "+item.optInt("onvif_port",80));
   if("ssdp".equals(protocol)||item.optBoolean("ssdp"))ways.add("SSDP");
   if("mdns".equals(protocol)||item.optBoolean("mdns"))ways.add("mDNS RTSP");
@@ -642,17 +644,27 @@ public final class MainActivity extends Activity {
   for(int i=0;i<keys.length;i++){JSONArray ports=item.optJSONArray(keys[i]);if(ports==null)continue;ArrayList<String> valid=new ArrayList<>();for(int j=0;j<ports.length()&&j<16;j++){int port=ports.optInt(j);if(port>0&&port<=65535)valid.add(String.valueOf(port));}if(!valid.isEmpty())ways.add(labels[i]+" "+android.text.TextUtils.join(", ",valid));}
   return ways.isEmpty()?"Способ обнаружения неизвестен":android.text.TextUtils.join(" · ",ways);
  }
+ void renderDiscoveryGroup(LinearLayout panel,ArrayList<JSONObject> rows){
+  panel.removeAllViews();if(rows.isEmpty())caption(panel,"Нет устройств в этой категории.");
+  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));}
+ }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
   request(()->result[0]=client.post("/cameras/discover",auth,new JSONObject()),()->{
    if(tab!=INTEGRATIONS||result[0]==null||g!=generation||!visible||!admin())return;
    JSONArray rows=arr(result[0],"devices");closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
+   ArrayList<JSONObject> cameras=new ArrayList<>(),possible=new ArrayList<>(),other=new ArrayList<>();
+   JSONArray streams=arr(result[0],"stream_candidates"),neighbors=arr(result[0],"other_hosts");
+   for(int i=0;i<streams.length();i++){JSONObject item=streams.optJSONObject(i);if(item!=null)possible.add(item);}
+   for(int i=0;i<neighbors.length();i++){JSONObject item=neighbors.optJSONObject(i);if(item!=null)other.add(item);}
+   for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item==null)continue;String cls=item.optString("classification"),proto=item.optString("protocol");if("other".equals(cls)||"lan_hint".equals(proto)||"intercom_or_access".equals(item.optString("device_kind")))other.add(item);else if("stream_candidate".equals(cls)||(cls.isEmpty()&&Arrays.asList("rtsp","mjpeg","http_camera","mdns").contains(proto)))possible.add(item);else cameras.add(item);}
    JSONObject scan=result[0].optJSONObject("lan_scan");
-   String summary="Кандидатов: "+rows.length()+" · видео не проверено и камеры не добавлены";
-   if(scan!=null)summary+=" · TCP-проб: "+scan.optInt("attempted")+"/"+scan.optInt("planned")+(scan.optBoolean("partial")?" · поиск неполный":"");
-   panel.addView(text(summary,16,TEXT));
-   for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · "+cameraDiscoveryLabel(item),14,MUTED));}
-   JSONArray other=arr(result[0],"other_hosts");if(other.length()>0){panel.addView(text("Другие устройства · тип не определён",16,TEXT));for(int i=0;i<other.length();i++){JSONObject item=other.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · MAC "+item.optString("mac")+" · не подтверждено",14,MUTED));}}
+   panel.addView(text("Видео не проверено"+(scan!=null&&scan.optBoolean("partial")?" · поиск неполный":""),16,TEXT));
+   LinearLayout results=vertical();
+   panel.addView(button("Камеры и регистраторы ("+cameras.size()+")",()->renderDiscoveryGroup(results,cameras)));
+   panel.addView(button("Возможные видеопотоки ("+possible.size()+")",()->renderDiscoveryGroup(results,possible)));
+   panel.addView(button("Другие устройства ("+other.size()+")",()->renderDiscoveryGroup(results,other)));
+   panel.addView(results);renderDiscoveryGroup(results,cameras);
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Поиск камер").setView(scroll).setNegativeButton("Закрыть",null).create();
    cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);

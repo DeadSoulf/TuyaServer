@@ -3,7 +3,7 @@
   "observed_date": "2026-12-12",
   "source_base": "7603338f581a78483c9d09ea8a64e47edfc81d24",
   "production": {
-    "core": "1.1.32",
+    "core": "1.1.33",
     "noise": "1.1.32",
     "web_port": 8080,
     "noise_port": 8181,
@@ -42,7 +42,8 @@
     "TS-21/22/23: изолированный Rust candidate command_ledger, 5 tests PASS, simulation queue 5 tests PASS; runtime wiring, production schema migration and physical dispatch not implemented. Zigbee read-only: 15/15 online according to stored data, 1 gateway OK.",
     "12.12: TS-24 упорядочивание блоков и валидация черновика simulation-only; JS smoke PASS. TS-29/25: изолированный device_order_smoke на установленном Core 1.1.32 и Zigbee UI smoke PASS, телефон/pairing/ESPHome не проверены.",
     "12.12 TS-08/09: активный TCP-поиск с bounded allowlist, RTSP/HTTP evidence и ARP unknown. 12 unit tests PASS, Web smoke PASS, authorized LAN smoke PASS: 4 кандидата, 1 без ONVIF с RTSP, 17 неклассифицированных соседей; рабочие службы не изменены. Android сборка/CI и signed release ожидаются.",
-    "12.12: Native Linux CI 48939256845 и Android CI 48939256832 завершены success для c81f5fc. Подготовлен выпуск Core/Noise 1.1.33 с расширенным поиском камер; публикация подписанных пакетов и установка пока не подтверждены."
+    "12.12: Native Linux CI 48939256845 и Android CI 48939256832 завершены success для c81f5fc. Подготовлен выпуск Core/Noise 1.1.33 с расширенным поиском камер; публикация подписанных пакетов и установка пока не подтверждены.",
+    "12.12: установлен Core 1.1.33, Noise остался 1.1.32, обе службы active. SADP и 3 группы поиска: 15 Rust tests PASS, Web smoke PASS, authorized LAN 6 видеоустройств (5 IPC, 1 регистратор), 7 SADP ответов включая 1 домофон/СКУД. HCNetSDK download HTTP 403, библиотеки не установлены. Подготовлены версии 1.1.34 / Android 0.5.30, CI и публикация не подтверждены."
   ],
   "development_base": "10bc52a42782dfcfcf30f6fb846a6e21a95b15d1"
 }

@@ -106,3 +106,7 @@ TS-29/25: device_order_smoke.py PASS с установленным Core 1.1.32 �
 ## 12.12.2026 — выпуск 1.1.33
 
 Native Linux CI 48939256845 и Android CI 48939256832 завершены success для c81f5fc. Номер Core/Noise увеличен до 1.1.33 (Cargo.toml и lock); публикация только штатным CI после проверки обеих архитектур и подписания. Production остаётся 1.1.32 до подтверждения установки. Изолированный ledger не подключён к физическому исполнению; Android APK отдельного нового выпуска не опубликован.
+
+## 12.12.2026 — SADP + группировка камер
+
+База afba881525116bbcf4e1f10571ab8d8eae32342e. Отдельный read-only SADP адаптер, корреляция UUID, source-bound private IP, bounded XML, только inquiry; тип модели IPC/recorder/intercom/unknown эвристический. Web/Android разделяют камеры, возможные потоки и другие устройства. Реальный тест LAN: 7 SADP, 5 IPC, 1 регистратор, 1 домофон; 4 SADP без ONVIF (3 видео); итог 6 video, 0 stream candidates, 18 other, 3048/3048 TCP. Rust 15 unit PASS, Web smoke PASS. HCNetSDK 6.1.9.4 официальный URL HTTP 403; SDK и другие vendor adapters не установлены, логин/кадры не проверялись. Core 1.1.33, Noise 1.1.32, службы active. Подготовка подписанных выпусков 1.1.34 и Android 0.5.30 через CI, установка не выполнена.
