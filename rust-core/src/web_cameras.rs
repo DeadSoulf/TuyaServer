@@ -1,7 +1,7 @@
 //! Camera registry. Desired settings are independent from active Frigate state.
 use super::*;
 #[path="web_cameras/streams.rs"]pub(in crate::http) mod streams;
-#[path="web_cameras/verify.rs"]mod verify;
+#[path="web_cameras/verify.rs"]pub(in crate::http) mod verify;
 use rusqlite::{Connection,OptionalExtension,params};
 use crate::vault::Vault;
 use std::{net::Ipv4Addr,io::Read,sync::Mutex,time::Duration,os::unix::fs::MetadataExt};
@@ -245,7 +245,7 @@ async fn web_presets(State(app):State<Shared>,h:HeaderMap)->ApiResult{
  work(app,move|a,db|{if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(vendor_presets()))}).await
 }
 async fn web_verify(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::Verify>)->ApiResult{post_header(&h)?;work(app,move|a,db|verify::verify_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
-static VERIFY_STREAMS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+pub(in crate::http) static VERIFY_STREAMS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
 async fn web_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::VerifyStreams>)->ApiResult{
  post_header(&h)?;
  let _=work(app.clone(),{let h=h.clone();move|a,db|{if !a.production||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}}).await?;

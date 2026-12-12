@@ -37,10 +37,13 @@ try:
         env={"PATH":"/usr/bin:/bin","TUYA_RUST_PRODUCTION":"1","TUYA_RUST_COMBINED":"1","TUYA_RUST_COMBINED_WRITE":"1","TUYA_PREVIEW_ADMIN_WRITE":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_BIND_IPV4":"127.0.0.1","TUYA_RUST_HTTPS_HOSTS":"fixture.invalid","TUYA_NETWORKS":"192.168.100.0/24"}
         with (root/"log").open("w") as log:
             proc=subprocess.Popen([str(binary),"serve-production",str(data/"tuyaserver.sqlite3"),str(port),str(cert),str(key),str(data/"master.key"),"--exclusive"],env=env,stdout=log,stderr=log)
-            def req(path,body=None,cookie=None,status=200):
+            def req(path,body=None,cookie=None,status=200,token=None,csrf=True):
                 headers={}
                 if cookie:headers["Cookie"]=cookie
-                if body is not None:headers.update({"Content-Type":"application/json","Origin":url,"X-Tuya-Request":"1"})
+                if token:headers["Authorization"]="Bearer "+token
+                if body is not None:
+                    headers.update({"Content-Type":"application/json","Origin":url})
+                    if csrf:headers["X-Tuya-Request"]="1"
                 request=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
                 try:r=urllib.request.urlopen(request,context=ctx,timeout=40)
                 except urllib.error.HTTPError as e:r=e
@@ -54,6 +57,7 @@ try:
                     except OSError:time.sleep(.3)
                 else:raise RuntimeError("candidate unavailable")
                 cookie=req("/api/login",{"username":"admin","password":password})[1]["Set-Cookie"].split(";",1)[0]
+                mobile=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
                 body={"id":"","revision":0,"address":"192.168.100.10","port":fixture.server_port,"transport":"http_flv","main_path":"/fixture","sub_path":"/missing","username":"synthetic","password":"fixture"}
                 result=req("/api/cameras/verify-streams",body,cookie)[0]
                 assert result["read_only"] and not result["saved"],result
@@ -70,6 +74,15 @@ try:
                 rows=req("/api/cameras",cookie=cookie)[0]["cameras"]
                 assert len(rows)==1 and rows[0]["revision"]==saved["revision"]
                 print("PASS: HTTPS verification before save, independent main/sub results, stored secret, no camera registry mutation",flush=True)
+                req("/api/v1/cameras/verify-streams",body,status=401)
+                req("/api/v1/cameras/verify-streams",body,token=mobile,status=403,csrf=False)
+                req("/api/v1/cameras/verify-streams",body,token=mobile,status=429)
+                time.sleep(5.2)
+                mobile_result=req("/api/v1/cameras/verify-streams",stored,token=mobile)[0]
+                assert mobile_result["main"]["state"]=="verified" and mobile_result["sub"]["state"]=="path_not_found",mobile_result
+                assert req("/api/cameras",cookie=cookie)[0]["cameras"][0]["revision"]==saved["revision"]
+                assert "synthetic" not in json.dumps(mobile_result) and "/fixture" not in json.dumps(mobile_result)
+                print("PASS: mobile bearer verification, shared Web cooldown, CSRF, stored secret and unchanged revision",flush=True)
             finally:
                 proc.terminate()
                 try:proc.wait(timeout=10)

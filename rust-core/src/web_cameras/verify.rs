@@ -125,7 +125,7 @@ pub(super) fn verify_in(app:&App,b:Verify,authorized:impl Fn()->std::result::Res
 // sealed ONVIF paths may be used only for the same registered endpoint.
 #[derive(Deserialize,zeroize::ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
-pub(super) struct VerifyStreams{
+pub(in crate::http) struct VerifyStreams{
  #[serde(default)]id:String,#[serde(default)]revision:i64,address:String,port:u16,
  transport:String,main_path:String,#[serde(default)]sub_path:String,
  #[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>
@@ -217,7 +217,7 @@ fn check_path(v:&Vault,b:&VerifyStreams,prior:Option<&Row>,input:&str,main:bool)
  if !path_ok(input)||input.contains('%'){return Err(invalid())}
  Ok(zeroize::Zeroizing::new(input.to_owned()))
 }
-pub(super) fn verify_streams_in(app:&App,c:&Connection,b:VerifyStreams,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+pub(in crate::http) fn verify_streams_in(app:&App,c:&Connection,b:VerifyStreams,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(denied())}
  let nets=super::super::registry::networks().map_err(|_|invalid())?;
  if !address_ok(&b.address,&nets)||b.port==0||!transport_ok(&b.transport)||b.revision<0{return Err(invalid())}

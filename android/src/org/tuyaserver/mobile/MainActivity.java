@@ -627,7 +627,7 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));c.addView(button("Проверить зарегистрированные камеры",()->cameraVerifyRegistry()));c.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
  AlertDialog cameraDialog;
@@ -674,6 +674,87 @@ public final class MainActivity extends Activity {
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Поиск камер").setView(scroll).setNegativeButton("Закрыть",null).create();
    cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);
+ }
+ void cameraVerifyRegistry(){
+  if(busy||!admin()||token==null||!visible)return;
+  Api client=api;String auth=token;int g=generation;JSONObject[] data={null};
+  request(()->data[0]=client.get("/cameras",auth),()->{
+   if(g!=generation||!visible||!admin()||tab!=INTEGRATIONS||data[0]==null)return;
+   closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
+   caption(panel,"Проверка использует сохранённые параметры. Настройки и Frigate не изменяются.");
+   JSONArray rows=arr(data[0],"cameras");
+   for(int i=0;i<rows.length();i++){
+    JSONObject row=rows.optJSONObject(i);if(row==null||!row.optString("id").matches("cam_[0-9a-f]{32}"))continue;
+    panel.addView(button(row.optString("name")+" · "+row.optString("address")+":"+row.optInt("port"),()->cameraVerifySaved(row)));
+   }
+   if(rows.length()==0)caption(panel,"Камеры не зарегистрированы.");
+   ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка видеопотоков").setView(scroll).setNegativeButton("Закрыть",null).create();
+   cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
+  },false);
+ }
+ void cameraVerifySaved(JSONObject row){
+  if(busy||!admin()||token==null||!visible||tab!=INTEGRATIONS)return;
+  final Api client=api;final String auth=token;final int g=generation;final JSONObject body=new JSONObject();
+  try{for(String k:new String[]{"id","revision","address","port","transport","main_path","sub_path"})body.put(k,row.get(k));}catch(JSONException e){return;}
+  cameraVerifyRequest(row.optString("name"),body,client,auth,g);
+ }
+ void cameraVerifyDraft(){
+  if(busy||!admin()||token==null||!visible||tab!=INTEGRATIONS)return;
+  closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
+  caption(panel,"Введите параметры камеры. Проверка не создаёт запись и не изменяет Frigate.");
+  EditText address=new EditText(this);address.setSingleLine(true);address.setHint("IPv4 камеры");address.setInputType(android.text.InputType.TYPE_CLASS_PHONE);panel.addView(address);
+  EditText port=new EditText(this);port.setSingleLine(true);port.setHint("Порт");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("554");panel.addView(port);
+  String[] transports={"rtsp_tcp","rtsp_udp","rtmp","http_flv","http_mjpeg"};
+  Spinner transport=new Spinner(this);ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"RTSP TCP","RTSP UDP","RTMP","HTTP FLV","HTTP MJPEG"});choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);transport.setAdapter(choices);panel.addView(transport);
+  EditText main=new EditText(this);main.setSingleLine(true);main.setHint("Основной путь /…");panel.addView(main);
+  EditText sub=new EditText(this);sub.setSingleLine(true);sub.setHint("Дополнительный путь (необязательно)");panel.addView(sub);
+  EditText user=new EditText(this);user.setSingleLine(true);user.setHint("Логин камеры");user.setSaveEnabled(false);panel.addView(user);
+  EditText password=new EditText(this);password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль камеры");password.setSaveEnabled(false);panel.addView(password);
+  TextView info=text("",14,MUTED);panel.addView(info);
+  ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверить новую камеру").setView(scroll).setNegativeButton("Закрыть",null).create();
+  final int g=generation;cameraDialog=dialog;
+  panel.addView(button("Проверить видеопотоки",()->{
+   if(cameraDialog!=dialog||g!=generation||busy||!visible||!admin()||token==null||tab!=INTEGRATIONS)return;
+   try{
+    int p=Integer.parseInt(port.getText().toString().trim());String ip=address.getText().toString().trim(),a=main.getText().toString(),b=sub.getText().toString();
+    if(p<1||p>65535||!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!a.startsWith("/")||a.startsWith("//")||a.length()>512||(!b.isEmpty()&&(!b.startsWith("/")||b.startsWith("//")||b.length()>512)))throw new IllegalArgumentException();
+    JSONObject body=new JSONObject().put("id","").put("revision",0).put("address",ip).put("port",p).put("transport",transports[transport.getSelectedItemPosition()]).put("main_path",a).put("sub_path",b).put("username",user.getText().toString()).put("password",password.getText().toString());
+    password.setText("");user.setText("");cameraVerifyRequest("Новая камера",body,api,token,g);
+   }catch(Exception e){info.setText("Проверьте IPv4, порт и пути потоков.");}
+  }));
+  dialog.setOnDismissListener(x->{password.setText("");user.setText("");if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
+ }
+ void cameraVerifyRequest(String name,JSONObject body,Api client,String auth,int g){
+  closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));TextView info=text("Основной и дополнительный потоки: проверка…",15,TEXT);panel.addView(info);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
+  busy=true;refresh.setEnabled(false);
+  executor.execute(()->{
+   String result;int code=0;
+   try{
+    JSONObject d=client.post("/cameras/verify-streams",auth,body);
+    if(!d.optBoolean("read_only")||!d.has("saved")||d.optBoolean("saved",true)||!body.optString("transport").equals(d.optString("transport")))throw new java.io.IOException("Invalid verification");
+    result=cameraVerifySummary("Основной",d.optJSONObject("main"))+"\n\n"+cameraVerifySummary("Дополнительный",d.optJSONObject("sub"))+"\n\nНастройки не изменены.";
+   }catch(Api.Failure e){code=e.status;result=code==404?"Требуется Core 1.1.38 или новее.":code==429?"Проверка занята. Повторите позже.":code==409?"Камера изменилась. Откройте список заново.":"Проверка не подтверждена. Код "+code;}
+   catch(Exception e){result="Проверка не подтверждена. Проверьте связь с сервером.";}
+   finally{body.remove("username");body.remove("password");body.remove("main_path");body.remove("sub_path");}
+   final String message=result;final int errorCode=code;
+   handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);if(errorCode==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(cameraDialog==dialog&&visible&&admin()&&tab==INTEGRATIONS)info.setText(message);});
+  });
+ }
+ String cameraVerifySummary(String title,JSONObject row){
+  if(row==null)return title+": нет подтверждения";
+  String state=row.optString("state");
+  if("not_configured".equals(state))return title+": не задан";
+  int w=row.optInt("width"),h=row.optInt("height");
+  if("verified".equals(state)&&row.optBoolean("verified_stream")&&row.optBoolean("reachable")&&row.optInt("frames")==2&&w>0&&w<=4096&&h>0&&h<=4096&&(long)w*h<=8388608){
+   String codec=row.optString("codec");if(!Arrays.asList("H264","H265","MJPEG","MPEG4","MPEG2","VP8","VP9","AV1").contains(codec))codec="кодек не определён";
+   double fps=row.optDouble("sample_fps",Double.NaN),nominal=row.optDouble("nominal_fps",Double.NaN);
+   String rate=fps>=.1&&fps<=250?" · "+fps+" FPS по двум кадрам":nominal>=.1&&nominal<=250?" · "+nominal+" FPS (заявлено)":" · FPS неизвестен";
+   return title+": ✓ "+w+"×"+h+" · "+codec+rate+" · доступ к видео подтверждён";
+  }
+  String reason;
+  switch(state){case "auth_error":reason="отказ в авторизации";break;case "path_not_found":reason="путь не найден";break;case "unreachable":reason="порт недоступен";break;case "timeout":reason="тайм-аут";break;case "transport_rejected":reason="транспорт отклонён";break;case "sandbox_unavailable":reason="изолированный декодер недоступен";break;case "limit":reason="превышен лимит проверки";break;case "unsupported":reason="транспорт не поддерживается";break;default:reason="два декодируемых кадра не получены";}
+  return title+": "+reason;
  }
  void frigateCheck(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};int g=generation;

@@ -3,7 +3,7 @@
   "observed_date": "2026-12-12",
   "source_base": "7603338f581a78483c9d09ea8a64e47edfc81d24",
   "production": {
-    "core": "1.1.36",
+    "core": "1.1.37",
     "noise": "1.1.32",
     "web_port": 8080,
     "noise_port": 8181,
@@ -46,7 +46,8 @@
     "12.12: установлен Core 1.1.33, Noise остался 1.1.32, обе службы active. SADP и 3 группы поиска: 15 Rust tests PASS, Web smoke PASS, authorized LAN 6 видеоустройств (5 IPC, 1 регистратор), 7 SADP ответов включая 1 домофон/СКУД. HCNetSDK download HTTP 403, библиотеки не установлены. Подготовлены версии 1.1.34 / Android 0.5.30, CI и публикация не подтверждены.",
     "12.12: Core 1.1.34 active; Noise 1.1.32 active. 1.1.35 candidate: discovery registry annotations in Web/Android, 8 camera Rust tests PASS, synthetic JS renderer PASS; previous go2rtc diagnostic work included, 6 Rust tests PASS and isolated H264 relay PASS. Android 0.5.31 candidate. Full CI/publish/install pending; no vendor binaries bundled.",
     "12.12: пользователь сообщил 409 при создании камеры. Установленный Core 1.1.35; SQLite quick_check OK, одна запись. Причина в мгновенном try_lock при конкуренции с опросом. Candidate 1.1.36: bounded camera metadata wait 8s, отдельная резервация, физические команды сохраняют приоритет, freeze fail closed; 7 lock + 8 camera tests PASS, Web smoke PASS. CI/установка/повторное сохранение не подтверждены.",
-    "12.12: 1.1.36 установлен, обе службы active; 5 активных камер, 1 pending Frigate. 1.1.37 candidate: универсальная проверка пяти транспортов до сохранения, два потока и изолированный декодер, Rust/JS/relay/API smoke PASS. Реальная read-only RTSP проверка: 3/5 камер, 6/10 потоков, 2 auth_error. Android UI не изменён, independent audit/CI/install pending."
+    "12.12: 1.1.36 установлен, обе службы active; 5 активных камер, 1 pending Frigate. 1.1.37 candidate: универсальная проверка пяти транспортов до сохранения, два потока и изолированный декодер, Rust/JS/relay/API smoke PASS. Реальная read-only RTSP проверка: 3/5 камер, 6/10 потоков, 2 auth_error. Android UI не изменён, independent audit/CI/install pending.",
+    "12.12: Core 1.1.37 installed/active; 1.1.38 candidate mobile verify-streams + Android 0.5.32 draft and saved diagnostics; Rust/relay/HTTPS fixture incl mobile auth + shared cooldown PASS, Web JS PASS. APK/phone and signed release pending. No production changes."
   ],
   "development_base": "10bc52a42782dfcfcf30f6fb846a6e21a95b15d1"
 }

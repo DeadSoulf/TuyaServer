@@ -50,7 +50,7 @@ final class Api {
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
    
-   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/"))?45000:12000);c.setUseCaches(false);
+   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/")||path.equals("/cameras/verify-streams"))?45000:12000);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);
    if(body!=null){
