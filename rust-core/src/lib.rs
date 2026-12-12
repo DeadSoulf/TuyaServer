@@ -44,6 +44,7 @@ pub mod cloud_import;
 mod automation;
 mod event_feed;
 mod event_queue;
+pub mod command_ledger;
 mod tariff;
 mod zigbee_listener;
 mod host_metrics;

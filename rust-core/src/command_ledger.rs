@@ -1,0 +1,261 @@
+//! Offline candidate for TS-21/23. No device transport or production call sites.
+//! The caller must authenticate source IDs, freeze the rule revision and recheck
+//! ACL/profile under the controller lock before claiming. Never retry unknown.
+use anyhow::{bail, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+const MAX_EVENTS: i64 = 10_000;
+const MAX_COMMANDS: i64 = 50_000;
+const MAX_PENDING: i64 = 1000;
+const MAX_AGE: i64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event<'a> {
+    pub source: &'a str,
+    pub stable_id: &'a str,
+    pub device: &'a str,
+    pub button: u8,
+    pub kind: &'a str,
+    pub received: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan<'a> {
+    pub rule_id: i64,
+    pub revision: i64,
+    pub target: &'a str,
+    pub action: &'a str,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub event_id: i64,
+    pub reused: bool,
+}
+#[derive(Debug, Copy, Clone)]
+pub enum Outcome { Confirmed, Rejected, Unknown }
+
+fn opaque(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 160 && s.bytes().all(|b|
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
+/// Explicit fixture-only schema initialization. Production migration is a
+/// separate task; this is deliberately not called during controller startup.
+pub fn init_fixture(c: &mut Connection) -> Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS automation_ingress_v1(
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL, stable_id TEXT NOT NULL,
+        device TEXT NOT NULL, button INTEGER NOT NULL CHECK(button BETWEEN 1 AND 3),
+        kind TEXT NOT NULL CHECK(kind IN ('click','double_click','long_press')),
+        received INTEGER NOT NULL, UNIQUE(source,stable_id));
+      CREATE TABLE IF NOT EXISTS automation_command_v1(
+        id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES automation_ingress_v1(id),
+        rule_id INTEGER NOT NULL, revision INTEGER NOT NULL, target TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('on','off','toggle')),
+        state TEXT NOT NULL CHECK(state IN ('prepared','dispatching','confirmed','rejected','unknown')),
+        changed INTEGER NOT NULL, UNIQUE(event_id,rule_id,target));
+      CREATE INDEX IF NOT EXISTS automation_command_v1_state ON automation_command_v1(state,id);")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Candidate rule evaluator. The integration must provide a trusted, immutable
+/// snapshot of enabled rules with monotonic revisions. No action is executed.
+#[derive(Debug)]
+pub struct Rule<'a> {
+    pub id: i64,
+    pub revision: i64,
+    pub source: &'a str,
+    pub device: &'a str,
+    pub button: u8,
+    pub kind: &'a str,
+    pub enabled: bool,
+    pub actions: &'a [(&'a str, &'a str)],
+}
+
+pub fn evaluate<'a>(event: &Event<'_>, rules: &[Rule<'a>]) -> Result<Vec<Plan<'a>>> {
+    if rules.len()>100 { bail!("too many rules"); }
+    let mut plans=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for rule in rules {
+        if rule.id<=0 || rule.revision<=0 || !seen.insert(rule.id) { bail!("invalid rule snapshot"); }
+        if !rule.enabled || (rule.source,rule.device,rule.button,rule.kind)!=(event.source,event.device,event.button,event.kind) { continue; }
+        if rule.actions.is_empty() || rule.actions.len()>20 { bail!("invalid rule actions"); }
+        let mut targets=std::collections::BTreeSet::new();
+        for &(target,action) in rule.actions {
+            if !opaque(target) || !matches!(action,"on"|"off"|"toggle") || !targets.insert(target) { bail!("invalid rule action"); }
+            plans.push(Plan{rule_id:rule.id,revision:rule.revision,target,action});
+            if plans.len()>100 { bail!("too many planned commands"); }
+        }
+    }
+    Ok(plans)
+}
+
+/// Atomic intake and immutable plan snapshot. Only a stable ID supplied by an
+/// authenticated source is accepted. Unverified Zigbee observations stay outside.
+/// A replay keeps the original plan (even if rules changed after acceptance).
+pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -> Result<Receipt> {
+    if !opaque(e.source) || !opaque(e.stable_id) || !opaque(e.device)
+        || !(1..=3).contains(&e.button) || !matches!(e.kind,"click"|"double_click"|"long_press")
+        || e.received < 0 || now < 0 || e.received > now {
+        bail!("invalid ingress event");
+    }
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let old: Option<(i64,String,u8,String)> = tx.query_row(
+        "SELECT id,device,button,kind FROM automation_ingress_v1 WHERE source=?1 AND stable_id=?2",
+        params![e.source,e.stable_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    if let Some((id,device,button,kind)) = old {
+        if device != e.device || button != e.button || kind != e.kind { bail!("event identity conflict"); }
+        tx.commit()?;
+        return Ok(Receipt{event_id:id,reused:true});
+    }
+    if now.saturating_sub(e.received)>MAX_AGE || plans.len()>100 { bail!("stale event or too many commands"); }
+    let mut keys = std::collections::BTreeSet::new();
+    for p in plans {
+        if p.rule_id<=0 || p.revision<=0 || !opaque(p.target)
+            || !matches!(p.action,"on"|"off"|"toggle") || !keys.insert((p.rule_id,p.target)) {
+            bail!("invalid or duplicate command");
+        }
+    }
+    let events:i64=tx.query_row("SELECT count(*) FROM automation_ingress_v1",[],|r|r.get(0))?;
+    let total:i64=tx.query_row("SELECT count(*) FROM automation_command_v1",[],|r|r.get(0))?;
+    let pending:i64=tx.query_row("SELECT count(*) FROM automation_command_v1 WHERE state IN ('prepared','dispatching')",[],|r|r.get(0))?;
+    if events>=MAX_EVENTS || total+plans.len() as i64>MAX_COMMANDS || pending+plans.len() as i64>MAX_PENDING {
+        bail!("automation ledger full");
+    }
+    if tx.execute("INSERT INTO automation_ingress_v1(source,stable_id,device,button,kind,received) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![e.source,e.stable_id,e.device,e.button,e.kind,e.received])? != 1 { bail!("ingress not persisted"); }
+    let id=tx.last_insert_rowid();
+    for p in plans {
+        if tx.execute("INSERT INTO automation_command_v1(event_id,rule_id,revision,target,action,state,changed) VALUES(?1,?2,?3,?4,?5,'prepared',?6)",
+            params![id,p.rule_id,p.revision,p.target,p.action,now])? != 1 { bail!("command not persisted"); }
+    }
+    tx.commit()?;
+    Ok(Receipt{event_id:id,reused:false})
+}
+
+/// Commit a single claim before any external I/O. The future integration must
+/// configure durable SQLite commits (synchronous FULL or stronger). Returns false if not
+/// claimable. The integration must hold the controller lock, check current ACL,
+/// rule/profile and device, and issue at most one attempt after true.
+pub fn claim(c: &mut Connection, id: i64, now: i64) -> Result<bool> {
+    if now < 0 { bail!("invalid clock"); }
+    let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let n=tx.execute("UPDATE automation_command_v1 SET state='dispatching',changed=?2
+        WHERE id=?1 AND state='prepared' AND changed<=?2 AND EXISTS
+        (SELECT 1 FROM automation_ingress_v1 e WHERE e.id=event_id AND e.received BETWEEN ?3 AND ?2)
+        AND NOT EXISTS (SELECT 1 FROM automation_command_v1 x
+        WHERE x.event_id=automation_command_v1.event_id AND x.id<automation_command_v1.id
+        AND x.state!='confirmed')",params![id,now,now.saturating_sub(MAX_AGE)])?;
+    tx.commit()?;
+    Ok(n==1)
+}
+
+/// Reject unclaimed work, e.g. after revocation or stale rule validation.
+pub fn reject_prepared(c: &mut Connection, id: i64, now: i64) -> Result<bool> {
+    let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let n=tx.execute("UPDATE automation_command_v1 SET state='rejected',changed=?2 WHERE id=?1 AND state='prepared' AND changed<=?2",params![id,now])?;
+    tx.commit()?;
+    Ok(n==1)
+}
+
+/// No transition from terminal states. Rejected means demonstrably unsent;
+/// timeouts or ambiguous results MUST be Unknown, never Rejected.
+pub fn finish(c: &mut Connection, id: i64, now: i64, outcome: Outcome) -> Result<()> {
+    let state=match outcome {Outcome::Confirmed=>"confirmed",Outcome::Rejected=>"rejected",Outcome::Unknown=>"unknown"};
+    let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute("UPDATE automation_command_v1 SET state=?3,changed=?2 WHERE id=?1 AND state='dispatching' AND changed<=?2",params![id,now,state])? != 1 {
+        bail!("command completion not recorded");
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Only run with exclusive controller ownership and no active dispatches.
+/// Interrupted attempts become terminal Unknown, not Prepared.
+pub fn recover_exclusive(c: &mut Connection, now: i64) -> Result<usize> {
+    if now<0 {bail!("invalid clock");}
+    let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let n=tx.execute("UPDATE automation_command_v1 SET state='unknown',changed=max(changed,?1) WHERE state='dispatching'",[now])?;
+    // Refuse to report successful recovery if a trigger suppresses an update.
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1 WHERE state='dispatching')",[],|r|r.get::<_,bool>(0))? {bail!("incomplete recovery");}
+    tx.commit()?;
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event<'a>(source:&'a str,id:&'a str)->Event<'a>{Event{source,stable_id:id,device:"hub/button",button:1,kind:"click",received:100}}
+    fn plan<'a>(target:&'a str)->Plan<'a>{Plan{rule_id:1,revision:1,target,action:"toggle"}}
+    fn count(c:&Connection,table:&str)->i64{c.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get(0)).unwrap()}
+    fn state(c:&Connection,id:i64)->String{c.query_row("SELECT state FROM automation_command_v1 WHERE id=?1",[id],|r|r.get(0)).unwrap()}
+    #[test]
+    fn rule_evaluation_matches_all_trigger_fields_and_freezes_revision() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        let e=event("fixture","1");
+        let actions=[("relay:a","on"),("relay:b","off")];
+        let mut rule=Rule{id:9,revision:3,source:"fixture",device:"hub/button",button:1,kind:"click",enabled:true,actions:&actions};
+        let plans=evaluate(&e,std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(plans.len(),2);assert_eq!(plans[0].revision,3);assert_eq!(plans[1].action,"off");
+        accept(&mut c,&e,&plans,101).unwrap();
+        rule.source="other";assert!(evaluate(&e,std::slice::from_ref(&rule)).unwrap().is_empty());
+        rule.source="fixture";rule.device="other";assert!(evaluate(&e,std::slice::from_ref(&rule)).unwrap().is_empty());
+        rule.device="hub/button";rule.button=2;assert!(evaluate(&e,std::slice::from_ref(&rule)).unwrap().is_empty());
+        rule.button=1;rule.kind="long_press";assert!(evaluate(&e,std::slice::from_ref(&rule)).unwrap().is_empty());
+        rule.kind="click";rule.enabled=false;assert!(evaluate(&e,std::slice::from_ref(&rule)).unwrap().is_empty());
+        assert_eq!(count(&c,"automation_command_v1"),2);
+        assert_eq!(c.query_row("SELECT revision FROM automation_command_v1 WHERE id=1",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        assert_eq!(state(&c,1),"prepared"); // no device dispatch
+    }
+    #[test]
+    fn dedup_source_conflict_and_rule_snapshot() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        assert_eq!(accept(&mut c,&event("fixture:a","1"),&[plan("relay:a")],101).unwrap(),Receipt{event_id:1,reused:false});
+        assert_eq!(accept(&mut c,&event("fixture:a","1"),&[plan("relay:b")],999).unwrap(),Receipt{event_id:1,reused:true});
+        let mut conflicting=event("fixture:a","1");conflicting.button=2;
+        assert!(accept(&mut c,&conflicting,&[],102).is_err());
+        assert_eq!(accept(&mut c,&event("fixture:b","1"),&[plan("relay:b")],102).unwrap().event_id,2);
+        assert_eq!(count(&c,"automation_command_v1"),2);
+        assert!(accept(&mut c,&event("fixture:a",""),&[],102).is_err());
+        assert!(accept(&mut c,&event("fixture:a","2"),&[],401).is_err());
+    }
+    #[test]
+    fn atomic_rollback_and_duplicate_plan() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        c.execute_batch("CREATE TRIGGER ignore_second BEFORE INSERT ON automation_command_v1 WHEN NEW.target='relay:b' BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        assert!(accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:b")],101).is_err());
+        assert_eq!(count(&c,"automation_ingress_v1"),0);assert_eq!(count(&c,"automation_command_v1"),0);
+        assert!(accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:a")],101).is_err());
+    }
+    #[test]
+    fn durable_claim_and_ambiguous_result_never_replayed() {
+        let dir=std::env::temp_dir().join(format!("tuya-command-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
+        std::fs::create_dir(&dir).unwrap();let path=dir.join("fixture.sqlite");
+        let mut c=Connection::open(&path).unwrap();init_fixture(&mut c).unwrap();
+        accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:b")],101).unwrap();
+        assert!(!claim(&mut c,2,102).unwrap());
+        assert!(claim(&mut c,1,102).unwrap());
+        let mut other=Connection::open(&path).unwrap();assert!(!claim(&mut other,1,102).unwrap());
+        // Simulate a failed final journal write after possible delivery.
+        c.execute_batch("CREATE TRIGGER fail_finish BEFORE UPDATE ON automation_command_v1 WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+        assert!(finish(&mut c,1,103,Outcome::Confirmed).is_err());
+        drop(c);drop(other);let mut c=Connection::open(&path).unwrap();
+        assert_eq!(recover_exclusive(&mut c,104).unwrap(),1);
+        assert_eq!(state(&c,1),"unknown");
+        assert!(!claim(&mut c,1,105).unwrap());assert!(!claim(&mut c,2,105).unwrap());
+        assert!(finish(&mut c,1,105,Outcome::Confirmed).is_err());
+        assert!(reject_prepared(&mut c,2,106).unwrap());
+        assert!(!claim(&mut c,2,107).unwrap());
+        drop(c);std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn confirmed_sequence_and_expiry() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:b")],101).unwrap();
+        assert!(claim(&mut c,1,102).unwrap());finish(&mut c,1,103,Outcome::Confirmed).unwrap();
+        assert!(claim(&mut c,2,400).unwrap());finish(&mut c,2,401,Outcome::Unknown).unwrap();
+        accept(&mut c,&event("fixture","2"),&[plan("relay:a")],102).unwrap();
+        assert!(!claim(&mut c,3,401).unwrap());
+        assert!(reject_prepared(&mut c,3,401).unwrap());
+    }
+}
