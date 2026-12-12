@@ -230,8 +230,8 @@ pub(in crate::http) fn restart_in(app:&App,authorized:impl Fn()->std::result::Re
  Ok(Json(json!({"restart_requested":true})))
 }
 async fn web_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{work(app,move|app,db|{let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;if u.role!="admin"{return Err(denied())}read_in(app,db.connection(),&u)}).await}
-async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiResult{super::settings::mutate(app,h,true,move|app,c,u|save_in(app,c,u,b)).await}
-async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate(app,h,true,move|app,c,u|archive_in(app,c,u,b)).await}
+async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|save_in(app,c,u,b)).await}
+async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|archive_in(app,c,u,b)).await}
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
 async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}

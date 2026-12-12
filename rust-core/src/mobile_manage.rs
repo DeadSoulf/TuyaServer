@@ -14,12 +14,13 @@ async fn read(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connect
         let result=f(app,&tx,&u)?;tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
-async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,false,f).await}
+async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,camera:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     post_header(&h)?;let t=token(&h)?;
     work(app,move|app,db|{
         let u=principal(app,db.connection(),&t)?;
         if admin_only&&u.role!="admin"||!app.admin_write||!app.writes_allowed(){return Err(denied())}
-        let _guard=app.write_guard()?;
+        let _guard=if camera{app.camera_write_guard()?}else{app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=principal(app,&tx,&t)?;
@@ -29,8 +30,8 @@ async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Conne
 }
 async fn cameras_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::streams::Probe>)->ApiResult{post_header(&h)?;let t=token(&h)?;work(app,move|a,db|web::cameras::streams::probe_in(a,b,||Ok(principal(a,db.connection(),&t)?.role=="admin"))).await}
 async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,true,web::cameras::read_in).await}
-async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate(app,h,true,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
-async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate(app,h,true,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
+async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
+async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
 async fn cameras_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{
  post_header(&h)?;let t=token(&h)?;work(app,move|a,db|{let c=db.connection();web::cameras::apply_in(a,c,b,||Ok(principal(a,c,&t)?.role=="admin"))}).await
 }

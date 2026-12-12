@@ -20,12 +20,14 @@ pub(super) fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некоррек
 pub(super) fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
 fn account(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<PublicAccount,ApiError>{principal(app,c,h)?.ok_or_else(unauth)}
 fn is_admin(u:&PublicAccount)->std::result::Result<(),ApiError>{if u.role!="admin"{Err(denied())}else{Ok(())}}
-pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,false,f).await}
+pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,true,true,f).await}
+async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,camera:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{
         let user=account(app,db.connection(),&h)?;
         if admin_only{is_admin(&user)?}
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
-        let _serial=app.write_guard()?;
+        let _serial=if camera{app.camera_write_guard()?}else{app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=account(app,&tx,&h)?;

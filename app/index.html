@@ -2288,7 +2288,7 @@ async function cameraList(){
  status.textContent='Камер в реестре: '+(d.cameras||[]).length;
  }catch(e){if(who===activeUser&&isAdmin()&&epoch===cameraListEpoch)status.textContent=e.message}
 }
-$('cameraEditForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin())return;const who=activeUser,b=$('cameraSave');if(b.disabled)return;if(cameraVerifyRequest)resetCameraVerify();b.disabled=true;try{
+$('cameraEditForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin())return;const who=activeUser,b=$('cameraSave');if(b.disabled)return;if(cameraVerifyRequest)resetCameraVerify();b.disabled=true;$('cameraEditStatus').textContent='Сохранение камеры…';try{
  const body={id:cameraEditing?.id||'',revision:cameraEditing?.revision||0,name:$('camName').value,address:$('camAddress').value,port:Number($('camPort').value),main_path:$('camMain').value,sub_path:$('camSub').value,enabled:$('camEnabled').checked,mode:$('camMode').value,days:Number($('camDays').value),transport:$('camTransport').value,detect_objects:$('camDetect').checked};
  if(cameraEditing&&(body.address!==cameraEditing.address||body.port!==cameraEditing.port)&&(body.main_path==='stored:'||body.sub_path==='stored:'))throw new Error('При смене адреса или порта заново введите пути потоков.');
  if($('camChangeSecret').checked){body.username=$('camUsername').value;body.password=$('camPassword').value}
