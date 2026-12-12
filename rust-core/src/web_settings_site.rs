@@ -13,6 +13,7 @@ pub(in crate::http) struct SiteSave{id:Option<i64>,revision:i64,name:String,obje
 pub(in crate::http) struct SiteDelete{id:i64,revision:i64}
 fn site_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn site_name(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.chars().count()<=100&&!s.chars().any(char::is_control)}
+fn camera_source(s:&str)->bool{s.strip_prefix("camera:").is_some_and(|id|id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()))}
 fn site_shape(b:&SiteSave)->bool{
     let mut ids=BTreeSet::new();
     let rooms=b.objects.iter().filter(|o|o.kind=="room").map(|o|o.id.as_str()).collect::<BTreeSet<_>>();
@@ -20,7 +21,7 @@ fn site_shape(b:&SiteSave)->bool{
         site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"device"|"camera")&&
         (-4000. ..=4000.).contains(&o.x)&&(-4000. ..=4000.).contains(&o.y)&&(20. ..=1000.).contains(&o.w)&&(20. ..=1000.).contains(&o.h)&&
         (0. ..=359.).contains(&o.angle)&&(10. ..=180.).contains(&o.fov)&&(20. ..=600.).contains(&o.range)&&
-        (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)))&&
+        (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(if camera_source(&o.device){o.kind=="camera"}else{mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)}))&&
         (o.room.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&rooms.contains(o.room.as_str()))
     })
 }
@@ -65,6 +66,7 @@ pub(in crate::http) fn mobile_plan(app:&App,c:&Connection,u:&PublicAccount,id:i6
     let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
     let(mut sources,_)=prefs_visible(app,c,u)?;
     sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+    if app.production{sources.extend(super::super::cameras::plan_sources(c).map_err(internal)?);}
     for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
     Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
 }
@@ -90,6 +92,7 @@ pub(in crate::http) fn site_write(app:&App,c:&Connection,u:&PublicAccount,b:Site
         if !site_shape(&b){return Err(bad())}
         let(mut sources,_)=prefs_visible(app,c,u)?;
         sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+    if app.production{sources.extend(super::super::cameras::plan_sources(c).map_err(internal)?);}
         if b.objects.iter().any(|o|!o.device.is_empty()&&!sources.contains(&o.device)){return Err(denied())}
         Ok(Json(site_store(c,&b)?))
 }
@@ -113,6 +116,7 @@ pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
         let mut b=SiteSave{id:None,revision:0,name:"Первый этаж".into(),objects:vec![]};
         let o=SiteObject{id:"r".into(),kind:"room".into(),name:"Кухня".into(),x:10.,y:20.,w:100.,h:100.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new()};
         let mut d=o.clone();d.id="d".into();d.kind="device".into();d.room="r".into();d.device="wifi:lamp".into();
+        let mut camera=d.clone();camera.kind="camera".into();camera.device="camera:cam_0123456789abcdef0123456789abcdef".into();b.objects=vec![o.clone(),camera.clone()];assert!(site_shape(&b));camera.kind="device".into();b.objects=vec![o.clone(),camera];assert!(!site_shape(&b));
         b.objects=vec![o.clone(),d.clone()];assert!(site_shape(&b));
         let saved=site_store(&c,&b).ok().unwrap();let id=saved["id"].as_i64().unwrap();assert_eq!(saved["revision"],1);
         b.id=Some(id);b.revision=1;b.name="Дом".into();assert_eq!(site_store(&c,&b).ok().unwrap()["revision"],2);

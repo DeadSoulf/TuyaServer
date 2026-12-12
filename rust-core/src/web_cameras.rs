@@ -8,21 +8,36 @@ use std::{net::Ipv4Addr,io::Read,sync::Mutex,time::Duration,os::unix::fs::Metada
 static LOCK:Mutex<()>=Mutex::new(());
 use crate::camera_migration::TABLE;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,#[serde(default)]sub_path:String,#[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,enabled:bool,mode:String,days:u16,#[serde(default)]transport:Option<String>,#[serde(default)]detect_objects:Option<bool>}
+pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,#[serde(default)]sub_path:String,#[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,enabled:bool,mode:String,days:u16,#[serde(default)]transport:Option<String>,#[serde(default)]detect_objects:Option<bool>,#[serde(default)]mac:Option<String>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 pub(in crate::http) struct Change{id:String,revision:i64}
 #[derive(serde::Serialize,Deserialize,zeroize::ZeroizeOnDrop)]
 struct Secret{username:String,password:String}
 #[derive(zeroize::ZeroizeOnDrop)]
-struct Row{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,sub_path:String,enabled:bool,mode:String,days:u16,archived:bool,saved_revision:i64,transport:String,detect_objects:bool}
+struct Row{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,sub_path:String,enabled:bool,mode:String,days:u16,archived:bool,saved_revision:i64,transport:String,detect_objects:bool,mac:String}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры камеры")}
 fn denied()->ApiError{ApiError(StatusCode::FORBIDDEN,"Недостаточно прав")}
 fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились или операция выполняется")}
 fn upstream()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Frigate не подтвердил изменение. Проверьте настройки и состояние модуля перед повтором.")}
 const OPTIONS:&str="CREATE TABLE IF NOT EXISTS camera_options(id TEXT PRIMARY KEY REFERENCES camera_registry(id),transport TEXT NOT NULL DEFAULT 'rtsp_tcp',detect_objects INTEGER NOT NULL DEFAULT 0)";
+const IDENTITY:&str="CREATE TABLE IF NOT EXISTS camera_identity(id TEXT PRIMARY KEY REFERENCES camera_registry(id),mac TEXT NOT NULL)";
+fn identity_exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_identity')",[],|r|r.get(0))?)}
+fn camera_mac(s:&str)->Option<String>{
+ let s=s.replace('-',":").to_ascii_lowercase();let parts=s.split(':').collect::<Vec<_>>();
+ if parts.len()!=6||parts.iter().any(|p|p.len()!=2||!p.bytes().all(|b|b.is_ascii_hexdigit())){return None}
+ let bytes=parts.iter().map(|p|u8::from_str_radix(p,16)).collect::<std::result::Result<Vec<_>,_>>().ok()?;
+ if bytes[0]&1!=0||bytes.iter().all(|b|*b==0){return None}Some(s)
+}
+pub(in crate::http) fn plan_sources(c:&Connection)->Result<std::collections::BTreeSet<String>>{
+ let mut out=std::collections::BTreeSet::new();
+ if exists(c)?{let mut q=c.prepare("SELECT id FROM camera_registry WHERE archived=0 ORDER BY id LIMIT 129")?;
+ for id in q.query_map([],|r|r.get::<_,String>(0))?{let id=id?;if !id_ok(&id)||out.len()>=128{anyhow::bail!("invalid camera plan registry")}out.insert(format!("camera:{id}"));}}
+ Ok(out)
+}
 fn options_exist(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_options')",[],|r|r.get(0))?)}
 fn options(c:&Connection,r:&mut Row)->Result<()>{
  if options_exist(c)?{if let Some((t,d))=c.query_row("SELECT transport,detect_objects FROM camera_options WHERE id=?1",[&r.id],|x|Ok((x.get::<_,String>(0)?,x.get::<_,bool>(1)?))).optional()?{r.transport=t;r.detect_objects=d;}}
+ if identity_exists(c)?{r.mac=c.query_row("SELECT mac FROM camera_identity WHERE id=?1",[&r.id],|x|x.get(0)).optional()?.unwrap_or_default();}
  Ok(())
 }
 fn transport_ok(t:&str)->bool{matches!(t,"rtsp_tcp"|"rtsp_udp"|"http_mjpeg"|"http_flv"|"rtmp")}
@@ -88,20 +103,20 @@ fn url(row:&Row,path:&str,secret:&Secret)->zeroize::Zeroizing<String>{
 }
 fn address_ok(s:&str,nets:&[crate::control::Network])->bool{s.parse::<Ipv4Addr>().is_ok_and(|ip|ip.is_private()&&nets.iter().any(|n|n.contains(ip)))}
 fn exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0))?)}
-fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?,transport:"rtsp_tcp".into(),detect_objects:false})}
+fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?,transport:"rtsp_tcp".into(),detect_objects:false,mac:String::new()})}
 const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabled,mode,days,archived,saved_revision FROM camera_registry";
 fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}let mut found=c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?;if let Some(r)=found.as_mut(){options(c,r)?;}Ok(found)}
-fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
+fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"mac":r.mac,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
 fn list(c:&Connection)->ApiResult{
  let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{let mut r=r.map_err(internal)?;options(c,&mut r).map_err(internal)?;rows.push(public(&r));}}
  Ok(Json(json!({"cameras":rows})))
 }
-// Match the configured endpoint address, not a device serial or MAC (neither
-// is stored in the registry). Multiple channels on one NVR are legitimate.
+// Match configured endpoints by IP. Stored MAC is only an advisory hint for
+// a possible address change; multiple channels on one NVR are legitimate.
 // Only administrative metadata is selected, no paths or credential blobs.
 pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiResult{
- let mut by_ip=std::collections::BTreeMap::<String,Vec<Value>>::new();
+ let mut by_ip=std::collections::BTreeMap::<String,Vec<Value>>::new();let mut by_mac=std::collections::BTreeMap::<String,Vec<Value>>::new();
  if exists(c).map_err(internal)?{
   let mut stmt=c.prepare("SELECT id,name,address,port,enabled,archived FROM camera_registry ORDER BY archived,name,id LIMIT 129").map_err(internal)?;
   let entries=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u16>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?))).map_err(internal)?;
@@ -109,12 +124,18 @@ pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiRe
    if i>=128{return Err(internal("camera registry exceeds limit"))}
    let(id,name,address,port,enabled,archived)=entry.map_err(internal)?;
    let ip=address.parse::<Ipv4Addr>().map_err(internal)?.to_string();
-   by_ip.entry(ip).or_default().push(json!({"id":id,"name":name,"port":port,"enabled":enabled,"archived":archived}));
+   let mac=if identity_exists(c).map_err(internal)?{c.query_row("SELECT mac FROM camera_identity WHERE id=?1",[&id],|r|r.get::<_,String>(0)).optional().map_err(internal)?.unwrap_or_default()}else{String::new()};
+   let value=json!({"id":id,"name":name,"port":port,"enabled":enabled,"archived":archived,"address":ip,"mac":mac});
+   if let Some(mac)=camera_mac(&mac){by_mac.entry(mac).or_default().push(value.clone());}
+   by_ip.entry(ip).or_default().push(value);
   }
  }
  for group in ["devices","stream_candidates","other_hosts"]{
   if let Some(rows)=result[group].as_array_mut(){for row in rows{
    let matches=row["address"].as_str().and_then(|a|by_ip.get(a)).cloned().unwrap_or_default();
+   // MAC is a hint only. Multiple NVR channels can share one MAC.
+   let moved=row["mac"].as_str().and_then(camera_mac).and_then(|m|by_mac.get(&m)).map(|v|v.iter().filter(|x|x["address"]!=row["address"]).cloned().collect::<Vec<_>>()).unwrap_or_default();
+   row["possible_address_changes"]=json!(moved);
    let state=if matches.iter().any(|r|r["archived"]==false){"added"}else if !matches.is_empty(){"archived"}else{"new"};
    row["registry_status"]=json!(state);
    row["registered_cameras"]=json!(matches);
@@ -152,10 +173,15 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  (None,None)=>{let raw=zeroize::Zeroizing::new(serde_json::to_vec(&Secret{username:String::new(),password:String::new()}).map_err(internal)?);vault(app)?.encrypt_camera(&raw).map_err(internal)?},
  _=>return Err(invalid())
  };
+ let mac=match b.mac.take(){Some(s) if s.is_empty()=>String::new(),Some(s)=>camera_mac(&s).ok_or_else(invalid)?,
+ None=>old.as_ref().filter(|r|r.address==b.address).map(|r|r.mac.clone()).unwrap_or_default()};
  let rev=b.revision.checked_add(1).ok_or_else(invalid)?;
  c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,main_path,sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
  c.execute_batch(OPTIONS).map_err(internal)?;
  c.execute("INSERT INTO camera_options(id,transport,detect_objects) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET transport=excluded.transport,detect_objects=excluded.detect_objects",params![id,transport,detect]).map_err(internal)?;
+ c.execute_batch(IDENTITY).map_err(internal)?;
+ if mac.is_empty(){c.execute("DELETE FROM camera_identity WHERE id=?1",[&id]).map_err(internal)?;}
+ else{c.execute("INSERT INTO camera_identity(id,mac) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET mac=excluded.mac",params![id,mac]).map_err(internal)?;}
  Ok(Json(public(&get_row(c,&id).map_err(internal)?.ok_or_else(conflict)?)))
 }
 pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,b:Change)->ApiResult{
@@ -276,7 +302,7 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
   assert_eq!(out["other_hosts"][0]["registry_status"],"added");assert!(!out.to_string().contains("SECRET_PATH"));assert!(!out.to_string().contains("secret"));
  }
  #[test]fn vendor_hints_only_paths(){let v=vendor_presets();assert_eq!(v["verified_stream"],false);for p in v["presets"].as_array().unwrap(){assert_eq!(p["transport"],"rtsp_tcp");assert!(path_ok(p["main_path"].as_str().unwrap()));assert!(path_ok(p["sub_path"].as_str().unwrap()));assert_ne!(p["main_path"],p["sub_path"]);assert!(p.get("username").is_none());assert!(p.get("password").is_none())}}
- fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false}}
+ fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false,mac:String::new()}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}
  #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(cam["ffmpeg"]["inputs"][0]["path"],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
  #[test]fn transport_and_detection_projection(){
@@ -325,6 +351,15 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
   assert_eq!(prepare_path(&v,&old.address,old.port,"",Some(&old),Some(&old.sub_path)).ok().unwrap(),"");
 
   fs::remove_dir_all(dir).unwrap();
+ }
+ #[test]fn mac_hints_not_identity_authority(){
+  assert_eq!(camera_mac("02-AA-BB-CC-DD-EE").as_deref(),Some("02:aa:bb:cc:dd:ee"));assert!(camera_mac("ff:ff:ff:ff:ff:ff").is_none());assert!(camera_mac("00:00:00:00:00:00").is_none());
+  let c=Connection::open_in_memory().unwrap();c.execute_batch(TABLE).unwrap();c.execute_batch(IDENTITY).unwrap();
+  let r=fixture();c.execute("INSERT INTO camera_registry VALUES(?1,1,'Fixture','10.10.10.3',554,'/x','',X'00',1,'off',1,0,0)",[&r.id]).unwrap();
+  c.execute("INSERT INTO camera_identity VALUES(?1,'02:aa:bb:cc:dd:ee')",[&r.id]).unwrap();
+  let out=annotate_discovery(&c,json!({"devices":[{"address":"10.10.10.4","mac":"02:AA:BB:CC:DD:EE"}]})).ok().unwrap().0;
+  assert_eq!(out["devices"][0]["registry_status"],"new");assert_eq!(out["devices"][0]["possible_address_changes"][0]["id"],r.id);
+  assert_eq!(get_row(&c,&r.id).unwrap().unwrap().address,"10.10.10.3");assert!(plan_sources(&c).unwrap().contains(&format!("camera:{}",r.id)));
  }
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }

@@ -112,6 +112,15 @@ fn device_info(raw:&str)->Option<Value>{
  };
  Some(json!({"manufacturer":value("Manufacturer"),"model":value("Model"),"firmware":value("FirmwareVersion")}))
 }
+// Prefer the highest quality profile from each distinct known video source
+// before spending the remaining bounded URI budget on secondary profiles.
+fn probe_order(profiles:&[Profile])->Vec<&Profile>{
+ let mut seen=std::collections::BTreeSet::new();let mut first=vec![];let mut rest=vec![];
+ for p in profiles{
+  if !p.source.is_empty()&&seen.insert(p.source.as_str()){first.push(p)}else{rest.push(p)}
+ }
+ first.extend(rest);first
+}
 fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build()?;
@@ -119,15 +128,24 @@ fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
  let media=soap(&c,&device,DEV,"GetCapabilities","<m:Category>Media</m:Category>",p,end).ok().and_then(|v|safe_media(&v,ip,p.onvif_port)).unwrap_or_else(||format!("http://{ip}:{}/onvif/media_service",p.onvif_port));
  let raw=soap(&c,&media,MEDIA,"GetProfiles","",p,end).map_err(|_|anyhow::anyhow!("profiles request failed"))?;let profiles=profiles(&raw)?;if profiles.is_empty(){anyhow::bail!("no video profiles")}
  let mut found=vec![];
- for pr in profiles.iter().take(8){
+ for pr in probe_order(&profiles).into_iter().take(8){
   let content=format!("<m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup><m:ProfileToken>{}</m:ProfileToken>",esc(&pr.token));
   if let Ok(raw)=soap(&c,&media,MEDIA,"GetStreamUri",&content,p,end){if let Some((port,path))=rtsp(&raw,ip){found.push((pr,port,path));}}
  }
- let Some((main,port,path))=found.first()else{anyhow::bail!("no safe RTSP URI")};
- let sub=found.iter().rev().find(|(pr,pt,pa)|!main.source.is_empty()&&pr.source==main.source&&pt==port&&pa!=path&&(u64::from(pr.width)*u64::from(pr.height)<u64::from(main.width)*u64::from(main.height)||pr.bitrate>0&&main.bitrate>pr.bitrate));
+ let Some((main,_,_))=found.first()else{anyhow::bail!("no safe RTSP URI")};
  let describe=|pr:&Profile|json!({"width":pr.width,"height":pr.height,"bitrate":pr.bitrate,"fps":pr.fps,"codec":pr.codec});
- let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
- let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
+ // Distinct ONVIF video source tokens, not profile count, represent candidate
+ // channels. Unknown source tokens stay separate rather than pairing cameras.
+ let mut channels=Vec::new();let mut seen=std::collections::BTreeSet::new();
+ for (pr,port,path) in &found{
+  let key=if pr.source.is_empty(){format!("profile:{}",pr.token)}else{format!("source:{}",pr.source)};
+  if !seen.insert(key){continue}
+  let sub=found.iter().rev().find(|(other,pt,pa)|!pr.source.is_empty()&&other.source==pr.source&&pt==port&&pa!=path&&(u64::from(other.width)*u64::from(other.height)<u64::from(pr.width)*u64::from(pr.height)||other.bitrate>0&&pr.bitrate>other.bitrate));
+  let main_path=super::seal_path(app,&p.address,*port,path).map_err(|_|anyhow::anyhow!("seal failed"))?;
+  let sub_path=match sub{Some((_,_,pa))=>super::seal_path(app,&p.address,*port,pa).map_err(|_|anyhow::anyhow!("seal failed"))?,None=>String::new()};
+  channels.push(json!({"number":channels.len()+1,"source_known":!pr.source.is_empty(),"port":port,"main_path":main_path,"sub_path":sub_path,"main":describe(pr),"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false}));
+ }
+ let primary=channels.first().cloned().ok_or_else(||anyhow::anyhow!("no safe RTSP URI"))?;
  let info=soap(&c,&device,DEV,"GetDeviceInformation","",p,end).ok().and_then(|raw|device_info(&raw)).unwrap_or(Value::Null);
  let ptz=main.ptz.as_deref().and_then(|token|{
   let raw=soap(&c,&device,DEV,"GetCapabilities","<m:Category>PTZ</m:Category>",p,end).ok()?;
@@ -135,7 +153,7 @@ fn probe(app:&App,p:&Probe,ip:Ipv4Addr)->anyhow::Result<Value>{
   let request=format!("<m:ConfigurationToken>{}</m:ConfigurationToken>",esc(token));
   let raw=soap(&c,&endpoint,PTZ,"GetConfigurationOptions",&request,p,end).ok()?;ptz_options(&raw)
  }).unwrap_or_else(||json!({"configuration_present":main.ptz.is_some(),"continuous_pan_tilt":null,"continuous_zoom":null,"control_available":false}));
- Ok(json!({"port":port,"main_path":main_path,"main":describe(main),"sub_path":sub_path,"sub":sub.map(|(pr,_,_)|describe(pr)),"verified_stream":false,"sealed_paths":true,"device":info,"ptz":ptz}))
+ let mut result=primary;result["reported_sources"]=json!(profiles.iter().filter(|p|!p.source.is_empty()).map(|p|p.source.as_str()).collect::<std::collections::BTreeSet<_>>().len());result["channels"]=json!(channels);result["partial"]=json!(profiles.len()>8||found.len()<profiles.len());result["sealed_paths"]=json!(true);result["device"]=info;result["ptz"]=ptz;Ok(result)
 }
 pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !app.production||!authorized()?{return Err(super::denied())}
@@ -168,6 +186,11 @@ pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::resu
   assert!(device_info("<not-soap/>").is_none());
  }
  #[test]fn stream_uri_policy(){let ip="192.168.1.2".parse().unwrap();let fixture=|u:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetStreamUriResponse><m:MediaUri><t:Uri>{}</t:Uri></m:MediaUri></m:GetStreamUriResponse></s:Body></s:Envelope>"#,esc(u));assert_eq!(rtsp(&fixture("rtsp://192.168.1.2:554/Streaming/Channels/101"),ip),Some((554,"/Streaming/Channels/101".into())));for u in ["rtsp://127.0.0.1/x","http://192.168.1.2/x","rtsp://a:b@192.168.1.2/x"]{assert!(rtsp(&fixture(u),ip).is_none())}}
+ #[test]fn uri_budget_prefers_distinct_known_sources(){
+  let p=|token:&str,source:&str|Profile{token:token.into(),source:source.into(),width:1920,height:1080,bitrate:1000,fps:15,codec:"H264".into(),ptz:None};
+  let profiles=vec![p("a-main","a"),p("a-sub","a"),p("unknown",""),p("b-main","b"),p("b-sub","b")];
+  assert_eq!(probe_order(&profiles).iter().map(|p|p.token.as_str()).collect::<Vec<_>>(),vec!["a-main","b-main","a-sub","unknown","b-sub"]);
+ }
  #[test]fn ranked_profiles(){let p=|token:&str,w:u32,h:u32|format!(r#"<m:Profiles token="{token}"><t:VideoSourceConfiguration><t:SourceToken>sensor1</t:SourceToken></t:VideoSourceConfiguration><t:VideoEncoderConfiguration><t:Resolution><t:Width>{w}</t:Width><t:Height>{h}</t:Height></t:Resolution><t:Encoding>H264</t:Encoding></t:VideoEncoderConfiguration></m:Profiles>"#);let f=format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{MEDIA}" xmlns:t="{TT}"><s:Body><m:GetProfilesResponse>{}{}</m:GetProfilesResponse></s:Body></s:Envelope>"#,p("sub",640,360),p("main",1920,1080));let a=profiles(&f).unwrap();assert_eq!(a[0].token,"main");assert_eq!(a[1].token,"sub");}
 }
 

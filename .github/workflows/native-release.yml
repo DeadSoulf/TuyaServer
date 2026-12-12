@@ -2,7 +2,7 @@ name: Native Linux packages
 on:
   push:
     branches: [main]
-    paths: ['rust-core/**', 'android/tests/NoiseGatewayClientTest.java', 'android/src/org/tuyaserver/mobile/NoisePairing.java', 'android/vendor/noise-java/**', 'app/index.html', 'deploy/**', 'install.sh', '.github/workflows/native-release.yml']
+    paths: ['rust-core/**', 'management/test_runner*.py', 'android/tests/NoiseGatewayClientTest.java', 'android/src/org/tuyaserver/mobile/NoisePairing.java', 'android/vendor/noise-java/**', 'app/index.html', 'deploy/**', 'install.sh', '.github/workflows/native-release.yml']
     tags: ['v*']
   workflow_dispatch:
 permissions:
@@ -114,24 +114,7 @@ jobs:
           # a verified HTTPS backend. Do not contact production data/devices.
           bash rust-core/tests/noise_gateway_ci.sh "rust-core/target/${{ matrix.target }}/release/tuyaserver_noise"
           for script in install.sh deploy/tuyaserverctl deploy/package.sh deploy/native-maintenance.sh deploy/ci-install-smoke.sh deploy/web-update-user.sh deploy/web-update-system.sh deploy/install-noise-gateway-user.sh rust-core/tests/noise_gateway_ci.sh; do bash -n "$script"; done
-          node rust-core/tests/update_ui_smoke.js app/index.html
-          node rust-core/tests/map_fit_smoke.js app/index.html
-          node rust-core/tests/web_connection_smoke.js app/index.html
-          node rust-core/tests/device_artwork_smoke.js .
-          node rust-core/tests/zigbee_diagnostics_smoke.js app/index.html
-          node rust-core/tests/scenario_editor_smoke.js app/index.html
-          node rust-core/tests/web_diagnostics_queue_smoke.js app/index.html
-          node rust-core/tests/web_camera_tools_smoke.js app/index.html
-          node rust-core/tests/web_mjpeg_verify_smoke.js app/index.html
-          python3 rust-core/tests/verify_relay_smoke.py --skip-if-unavailable
-          python3 rust-core/tests/verify_streams_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html --skip-if-unavailable
-          python3 rust-core/tests/device_order_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
-          python3 rust-core/tests/video_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
-          python3 rust-core/tests/camera_path_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
-          bash deploy/test-backup.sh
-          python3 deploy/test-daily-backup.py
-          python3 deploy/test-encrypted-backup.py
-          python3 rust-core/tests/github_update_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
+          python3 management/test_runner.py --suite fixtures --ci --jobs 2 --binary "rust-core/target/${{ matrix.target }}/release/tuyaserver-core"
           (cd dist; sha256sum -c *.sha256)
       - name: Clean systemd VM install and rollback test
         run: sudo env GITHUB_ACTIONS=true bash deploy/ci-install-smoke.sh "dist/tuyaserver-linux-${{ matrix.arch }}.tar.gz"

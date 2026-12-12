@@ -16,7 +16,7 @@ const ctx=vm.createContext({
 });
 vm.runInContext(section('let archiveClipRequest=null','function stopArchive()')
  +section('function archiveClipRange(', "$('archiveFull').onclick")
- +section('function cameraDiscoveryPorts(', "$('onvifDiscover').onclick"),ctx);
+ +section('function cameraDiscoveryMac(', "$('onvifDiscover').onclick"),ctx);
 async function main(){
  const call=()=>nodes.archiveClipExport.onclick();
  const good={ok:true,status:200,headers:{get:()=> 'video/mp4'},blob:async()=>({size:16})};
@@ -41,6 +41,7 @@ async function main(){
  assert.equal(nodes.archiveClipExport.disabled,false);assert.equal(nodes.archiveClipStatus.textContent,'');
  ctx.activeUser={role:'viewer'};const count=requests.length;await call();assert.equal(requests.length,count);
  assert.equal(downloads.length,1);
+ assert.equal(ctx.cameraDiscoveryMac('02-AA-BB-CC-DD-EE'),'02:aa:bb:cc:dd:ee');assert.equal(ctx.cameraDiscoveryMac('ff:ff:ff:ff:ff:ff'),'');assert.equal(ctx.cameraDiscoveryMac('00:00:00:00:00:00'),'');
  const label=ctx.cameraDiscoveryLabel;
  assert.match(label({protocol:'mdns',mdns:true}),/mDNS.*RTSP/);
  assert.doesNotMatch(label({protocol:'mdns',mdns:true}),/SSDP/);

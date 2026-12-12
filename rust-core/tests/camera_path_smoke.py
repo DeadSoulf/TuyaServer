@@ -42,8 +42,8 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
    req('/api/cameras/verify-streams',dict(verification,username='fixture'),cookie,400)
    for transport in ['rtsp_tcp','rtsp_udp','http_mjpeg','http_flv','rtmp']:
     secret='/synthetic_segment/stream?token=synthetic_query'
-    body={'id':'','revision':0,'name':'Synthetic camera','address':'192.168.100.10','port':554,'main_path':secret,'sub_path':'/sub?pass=synthetic_sub','username':'fixture','password':'synthetic_credential','enabled':False,'mode':'continuous','days':30,'transport':transport}
-    r=req('/api/cameras',body,cookie)[0];cid=r['id'];assert r['main_path']=='stored:' and r['sub_path']=='stored:'
+    body={'id':'','revision':0,'name':'Synthetic camera','address':'192.168.100.10','port':554,'main_path':secret,'sub_path':'/sub?pass=synthetic_sub','username':'fixture','password':'synthetic_credential','enabled':False,'mode':'continuous','days':30,'transport':transport,'mac':'02-AA-BB-CC-DD-EE'}
+    r=req('/api/cameras',body,cookie)[0];cid=r['id'];assert r['mac']=='02:aa:bb:cc:dd:ee';assert r['main_path']=='stored:' and r['sub_path']=='stored:'
     assert 'synthetic_query' not in json.dumps(r) and 'synthetic_segment' not in json.dumps(r)
     listed=req('/api/cameras',cookie=cookie)[0];assert 'synthetic_query' not in json.dumps(listed)
     with sqlite3.connect(data/'tuyaserver.sqlite3') as c:
@@ -64,6 +64,18 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
     mobile_list=req('/api/v1/cameras',bearer=mobile)[0];assert 'synthetic_query' not in json.dumps(mobile_list)
     body.update(revision=updated['revision'],sub_path='')
     updated=req('/api/v1/cameras',body,bearer=mobile)[0];assert updated['sub_path']=='' and not updated['has_substream']
+    if transport=='rtsp_tcp':
+     marker={'id':'marker','kind':'camera','name':'Synthetic camera','x':50,'y':60,'w':20,'h':20,'angle':30,'fov':90,'range':100,'device':'camera:'+cid,'room':''}
+     plan={'id':None,'revision':0,'name':'Synthetic camera map','objects':[marker]}
+     req('/api/site-plans/save',plan,status=401)
+     req('/api/site-plans/save',dict(plan,objects=[dict(marker,kind='device')]),cookie,400)
+     req('/api/site-plans/save',dict(plan,objects=[dict(marker,device='camera:cam_'+'0'*32)]),cookie,403)
+     saved=req('/api/site-plans/save',plan,cookie)[0]
+     route='/site-plans/'+str(saved['id'])
+     loaded=req('/api'+route,cookie=cookie)[0]
+     assert loaded['objects'][0]['device']=='camera:'+cid
+     assert req('/api/v1'+route,bearer=mobile)[0]==loaded
+     req('/api/site-plans/save',dict(plan,id=saved['id'],revision=0),cookie,409)
     with sqlite3.connect(data/'tuyaserver.sqlite3') as c:
      assert c.execute('SELECT sub_path FROM camera_registry WHERE id=?',(cid,)).fetchone()[0]==''
     archived=req('/api/cameras/archive',{'id':cid,'revision':updated['revision']},cookie)[0];assert 'synthetic' not in json.dumps(archived)
@@ -76,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
    req('/api/cameras',body,cookie)
    with sqlite3.connect(data/'tuyaserver.sqlite3') as c:
     main=c.execute('SELECT main_path FROM camera_registry WHERE id=?',(cid,)).fetchone()[0];assert main.startswith('path:') and 'synthetic_legacy' not in main
-   print('PASS: camera paths hidden, sealed, bound, compatible, and legacy protected')
+   print('PASS: camera paths hidden, sealed, bound, compatible, legacy protected; MAC and shared camera plan contract')
   finally:
    proc.terminate()
    try:proc.wait(timeout=10)

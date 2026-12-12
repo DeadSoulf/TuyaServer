@@ -94,7 +94,7 @@
       "depends_on": [
         "TS-08"
       ],
-      "evidence": "RTSP TCP/UDP, HTTP MJPEG/FLV, RTMP: schema PASS; реальная совместимость альтернативных камер и фирменные адаптеры не подтверждены. 10bc52a: статические RTSP-шаблоны Hikvision, Dahua, Reolink, без сетевых действий. Не фирменные SDK; RTSP TCP/UDP, MJPEG/FLV, RTMP конфигурации имеются. CI, UI и реальные адаптеры остаются. 12.12: RTSP OPTIONS, HTTP/MJPEG hints, RTMP/vendor open-port hints. Не реализует фирменные SDK, не подтверждает FLV/RTMP кадры, P2P-only камеры не гарантированы. HCNetSDK official archive download returned HTTP 403; SDK not installed, native SADP discovery only; other vendor SDKs pending. go2rtc 1.10.0 SHA-256 verified, Debian isolated API + synthetic H264 RTSP relay PASS; existing Frigate read-only go2rtc diagnostic projection, 6 unit PASS. Proprietary SDKs unavailable; Neolink/reolink_aio/pytapo sources downloaded only."
+      "evidence": "RTSP TCP/UDP, HTTP MJPEG/FLV, RTMP: schema PASS; реальная совместимость альтернативных камер и фирменные адаптеры не подтверждены. 10bc52a: статические RTSP-шаблоны Hikvision, Dahua, Reolink, без сетевых действий. Не фирменные SDK; RTSP TCP/UDP, MJPEG/FLV, RTMP конфигурации имеются. CI, UI и реальные адаптеры остаются. 12.12: RTSP OPTIONS, HTTP/MJPEG hints, RTMP/vendor open-port hints. Не реализует фирменные SDK, не подтверждает FLV/RTMP кадры, P2P-only камеры не гарантированы. HCNetSDK official archive download returned HTTP 403; SDK not installed, native SADP discovery only; other vendor SDKs pending. go2rtc 1.10.0 SHA-256 verified, Debian isolated API + synthetic H264 RTSP relay PASS; existing Frigate read-only go2rtc diagnostic projection, 6 unit PASS. Proprietary SDKs unavailable; Neolink/reolink_aio/pytapo sources downloaded only. 12.12: candidate 1.1.41 explicit vendor/channel template + decode check; bounded ONVIF source-first URI selection, up to 8, partial marked. Unit/fixture PASS, all actual NVR channels and proprietary SDKs not verified."
     },
     {
       "id": "TS-10",
@@ -116,7 +116,7 @@
       "depends_on": [
         "TS-09"
       ],
-      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial. 88c7c64: отдельный Web admin pre-save HTTP MJPEG probe, два декодируемых кадра, bounded IO, secret-free FFmpeg argv. Синтетический вызов FFmpeg в изолированной среде PASS; весь Rust CI и независимый аудит ожидаются. В Web появилась отдельная проверка HTTP MJPEG до сохранения, с отменой при правке полей; синтетический тест PASS. RTSP/RTMP/FLV, Android и физическая проверка не готовы. Проверка MJPEG не является обязательным условием сохранения. 12.12: universal Web pre-save verify-streams, independent main/sub, reachable/auth/path/timeout/codec/dimensions/FPS projection, stored and ONVIF path binding, bounded isolated FFmpeg relay for RTSP TCP/UDP/HTTP FLV/RTMP plus strict MJPEG. Synthetic relay 4 transports PASS, HTTPS e2e PASS, Web PASS, Rust tests PASS. Real 5 RTSP devices: 3/5, 6/10 streams H265 decoded, 2 devices auth_error; 1 verified camera pending Frigate. Android UI, independent audit, long-term stability and production acceptance pending. 12.12: 1.1.38 mobile read-only verify-streams shared with Web; Android candidate 0.5.32 existing/draft camera check for five transports with separate result lines. Debian Rust 5 unit PASS (1.1.37 source + mobile route), 1.1.38 debug build and isolated HTTPS Web/mobile fixture PASS (bearer/CSRF/shared cooldown/no writes), 4 relay transports and JS PASS. Android CI/phone/Noise actual acceptance pending; preview/path suggestions and security review remain. 12.12: candidate 1.1.40 opt-in Web fixed BMP preview before save, bounded isolated decoder, concurrent stdout drain; synthetic 4 relay transports + HTTPS API + camera path + Web smoke PASS, 6 verify unit tests PASS. Selected vendor/channel templates, no automatic brute force. Actual browser/camera acceptance and security audit pending."
+      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial. 88c7c64: отдельный Web admin pre-save HTTP MJPEG probe, два декодируемых кадра, bounded IO, secret-free FFmpeg argv. Синтетический вызов FFmpeg в изолированной среде PASS; весь Rust CI и независимый аудит ожидаются. В Web появилась отдельная проверка HTTP MJPEG до сохранения, с отменой при правке полей; синтетический тест PASS. RTSP/RTMP/FLV, Android и физическая проверка не готовы. Проверка MJPEG не является обязательным условием сохранения. 12.12: universal Web pre-save verify-streams, independent main/sub, reachable/auth/path/timeout/codec/dimensions/FPS projection, stored and ONVIF path binding, bounded isolated FFmpeg relay for RTSP TCP/UDP/HTTP FLV/RTMP plus strict MJPEG. Synthetic relay 4 transports PASS, HTTPS e2e PASS, Web PASS, Rust tests PASS. Real 5 RTSP devices: 3/5, 6/10 streams H265 decoded, 2 devices auth_error; 1 verified camera pending Frigate. Android UI, independent audit, long-term stability and production acceptance pending. 12.12: 1.1.38 mobile read-only verify-streams shared with Web; Android candidate 0.5.32 existing/draft camera check for five transports with separate result lines. Debian Rust 5 unit PASS (1.1.37 source + mobile route), 1.1.38 debug build and isolated HTTPS Web/mobile fixture PASS (bearer/CSRF/shared cooldown/no writes), 4 relay transports and JS PASS. Android CI/phone/Noise actual acceptance pending; preview/path suggestions and security review remain. 12.12: candidate 1.1.40 opt-in Web fixed BMP preview before save, bounded isolated decoder, concurrent stdout drain; synthetic 4 relay transports + HTTPS API + camera path + Web smoke PASS, 6 verify unit tests PASS. Selected vendor/channel templates, no automatic brute force. Actual browser/camera acceptance and security audit pending. 12.12: candidate 1.1.41 selected ONVIF source, optional MAC and advisory changed IP, explicit endpoint credentials and revision; 20 camera Rust tests, camera_path + verify_streams_api synthetic PASS. Real camera auth issues remain."
     },
     {
       "id": "TS-12",
@@ -179,11 +179,11 @@
       "title": "Камеры на карте",
       "owner": "web",
       "priority": "medium",
-      "status": "todo",
+      "status": "partial",
       "depends_on": [
         "TS-03"
       ],
-      "evidence": "Сохранение маркера, ACL, связь с камерой и просмотр; согласовать API. Read-only сверка: SiteObject.device ограничен источниками mobile/ESPHome; отдельный ID камеры из реестра не поддерживается. Нужен согласованный контракт Core/Video для связи, серверной валидации и ACL."
+      "evidence": "Сохранение маркера, ACL, связь с камерой и просмотр; согласовать API. Read-only сверка: SiteObject.device ограничен источниками mobile/ESPHome; отдельный ID камеры из реестра не поддерживается. Нужен согласованный контракт Core/Video для связи, серверной валидации и ACL. 12.12: candidate 1.1.41 camera:cam_ID contract, admin validation, active registry binding, geometry/revision, Web single-camera launch and status; Android 0.5.33 shared plan/last frame. Rust site test, synthetic shared API and Web PASS. Actual Web/Android acceptance pending."
     },
     {
       "id": "TS-18",
@@ -212,12 +212,12 @@
       "title": "Полноценное видео Android",
       "owner": "android",
       "priority": "high",
-      "status": "todo",
+      "status": "partial",
       "depends_on": [
         "TS-06",
         "TS-07"
       ],
-      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы."
+      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending."
     },
     {
       "id": "TS-21",

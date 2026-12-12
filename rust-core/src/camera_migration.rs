@@ -65,6 +65,17 @@ pub fn migrate(source:&Path,target:&Path)->Result<usize>{
    tx.execute("INSERT INTO camera_options VALUES(?1,?2,?3)",params![id,t,d])?;
   }
  }
+ let has_identity:bool=from.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_identity')",[],|r|r.get(0))?;
+ if has_identity{
+  tx.execute_batch("CREATE TABLE IF NOT EXISTS camera_identity(id TEXT PRIMARY KEY REFERENCES camera_registry(id),mac TEXT NOT NULL)")?;
+  let mut q=from.prepare("SELECT id,mac FROM camera_identity LIMIT 129")?;let mut rows=q.query([])?;let mut n=0;
+  while let Some(r)=rows.next()?{n+=1;if n>128{bail!("identity limit")}let id:String=r.get(0)?;let mac:String=r.get(1)?;
+   let parts=mac.split(':').collect::<Vec<_>>();if parts.len()!=6||parts.iter().any(|p|p.len()!=2||!p.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())){bail!("invalid MAC")}
+   let bytes=parts.iter().map(|p|u8::from_str_radix(p,16)).collect::<std::result::Result<Vec<_>,_>>()?;
+   if bytes[0]&1!=0||bytes.iter().all(|b|*b==0)||!tx.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1)",[&id],|r|r.get::<_,bool>(0))?{bail!("invalid camera identity")}
+   tx.execute("INSERT INTO camera_identity VALUES(?1,?2)",params![id,mac])?;
+  }
+ }
  tx.commit()?;Ok(count)
 }
 

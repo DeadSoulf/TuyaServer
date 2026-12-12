@@ -96,14 +96,14 @@ final class MobileEditors {
   if(!ready()||plan==null)return;JSONArray objects=arr(plan,"objects");JSONObject o=index<0?new JSONObject():at(objects,index);Form f=new Form();
   Spinner kind=f.choose("Тип объекта",new String[]{"Строение","Комната","Устройство","Камера"},new String[]{"building","room","device","camera"},o.optString("kind","building"));
   EditText name=f.text("Название",o.optString("name")),x=f.num("Координата X",value(o,"x","0")),y=f.num("Координата Y",value(o,"y","0")),w=f.num("Ширина",value(o,"w","100")),h=f.num("Высота",value(o,"h","80")),angle=f.num("Направление камеры, °",value(o,"angle","0")),fov=f.num("Угол обзора, °",value(o,"fov","90")),range=f.num("Дальность",value(o,"range","100"));
-  Spinner device=items(f,"Привязать устройство",a.devices,"id",o.optString("device"),true);
+  Spinner device=items(f,"Привязать устройство / камеру",a.mapSources(),"id",o.optString("device"),true);
   JSONArray rooms=new JSONArray();for(int i=0;i<objects.length();i++){JSONObject r=at(objects,i);if("room".equals(r.optString("kind"))&&i!=index)rooms.put(r);}
   Spinner room=items(f,"Помещение",rooms,"id",o.optString("room"),true);
   if(index>=0)f.box.addView(a.button("Удалить объект…",()->confirm("Удалить объект?",()->{
    JSONArray next=new JSONArray();for(int i=0;i<objects.length();i++)if(i!=index){JSONObject q=copy(at(objects,i));if(q.optString("room").equals(o.optString("id")))try{q.put("room","");}catch(Exception ignored){}next.put(q);}savePlan(planBody(plan,next,plan.optString("name")));
   })));
   f.show(index<0?"Добавить объект":"Редактировать объект",()->{
-   String k=choice(kind);boolean attach="camera".equals(k)||"device".equals(k);
+   String k=choice(kind);boolean attach="camera".equals(k)||"device".equals(k);if(attach&&choice(device).startsWith("camera:")&&!"camera".equals(k))throw new IllegalArgumentException();
    JSONObject q=json("id",value(o,"id",UUID.randomUUID().toString()),"kind",k,"name",str(name),"x",number(x),"y",number(y),"w",number(w),"h",number(h),"angle",number(angle),"fov",number(fov),"range",number(range),"device",attach?choice(device):"","room",attach?choice(room):"");
    JSONArray next=new JSONArray();for(int i=0;i<objects.length();i++){JSONObject r=copy(i==index?q:at(objects,i));if(index>=0&&!"room".equals(k)&&r.optString("room").equals(o.optString("id")))r.put("room","");next.put(r);}if(index<0)next.put(q);
    savePlan(planBody(plan,next,plan.optString("name")));
