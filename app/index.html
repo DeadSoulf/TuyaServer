@@ -1390,18 +1390,19 @@ $('qrFinish').onclick=async()=>{const b=$('qrFinish');b.disabled=true;$('qrStatu
 $('qrCancel').onclick=()=>run(async()=>{await api('smartlife/cancel',{});clearQR();$('qrStatus').textContent='Отменено'});
 setInterval(()=>{if(qrExpiry&&Date.now()>qrExpiry){qrExpiry=0;$('qrCanvas').hidden=true;if(!$('qrFinish').disabled)$('qrStatus').textContent='Срок QR истёк. Если подтверждали вход, можно повторить импорт.'}},1000);
 function updateZigbeeCounts(d){$('navZigbeeCount').textContent=d.nodes.length;$('overviewZigbeeCount').textContent=d.nodes.length}
-let systemRefreshBusy=false;
+let systemRefreshBusy=false,systemDiagnosticsUser=null,systemDiagnosticsAt=-Infinity;
 async function systemStatusRead(path){for(let attempt=0;attempt<3;attempt++){const r=await fetch('/api/'+path,{cache:'no-store',signal:AbortSignal.timeout(5000)});if(r.status===429&&attempt<2){await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)));continue}if(!r.ok){const e=Error('HTTP '+r.status);e.httpStatus=r.status;throw e}return r.json()}}
-async function refreshSystem(){if(systemRefreshBusy)return;systemRefreshBusy=true;try{
-let h;try{h=await systemStatusRead('health')}catch(e){const busy=e.httpStatus===429;const answered=!!e.httpStatus;$('serverText').textContent=busy?'Сервер: занят':answered?'Сервер: ошибка API':'Сервер: нет ответа';$('serverText').className='pending-text';$('overviewServer').textContent=busy?'Занят':answered?'Ошибка API':'Нет ответа';$('overviewServer').className='pending-text';$('databaseText').textContent='База: —';$('overviewDatabase').textContent='—';$('databaseText').className='';$('overviewDatabase').className='';return}
-controlEnabled=h.control_enabled;$('serverText').textContent='Сервер: онлайн';$('serverText').className='ok';$('overviewServer').textContent='В сети';$('overviewServer').className='ok';$('overviewControl').textContent=h.control_enabled?'Разрешено по списку':'Заблокировано';
-if(isAdmin()){try{const d=await systemStatusRead('diagnostics');const ok=d.database==='ok';$('databaseText').textContent=ok?'База: OK':'База: ошибка';$('databaseText').className=ok?'ok':'pending-text';$('overviewDatabase').textContent=ok?'Исправна':'Ошибка';$('overviewDatabase').className=ok?'ok':'pending-text'}catch(e){$('databaseText').textContent=e.httpStatus===429?'База: проверяется':'База: —';$('overviewDatabase').textContent=e.httpStatus===429?'Проверяется':'—';$('databaseText').className='';$('overviewDatabase').className=''}}
+async function refreshSystem(){if(systemRefreshBusy)return;systemRefreshBusy=true;const who=activeUser;try{
+let h;try{h=await systemStatusRead('health')}catch(e){systemDiagnosticsAt=-Infinity;if(who!==activeUser)return;const busy=e.httpStatus===429;const answered=!!e.httpStatus;$('serverText').textContent=busy?'Сервер: занят':answered?'Сервер: ошибка API':'Сервер: нет ответа';$('serverText').className='pending-text';$('overviewServer').textContent=busy?'Занят':answered?'Ошибка API':'Нет ответа';$('overviewServer').className='pending-text';$('databaseText').textContent='База: —';$('overviewDatabase').textContent='—';$('databaseText').className='';$('overviewDatabase').className='';return}
+if(who!==activeUser)return;controlEnabled=h.control_enabled;$('serverText').textContent='Сервер: онлайн';$('serverText').className='ok';$('overviewServer').textContent='В сети';$('overviewServer').className='ok';$('overviewControl').textContent=h.control_enabled?'Разрешено по списку':'Заблокировано';
+if(systemDiagnosticsUser!==who){systemDiagnosticsUser=who;systemDiagnosticsAt=-Infinity;}
+if(isAdmin()&&performance.now()-systemDiagnosticsAt>=60000){systemDiagnosticsAt=performance.now();try{const d=await systemStatusRead('diagnostics');if(who!==activeUser)return;const ok=d.database==='ok';$('databaseText').textContent=ok?'База: OK':'База: ошибка';$('databaseText').className=ok?'ok':'pending-text';$('overviewDatabase').textContent=ok?'Исправна':'Ошибка';$('overviewDatabase').className=ok?'ok':'pending-text'}catch(e){systemDiagnosticsAt=-Infinity;if(who!==activeUser)return;$('databaseText').textContent=e.httpStatus===429?'База: проверяется':'База: —';$('overviewDatabase').textContent=e.httpStatus===429?'Проверяется':'—';$('databaseText').className='';$('overviewDatabase').className=''}}
 try{await syncTimezone()}catch(e){/* Clock settings must not mark the server offline. */}
 }finally{systemRefreshBusy=false}}
 async function refreshZigbeeCounts(){try{updateZigbeeCounts(await api('zigbee'))}catch(e){$('navZigbeeCount').textContent='—';$('overviewZigbeeCount').textContent='—'}}
 function updateClock(){const v=formatStamp(new Date(),{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});$('headerClock').textContent=v;$('timezoneNow').textContent=v}
 updateClock();setInterval(updateClock,30000);
-setInterval(()=>{if(!$('panel').hidden)refreshSystem()},10000);
+setInterval(()=>{if(!$('panel').hidden&&!document.hidden)refreshSystem()},10000);
 $('menuToggle').onclick=()=>setMobileMenu(!$('nav').classList.contains('mobile-open'));
 window.addEventListener('resize',()=>{if(matchMedia('(max-width:760px)').matches)positionMobileMenu();else setMobileMenu(false)});
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('nav').classList.contains('mobile-open')){setMobileMenu(false);$('menuToggle').focus()}});
@@ -1518,7 +1519,7 @@ $('outdoorNow').onclick=async()=>{if(outdoorBusy)return;await loadOutdoor();if(o
 $('outdoorSave').onclick=async()=>{if(outdoorBusy||!outdoorData)return;const time=$('outdoorTime'),note=$('outdoorNote'),inputs=outdoorFields.map(id=>$(id));if(!time.reportValidity()||inputs.some(x=>!x.reportValidity()))return;const values=inputs.map(x=>Number(x.value));if(inputs.some(x=>!x.value.trim())||values.some(v=>!Number.isFinite(v)||v<0))return;if(outdoorEditing&&!confirm('Сохранить исправление контрольного показания?'))return;outdoorBusy=true;outdoorReq++;renderOutdoor();try{await api('energy/outdoor',{local_time:time.value,timezone:outdoorData.timezone,phase_a:values[0],phase_b:values[1],phase_c:values[2],note:note.value,reading_id:outdoorEditing});outdoorEditing=null;for(const x of inputs)x.value='';note.value='';outdoorLoaded=false;$('outdoorMessage').textContent='Показания трёх фаз сохранены';}catch(e){$('outdoorMessage').textContent=e.message}finally{outdoorBusy=false;renderOutdoor();await loadOutdoor()}};
 async function loadEnergy(){const prior=$('energyDevice').value,m=$('energyMetric').value;energyData=await api('energy');const sel=$('energyDevice');sel.replaceChildren();for(const d of energyData.devices)energyOption(sel,d.id,d.name+' · '+d.model);if(energyData.devices.some(d=>d.id===prior))sel.value=prior;fillEnergyMetrics(m);obsPowerMeterOptions();await Promise.all([loadEnergyHistory(),loadConsumption(),obsLoadPowerHistory()]);if(isAdmin()){await loadTopology();await loadOutdoor()}}
 $('energyDevice').onchange=()=>{fillEnergyMetrics('usage');loadEnergyHistory()};$('energyMetric').onchange=loadEnergyHistory;$('energyPeriod').onchange=loadEnergyHistory;$('energyRefresh').onclick=()=>run(loadEnergy);
-setInterval(()=>{if(!$('panel').hidden&&!$('energy').hidden)loadEnergy().catch(()=>{})},60000);
+setInterval(()=>{if(!$('panel').hidden&&!document.hidden&&!$('energy').hidden)loadEnergy().catch(()=>{})},60000);
 let climateData={devices:[]},climateRequest=0,climateLoading=false;
 function climateDevice(){return climateData.devices.find(d=>d.id===$('climateDevice').value)}
 function climateMetricOptions(prior){const d=climateDevice(),sel=$('climateMetric');sel.replaceChildren();for(const m of d?.metrics||[])energyOption(sel,m.id,m.label+(m.has_data?'':' (нет истории)'));if(d?.metrics.some(m=>m.id===prior))sel.value=prior}
@@ -1534,7 +1535,7 @@ async function loadClimateHistory(){
 }
 async function loadClimate(){if(climateLoading)return;climateLoading=true;try{const prior=$('climateDevice').value,m=$('climateMetric').value;climateData=await api('climate');const sel=$('climateDevice');sel.replaceChildren();for(const d of climateData.devices)energyOption(sel,d.id,d.name+' · '+d.source);if(climateData.devices.some(d=>d.id===prior))sel.value=prior;climateMetricOptions(m||'temperature');renderClimateCards();await loadClimateHistory()}finally{climateLoading=false}}
 $('climateDevice').onchange=()=>{climateMetricOptions('temperature');loadClimateHistory()};$('climateMetric').onchange=loadClimateHistory;$('climatePeriod').onchange=loadClimateHistory;$('climateRefresh').onclick=()=>run(loadClimate);
-setInterval(()=>{if(!$('panel').hidden&&!$('climate').hidden)loadClimate().catch(()=>{})},60000);
+setInterval(()=>{if(!$('panel').hidden&&!document.hidden&&!$('climate').hidden)loadClimate().catch(()=>{})},60000);
 let alertData={rules:[],events:[],unread:0},alertCatalog=[],alertEditing=null,alertBusy=false,alertRequest=0;
 const alertStates={waiting:'Ожидание',unknown:'Нет свежих данных',normal:'Норма',pending:'Ожидание задержки',active:'Сработало',scheduled:'По расписанию'};
 function alertOptionLabel(x){return x.label+(x.unit?' · '+x.unit:'')}
@@ -1573,7 +1574,7 @@ async function loadAlerts(withCatalog=false){if(alertBusy)return;const req=++ale
 async function alertAction(action,body){if(alertBusy)return;alertBusy=true;alertRequest++;$('alertSave').disabled=true;try{await api('alerts/'+action,body);$('alertMessage').textContent='Сохранено';if(action==='save'||(action==='remove'&&alertEditing?.id===body.rule_id)){delete ruleDrafts[$('alertKind').value];resetAlert()}}catch(e){$('alertMessage').textContent=e.message}finally{alertBusy=false;$('alertSave').disabled=false;await loadAlerts(false)}}
 $('alertSource').onchange=()=>alertMetrics('');$('alertMetric').onchange=alertCurrent;$('alertKind').onchange=alertKindUI;$('alertCancel').onclick=resetAlert;$('alertsRefresh').onclick=()=>run(()=>Promise.all([loadAlerts(true),loadPreviews(),obsCompoundLoad(true),obsScheduleLoad()]));$('alertAckAll').onclick=()=>alertAction('ack',{});
 $('alertSave').onclick=()=>{if(alertBusy)return;const name=$('alertName').value.trim(),kind=$('alertKind').value,m=alertSelected(),threshold=$('alertThreshold').value,hold=Number($('alertHold').value),daily=$('alertDaily').value;if(!name){$('alertMessage').textContent='Введите название';return}if(kind==='threshold'&&(!m||!threshold.trim()||!Number.isFinite(Number(threshold))||!Number.isInteger(hold)||hold<0||hold>1440)){$('alertMessage').textContent='Проверьте показатель, порог и задержку';return}if(kind==='daily'&&!daily){$('alertMessage').textContent='Введите время';return}alertAction('save',{rule_id:alertEditing?.id||null,name,kind,source:kind==='threshold'?m.source:'',metric:kind==='threshold'?m.metric:'',op:$('alertOp').value,threshold:kind==='threshold'?Number(threshold):null,hold_seconds:kind==='threshold'?hold*60:0,daily_time:kind==='daily'?daily:null,enabled:alertEditing?!!alertEditing.enabled:true})};
-setInterval(()=>{if(!$('panel').hidden)loadAlerts(false).catch(()=>{})},30000);
+setInterval(()=>{if(!$('panel').hidden&&!document.hidden)loadAlerts(false).catch(()=>{})},30000);
 
 let obsCompoundCatalog=[],obsCompoundDraft=[],obsCompoundEdit=null,obsCompoundEnabled=true,obsCompoundReady=false,obsCompoundBusy=false,obsCompoundSeq=0;
 function obsCompoundNew(){const m=obsCompoundCatalog[0];return {source:m?.source||'',metric:m?.metric||'',op:'gt',threshold:'',hysteresis:'0'}}
@@ -2089,8 +2090,8 @@ function fullVideo(node){if(document.fullscreenElement){document.exitFullscreen(
 // Bounded exponential backoff; reset only when the browser can render a frame.
 function liveRetryDelay(attempt){return Math.min(60000,2500*2**Math.max(0,Math.min(attempt,5)))+Math.floor(Math.random()*750)}
 function livePlayer(tile,video,status,id,stream='main'){
- let stopped=false,socket=null,ms=null,objectUrl=null,buffer=null,queue=[],queued=0,timer=null,stallTimer=null,attempt=0,serial=0,lastMediaTime=0,lastProgress=0;
- function dispose(){serial++;clearTimeout(timer);clearInterval(stallTimer);timer=stallTimer=null;if(socket){socket.onclose=null;socket.onmessage=null;socket.onerror=null;socket.close();socket=null}video.pause();video.removeAttribute('src');video.load();if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;ms=null;buffer=null;queue=[];queued=0;}
+ let stopped=false,socket=null,ms=null,objectUrl=null,buffer=null,queue=[],queued=0,timer=null,stallTimer=null,attempt=0,serial=0,lastMediaTime=0,lastProgress=0,videoPlayPending=false;
+ function dispose(){serial++;videoPlayPending=false;clearTimeout(timer);clearInterval(stallTimer);timer=stallTimer=null;if(socket){socket.onclose=null;socket.onmessage=null;socket.onerror=null;socket.close();socket=null}video.pause();video.removeAttribute('src');video.load();if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;ms=null;buffer=null;queue=[];queued=0;}
  function retry(message){if(stopped)return;dispose();status.textContent=message;if(cameraVisible()&&videoTab==='live'){const delay=liveRetryDelay(attempt);attempt=Math.min(attempt+1,10);timer=setTimeout(connect,delay);}}
  function connect(){if(stopped||!cameraVisible()||videoTab!=='live')return;dispose();const seq=serial;const M=window.MediaSource;
  if(!M||!M.isTypeSupported('video/mp4; codecs="avc1.640029"')){status.textContent='Браузер не поддерживает MSE/H.264';return}
@@ -2104,40 +2105,54 @@ function livePlayer(tile,video,status,id,stream='main'){
  const ws=new WebSocket('wss://'+location.host+'/api/video/'+encodeURIComponent(id)+'/live?stream='+stream+'&hevc='+String(M.isTypeSupported('video/mp4; codecs="hvc1.1.6.L153.B0"')));socket=ws;ws.binaryType='arraybuffer';
  timer=setTimeout(()=>{if(alive())retry('Нет данных потока, переподключение…')},12000);
  ws.onmessage=e=>{if(!alive())return;
-  if(typeof e.data==='string'){try{const m=JSON.parse(e.data);if(m.type==='error'){retry('Поток недоступен, повтор…');return}if(m.type==='mse'&&!buffer){if(!M.isTypeSupported(m.value)){retry('Кодек не поддерживается браузером');return}buffer=ms.addSourceBuffer(m.value);buffer.addEventListener('updateend',pump);buffer.addEventListener('error',()=>{if(alive())retry('Ошибка видеопотока')});}}catch(_){retry('Некорректный поток')}return}
+  if(typeof e.data==='string'){try{const m=JSON.parse(e.data);if(m.type==='error'){retry('Поток недоступен, повтор…');return}if(m.type==='mse'&&!buffer){if(!M.isTypeSupported(m.value)){dispose();status.textContent='Кодек не поддерживается браузером — выберите другой поток';return}buffer=ms.addSourceBuffer(m.value);buffer.addEventListener('updateend',pump);buffer.addEventListener('error',()=>{if(alive())retry('Ошибка видеопотока')});}}catch(_){retry('Некорректный поток')}return}
   if(!buffer||!(e.data instanceof ArrayBuffer))return;
   clearTimeout(timer);timer=setTimeout(()=>{if(alive())retry('Нет новых кадров, переподключение…')},12000);
   queued+=e.data.byteLength;if(queued>12*1024*1024||queue.length>80){retry('Буфер переполнен, переподключение…');return}queue.push(e.data);pump();
-  status.textContent=video.readyState>=2?'Онлайн':'Буферизация…';video.play().catch(()=>{});
+  const label=video.readyState>=2?'Онлайн':'Буферизация…';if(status.textContent!==label)status.textContent=label;if(video.paused&&!videoPlayPending){videoPlayPending=true;video.play().catch(()=>{}).finally(()=>{if(alive())videoPlayPending=false})}
  };
  ws.onerror=()=>{if(alive())retry('Ошибка связи, переподключение…')};ws.onclose=()=>{if(alive())retry('Поток закрыт, переподключение…')};
  },{once:true});
  }
  connect();return ()=>{stopped=true;dispose()};
 }
+let archiveStorageBusy=false;
 async function archiveStorage(){
- if(!cameraVisible())return;const who=activeUser;try{const d=await api('video/storage');if(who!==activeUser||!isAdmin())return;const gib=x=>(Number(x)/1073741824).toFixed(1);
+ if(!cameraVisible()||archiveStorageBusy)return;archiveStorageBusy=true;const who=activeUser;try{const d=await api('video/storage');if(who!==activeUser||!cameraVisible())return;const gib=x=>(Number(x)/1073741824).toFixed(1);
  $('videoStorage').textContent=d.mounted?'HDD_02 · свободно '+gib(d.available_bytes)+' ГиБ из '+gib(d.total_bytes)+' · занято '+d.used_percent+'%'+(d.warning==='ok'?'':' · ВНИМАНИЕ: заканчивается место'):'HDD_02 не подключён — проверьте хранилище';
- }catch(e){if(who===activeUser&&isAdmin())$('videoStorage').textContent='Хранилище: '+e.message}
+ }catch(e){if(who===activeUser&&cameraVisible())$('videoStorage').textContent='Хранилище: '+e.message}finally{archiveStorageBusy=false}
 }
 setInterval(()=>{if(cameraVisible())void archiveStorage()},60000);
-async function videoInventory(){
+async function videoInventory(liveOnly=false){
  void archiveStorage();
  const who=activeUser;const [d,r]=await Promise.all([api('frigate/status'),api('cameras')]);if(who!==activeUser||!isAdmin())return [];
+ if(liveOnly&&d.state!=='available')throw Error(d.state==='busy'?'Frigate занят, обновите список камер.':'Frigate не подтвердил список активных камер.');
  const names=new Map((r.cameras||[]).map(x=>[x.id,x]));const rows=new Map();
  for(const c of d.cameras||[])if(validVideoId(c.id)&&names.has(c.id))rows.set(c.id,{id:c.id,name:names.get(c.id)?.name||c.id,hasSub:!!names.get(c.id)?.has_substream,online:c.state==='receiving',active:names.get(c.id).enabled===true&&!names.get(c.id).archived});
  for(const c of r.cameras||[])if(validVideoId(c.id)&&!rows.has(c.id))rows.set(c.id,{id:c.id,name:c.name,hasSub:!!c.has_substream,online:false,active:false});
  return [...rows.values()];
 }
 async function refreshLive(){stopLive();if(!cameraVisible()||videoTab!=='live')return;const requested=requestedMapCamera;requestedMapCamera=null;const epoch=videoLoadEpoch,box=$('videoGrid'),status=$('videoLiveStatus');status.textContent='Получение списка камер…';try{
- const rows=await videoInventory();if(epoch!==videoLoadEpoch||videoTab!=='live'||!cameraVisible())return;videoRows=rows.filter(c=>c.active);
- const picker=$('videoCamera');const selected=requested||picker.value;picker.replaceChildren();picker.append(new Option('Все камеры',''));for(const c of videoRows)picker.append(new Option(c.name,c.id));if(videoRows.some(c=>c.id===selected))picker.value=selected;else if(requested){picker.append(new Option('Камера недоступна',requested));picker.value=requested;status.textContent='Камера отключена или ещё не активирована во Frigate';return}
+ const rows=await videoInventory(true);if(epoch!==videoLoadEpoch||videoTab!=='live'||!cameraVisible())return;videoRows=rows.filter(c=>c.active);
+ const picker=$('videoCamera');const selected=requested||picker.value;picker.replaceChildren();picker.append(new Option('Все камеры',''));for(const c of videoRows)picker.append(new Option(c.name,c.id));if(videoRows.some(c=>c.id===selected))picker.value=selected;else if(selected){picker.append(new Option('Камера недоступна',selected));picker.value=selected;status.textContent='Камера отключена или ещё не активирована во Frigate';return}
  if(requested)liveChoices.delete(requested+':single');renderLive();
  }catch(e){if(epoch===videoLoadEpoch)status.textContent=e.message}}
+// A hidden tile does not keep a decoder/stream open indefinitely. A short
+// grace period avoids repeated connections while the grid is being scrolled.
+function liveTileLifecycle(tile,start,stop,position,Observer=window.IntersectionObserver){
+ let disposed=false,running=false,pending=null,observer=null;
+ const cancel=()=>{clearTimeout(pending);pending=null};
+ const visible=on=>{if(disposed)return;cancel();
+  if(on&&!running)pending=setTimeout(()=>{pending=null;if(!disposed&&!running){running=true;start()}},Math.min(1500,position*120));
+  if(!on&&running)pending=setTimeout(()=>{pending=null;if(!disposed&&running){running=false;stop()}},3000);
+ };
+ if(Observer){observer=new Observer(entries=>{for(const e of entries)if(e.target===tile)visible(e.isIntersecting)}, {rootMargin:'120px'});observer.observe(tile)}else visible(true);
+ return {restart:()=>{if(!disposed&&running){stop();start()}},dispose:()=>{disposed=true;cancel();observer?.disconnect();if(running){running=false;stop()}}};
+}
 function renderLive(){stopLive();if(!cameraVisible()||videoTab!=='live')return;const box=$('videoGrid'),n=Number($('videoLayout').value),id=$('videoCamera').value;const rows=id?videoRows.filter(c=>c.id===id):videoRows;box.style.gridTemplateColumns='repeat('+Math.sqrt(n)+',minmax(0,1fr))';
  for(let i=0;i<n;i++){const c=rows[i],tile=el('div',undefined,'videoTile');if(!c){tile.append(el('p','Нет камеры','subtle'));box.append(tile);continue}
  const top=el('div',undefined,'camera-live-heading'),label=el('b',c.name),full=el('button','⛶');full.type='button';full.title='Полноэкранный режим';full.setAttribute('aria-label','На весь экран: '+c.name);full.onclick=()=>fullVideo(tile);top.append(label,full);
- const v=document.createElement('video');v.autoplay=true;v.muted=true;v.playsInline=true;v.controls=false;v.addEventListener('dblclick',()=>fullVideo(tile));const status=el('small','Ожидание','subtle');const choice=document.createElement('select');choice.setAttribute('aria-label','Видеопоток '+c.name);choice.append(new Option('Основной','main'));if(c.hasSub)choice.append(new Option('Доп.','sub'));choice.hidden=!c.hasSub;choice.value=c.hasSub?(liveChoices.get(c.id+':'+(n===1?'single':'grid'))||(n===1?'main':'sub')):'main';let stop=()=>{};const start=()=>{stop();liveChoices.set(c.id+':'+(n===1?'single':'grid'),choice.value);stop=livePlayer(tile,v,status,c.id,choice.value)};choice.onchange=start;top.insertBefore(choice,full);tile.append(top,v,status);box.append(tile);videoPlayers.push(()=>stop());start();}
+ const v=document.createElement('video');v.autoplay=true;v.muted=true;v.playsInline=true;v.controls=false;v.addEventListener('dblclick',()=>fullVideo(tile));const status=el('small','Ожидание','subtle');const choice=document.createElement('select');choice.setAttribute('aria-label','Видеопоток '+c.name);choice.append(new Option('Основной','main'));if(c.hasSub)choice.append(new Option('Доп.','sub'));choice.hidden=!c.hasSub;choice.value=c.hasSub?(liveChoices.get(c.id+':'+(n===1?'single':'grid'))||(n===1?'main':'sub')):'main';let stop=()=>{};const key=c.id+':'+(n===1?'single':'grid');const start=()=>{liveChoices.set(key,choice.value);stop=livePlayer(tile,v,status,c.id,choice.value)};const pause=()=>{stop();stop=()=>{};status.textContent='Ожидание просмотра'};top.insertBefore(choice,full);tile.append(top,v,status);box.append(tile);const lifecycle=liveTileLifecycle(tile,start,pause,i);choice.onchange=()=>{liveChoices.set(key,choice.value);lifecycle.restart()};videoPlayers.push(()=>lifecycle.dispose());}
  $('videoLiveStatus').textContent=rows.length?'Камер в просмотре: '+Math.min(n,rows.length):'Камеры ещё не активированы во Frigate';
 }
 function localDate(d){
@@ -2602,7 +2617,7 @@ $('esphomeRead').onclick=()=>run(async()=>{const b=$('esphomeRead');b.disabled=t
 $('scan').onclick=()=>run(async()=>{const b=$('scan');b.disabled=true;try{msg('Поиск…');const ds=await api('scan',{});$('scanRows').replaceChildren();for(const d of ds){const r=$('scanRows').insertRow();cell(r,d.id);cell(r,d.address);cell(r,d.version);button(cell(r,''),'Добавить',async()=>{await page('devices');openEdit(d)})}msg('Найдено устройств: '+ds.length)}finally{b.disabled=false}});
 $('merge').onclick=()=>run(async()=>{const b=$('merge');b.disabled=true;try{msg('Поиск…');const d=await api('discovery/merge',{});msg('Найдено: '+d.found+'; добавлено: '+d.added+'; восстановлено адресов: '+(d.recovered||0));await loadDevices()}finally{b.disabled=false}});
 $('importBtn').onclick=()=>run(async()=>{const file=$('importFile').files[0];if(!file||file.size>2000000)throw Error('Выберите JSON до 2 МБ');if(!confirm('Импортировать ключи? Существующие ключи совпадающих Device ID будут обновлены.'))return;const ds=JSON.parse(await file.text());if(!Array.isArray(ds))throw Error('Ожидается массив devices.json');const d=await api('import',{devices:ds});$('importFile').value='';msg('Импортировано: '+d.imported+'; пропущено: '+d.skipped);await loadDevices()});
-setInterval(()=>{if(!$('panel').hidden&&!$('yandex').hidden&&!visibilityBusy&&!yandexLoading&&!$('yandexDeviceDialog').open)loadYandexAccount().catch(()=>{})},30000);
+setInterval(()=>{if(!$('panel').hidden&&!document.hidden&&!$('yandex').hidden&&!visibilityBusy&&!yandexLoading&&!$('yandexDeviceDialog').open)loadYandexAccount().catch(()=>{})},30000);
 
 let liveBusy=false,liveEpoch=0,liveFailures=0;
 function liveView(){return !$('devices').hidden||!$('zigbee').hidden||!$('overview').hidden||obsEnergyVisible()}
@@ -2715,7 +2730,7 @@ function obsLivePowerRender(ok){
   $(age).textContent=v?'Локальный опрос · '+Math.floor(v.age)+' с назад':d?.profile?.kind==='smart_meter'?'Нет свежего пакета SYS DP6':recent?'Нет подтверждённых свежих данных':'Ожидание свежего ответа';
  }
 }
-setInterval(()=>{if(activeUser&&!$('panel').hidden)obsLivePowerRender()},1000);
+setInterval(()=>{if(overviewVisible()||obsEnergyVisible())obsLivePowerRender()},1000);
 function obsPowerMeterOptions(){
  const sel=$('obsPowerMeter'),prior=obsPowerMeterSelected||sel.value;sel.replaceChildren();
  for(const d of energyData.devices||[])if(obsPowerMetric(d.kind))energyOption(sel,d.id,d.name);

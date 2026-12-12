@@ -29,7 +29,7 @@ class Test:
 def catalogue(binary):
     required={"update_ui_smoke","map_fit_smoke","web_connection_smoke","device_artwork_smoke",
               "zigbee_diagnostics_smoke","scenario_editor_smoke","web_diagnostics_queue_smoke",
-              "web_camera_tools_smoke","web_mjpeg_verify_smoke","archive_seek_smoke","archive_timeline_smoke"}
+              "web_camera_tools_smoke","web_mjpeg_verify_smoke","archive_seek_smoke","archive_timeline_smoke","web_video_load_smoke"}
     found={p.stem for p in (ROOT/TESTS).glob("*_smoke.js")}
     if not required <= found:
         raise RuntimeError("Missing required Web regression: "+", ".join(sorted(required-found)))

@@ -108,8 +108,19 @@ const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabl
 fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}let mut found=c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?;if let Some(r)=found.as_mut(){options(c,r)?;}Ok(found)}
 fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"mac":r.mac,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
+// Single bounded SQL projection for the list (no per-camera metadata queries
+// and no loading/decrypting raw stream paths). Legacy optional tables can
+// be absent until the first save on an upgraded database.
 fn list(c:&Connection)->ApiResult{
- let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{let mut r=r.map_err(internal)?;options(c,&mut r).map_err(internal)?;rows.push(public(&r));}}
+ let mut rows=Vec::new();if exists(c).map_err(internal)?{
+  let has_options=options_exist(c).map_err(internal)?;let has_identity=identity_exists(c).map_err(internal)?;
+  let opts=if has_options{"COALESCE(o.transport,'rtsp_tcp'),COALESCE(o.detect_objects,0)"}else{"'rtsp_tcp',0"};
+  let mac=if has_identity{"COALESCE(i.mac,'')"}else{"''"};
+  let joins=format!("{}{}",if has_options{" LEFT JOIN camera_options o ON o.id=r.id"}else{""},if has_identity{" LEFT JOIN camera_identity i ON i.id=r.id"}else{""});
+  let sql=format!("SELECT r.id,r.revision,r.name,r.address,r.port,CASE WHEN r.main_path<>'' THEN 'stored:' ELSE '' END,CASE WHEN r.sub_path<>'' THEN 'stored:' ELSE '' END,r.enabled,r.mode,r.days,r.archived,r.saved_revision,{opts},{mac} FROM camera_registry r{joins} ORDER BY r.archived,r.name,r.id LIMIT 128");
+  let mut q=c.prepare(&sql).map_err(internal)?;
+  for r in q.query_map([],|x|{let mut r=row(x)?;r.transport=x.get(12)?;r.detect_objects=x.get(13)?;r.mac=x.get(14)?;Ok(r)}).map_err(internal)?{rows.push(public(&r.map_err(internal)?));}
+ }
  Ok(Json(json!({"cameras":rows})))
 }
 // Match configured endpoints by IP. Stored MAC is only an advisory hint for
@@ -118,13 +129,13 @@ fn list(c:&Connection)->ApiResult{
 pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiResult{
  let mut by_ip=std::collections::BTreeMap::<String,Vec<Value>>::new();let mut by_mac=std::collections::BTreeMap::<String,Vec<Value>>::new();
  if exists(c).map_err(internal)?{
-  let mut stmt=c.prepare("SELECT id,name,address,port,enabled,archived FROM camera_registry ORDER BY archived,name,id LIMIT 129").map_err(internal)?;
-  let entries=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u16>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?))).map_err(internal)?;
+  let query=if identity_exists(c).map_err(internal)?{"SELECT r.id,r.name,r.address,r.port,r.enabled,r.archived,COALESCE(i.mac,'') FROM camera_registry r LEFT JOIN camera_identity i ON i.id=r.id ORDER BY r.archived,r.name,r.id LIMIT 129"}else{"SELECT id,name,address,port,enabled,archived,'' FROM camera_registry ORDER BY archived,name,id LIMIT 129"};
+  let mut stmt=c.prepare(query).map_err(internal)?;
+  let entries=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u16>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?))).map_err(internal)?;
   for (i,entry) in entries.enumerate(){
    if i>=128{return Err(internal("camera registry exceeds limit"))}
-   let(id,name,address,port,enabled,archived)=entry.map_err(internal)?;
+   let(id,name,address,port,enabled,archived,mac)=entry.map_err(internal)?;
    let ip=address.parse::<Ipv4Addr>().map_err(internal)?.to_string();
-   let mac=if identity_exists(c).map_err(internal)?{c.query_row("SELECT mac FROM camera_identity WHERE id=?1",[&id],|r|r.get::<_,String>(0)).optional().map_err(internal)?.unwrap_or_default()}else{String::new()};
    let value=json!({"id":id,"name":name,"port":port,"enabled":enabled,"archived":archived,"address":ip,"mac":mac});
    if let Some(mac)=camera_mac(&mac){by_mac.entry(mac).or_default().push(value.clone());}
    by_ip.entry(ip).or_default().push(value);
@@ -360,6 +371,16 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
   let out=annotate_discovery(&c,json!({"devices":[{"address":"10.10.10.4","mac":"02:AA:BB:CC:DD:EE"}]})).ok().unwrap().0;
   assert_eq!(out["devices"][0]["registry_status"],"new");assert_eq!(out["devices"][0]["possible_address_changes"][0]["id"],r.id);
   assert_eq!(get_row(&c,&r.id).unwrap().unwrap().address,"10.10.10.3");assert!(plan_sources(&c).unwrap().contains(&format!("camera:{}",r.id)));
+ }
+ #[test]fn list_projection_legacy_and_optional_joins(){
+  let c=Connection::open_in_memory().unwrap();assert_eq!(list(&c).ok().unwrap().0["cameras"],json!([]));
+  c.execute_batch(TABLE).unwrap();let r=fixture();
+  c.execute("INSERT INTO camera_registry VALUES(?1,1,'Fixture','10.10.10.3',554,'/legacy-secret','/secondary-secret',X'00',1,'off',1,0,0)",[&r.id]).unwrap();
+  for stage in 0..3{
+   if stage==1{c.execute_batch(OPTIONS).unwrap();c.execute("INSERT INTO camera_options VALUES(?1,'rtsp_udp',1)",[&r.id]).unwrap();}
+   if stage==2{c.execute_batch(IDENTITY).unwrap();c.execute("INSERT INTO camera_identity VALUES(?1,'02:aa:bb:cc:dd:ee')",[&r.id]).unwrap();}
+   let projected=list(&c).ok().unwrap().0;assert_eq!(projected["cameras"][0],public(&get_row(&c,&r.id).unwrap().unwrap()));assert!(!projected.to_string().contains("secret"));
+  }
  }
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }
