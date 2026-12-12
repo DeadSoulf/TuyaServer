@@ -47,6 +47,11 @@ async function main(){
  assert.match(label({protocol:'onvif',onvif_port:8000,ssdp:true,http_port:80,mdns:true}),/ONVIF 8000.*SSDP.*mDNS/);
  assert.equal(label({protocol:'ssdp',ssdp:true,http_port:8080}).match(/SSDP/g).length,1);
  assert.match(label({protocol:'sadp',sadp:true,vendor:'Hikvision-family',model:'DS-2CD-Test',device_kind:'ipc',sdk_port:8000}),/SADP.*DS-2CD-Test.*IP-камера.*SDK 8000/);
+ const registered=ctx.cameraDiscoveryRegistration({address:'192.168.1.2',registry_status:'added',registered_cameras:[{id:'a',archived:false},{id:'b',archived:false}]});
+ assert.equal(registered.state,'added');assert.equal(registered.rows.length,2);assert.match(ctx.cameraDiscoveryRegistryLabel(registered),/Уже добавлено.*2/);
+ assert.equal(ctx.cameraDiscoveryRegistration({address:'192.168.1.2',registry_status:'added'},[{address:'192.168.1.2',archived:true}]).state,'archived');
+ assert.equal(ctx.cameraDiscoveryRegistration({address:'192.168.1.2',registry_status:'added'},[]).state,'new');
+ assert.equal(ctx.cameraDiscoveryRegistration({address:'192.168.1.2'},null).state,'unknown');
  const groups=ctx.cameraDiscoveryGroups({devices:[{protocol:'onvif'},{protocol:'rtsp'},{protocol:'lan_hint'}],stream_candidates:[{protocol:'mdns'}],other_hosts:[{source:'arp_cache'}]});
  assert.equal(groups[0].length,1);assert.equal(groups[1].length,2);assert.equal(groups[2].length,2);
  assert.match(label({protocol:'new'}),/неизвестен/);
@@ -56,6 +61,25 @@ async function main(){
  assert.equal(ctx.cameraDiscoveryDefaults({mjpeg_ports:[81]}).transport,'http_mjpeg');
  assert.equal(ctx.cameraDiscoveryDefaults({vendor_open_ports:[37777]}),null);
  assert.equal(ctx.cameraDiscoveryDefaults({rtsp_ports:[0,65536,'554']}),null);
+ // Exercise actual discovery renderer with a minimal synthetic DOM, including
+ // immediate relabeling after the registry refresh and explicit NVR channel action.
+ function node(tag,text){return {tag,textContent:text||'',children:[],style:{},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},setAttribute(k,v){this[k]=v}}}
+ const foundNodes={onvifDiscover:node('button'),onvifDevices:node('div'),onvifStatus:node('p')};
+ const snapshot={devices:[{address:'192.168.1.2',device_kind:'ipc',protocol:'sadp',registry_status:'added',registered_cameras:[{id:'a',name:'Front',port:554,enabled:true,archived:false}]},{address:'192.168.1.3',device_kind:'recorder',protocol:'sadp',registry_status:'added',registered_cameras:[{id:'b',name:'Channel 1',port:554,enabled:true,archived:false}]},{address:'192.168.1.4',device_kind:'ipc',protocol:'sadp',registry_status:'new',registered_cameras:[]}]};
+ ctx.activeUser={role:'admin'};ctx.$=id=>foundNodes[id];ctx.el=node;ctx.run=f=>f();ctx.api=async()=>snapshot;ctx.cameraList=async()=>{};ctx.cameraDiscoveryView=null;
+ vm.runInContext(section("$('onvifDiscover').onclick", 'let cameraFrameId'),ctx);
+ await foundNodes.onvifDiscover.onclick();
+ const cards=()=>foundNodes.onvifDevices.children[1].children;
+ const captions=card=>card.children.map(n=>n.textContent);
+ assert.ok(captions(cards()[0]).some(s=>s.includes('Уже добавлено')));
+ assert.ok(captions(cards()[0]).some(s=>s.includes('Изменить: Front')));
+ assert.ok(!captions(cards()[0]).some(s=>s.startsWith('Добавить')));
+ assert.ok(captions(cards()[1]).includes('Добавить другой канал / поток'));
+ assert.ok(captions(cards()[2]).includes('Добавить'));
+ ctx.cameraDiscoveryView.refresh([{id:'new',address:'192.168.1.4',name:'New camera',port:554,archived:false,enabled:true},{id:'a',address:'192.168.1.2',name:'Front',port:554,archived:true,enabled:false}]);
+ assert.ok(captions(cards()[0]).some(s=>s.startsWith('В архиве')));
+ assert.ok(captions(cards()[2]).some(s=>s.includes('Уже добавлено')));
+ assert.ok(!captions(cards()[2]).includes('Добавить'));
  console.log('WEB CAMERA PASS: source syntax, mDNS/ONVIF/SSDP, range limits, file handoff, errors, denied role, cancellation');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

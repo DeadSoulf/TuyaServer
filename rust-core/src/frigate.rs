@@ -33,6 +33,41 @@ fn camera_rows(v:&Value)->Option<Vec<Value>>{
          "detection":{"enabled":detection_enabled,"fps":metric("detection_fps"),"process_fps":metric("process_fps"),"skipped_fps":metric("skipped_fps")}})
     }).collect())
 }
+// Only an allowlisted scalar projection from the existing loopback Frigate
+// go2rtc endpoint. Never forward producer URLs, SDP, credentials or errors.
+fn stream_info(v:Option<&Value>)->Value{
+    let Some(obj)=v.and_then(Value::as_object)else{return json!({"state":"not_configured","producers":0,"consumers":0,"codecs":[]})};
+    let entries=|key:&str|match obj.get(key){Some(Value::Null)|None=>Some(&[][..]),Some(Value::Array(a)) if a.len()<=64=>Some(a.as_slice()),_=>None};
+    let (Some(producers),Some(consumers))=(entries("producers"),entries("consumers"))else{return json!({"state":"unknown","producers":null,"consumers":null,"codecs":[]})};
+    let mut codecs=std::collections::BTreeSet::new();
+    let mut negotiated=false;
+    for p in producers{
+        let Some(receivers)=p.get("receivers").and_then(Value::as_array).filter(|a|a.len()<=64)else{continue};
+        negotiated|=!receivers.is_empty();
+        for r in receivers{
+            if let Some(name)=r.pointer("/codec/codec_name").and_then(Value::as_str){
+                // Fixed tokens only; even malformed upstream data cannot project a URL.
+                if let Some(codec)=match name.to_ascii_lowercase().as_str(){
+                    "h264"|"avc"=>Some("H264"),"h265"|"hevc"=>Some("H265"),"mjpeg"|"jpeg"=>Some("MJPEG"),"vp8"=>Some("VP8"),"vp9"=>Some("VP9"),"av1"=>Some("AV1"),"aac"=>Some("AAC"),"opus"=>Some("OPUS"),"pcma"=>Some("PCMA"),"pcmu"=>Some("PCMU"),"pcm_alaw"=>Some("PCMA"),"pcm_mulaw"=>Some("PCMU"),_=>None
+                }{codecs.insert(codec);}
+            }
+        }
+    }
+    let state=if negotiated{"negotiated"}else if !producers.is_empty(){"configured"}else{"no_producer"};
+    json!({"state":state,"producers":producers.len(),"consumers":consumers.len(),"codecs":codecs})
+}
+fn attach_go2rtc(result:&mut Value,raw:Option<&Value>){
+    let streams=raw.and_then(Value::as_object).filter(|o|o.len()<=512);
+    result["go2rtc"]=json!({"state":if streams.is_some(){"available"}else{"unavailable"},"read_only":true});
+    let Some(rows)=result["cameras"].as_array_mut()else{return};
+    let Some(streams)=streams else{return};
+    for row in rows{
+        let Some(id)=row["id"].as_str().filter(|id|camera_id(id))else{continue};
+        let main=stream_info(streams.get(id));
+        let sub=stream_info(streams.get(&format!("{id}_sub")));
+        row["go2rtc"]=json!({"main":main,"sub":sub});
+    }
+}
 fn read(c:&reqwest::blocking::Client,port:u16,path:&str,max:usize)->anyhow::Result<Vec<u8>>{
     let r=c.get(format!("http://127.0.0.1:{port}/api/{path}")).send()?;
     if !r.status().is_success(){anyhow::bail!("upstream status")}
@@ -54,7 +89,10 @@ pub(crate) fn probe(production:bool)->Value{
     let Ok(client)=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build()else{return result("offline",None,vec![])};
     let Some(ver)=read(&client,port,"version",256).ok().and_then(|b|version(&b))else{return result("offline",None,vec![])};
     let Some(cameras)=read(&client,port,"stats",MAX_STATS).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).and_then(|v|camera_rows(&v))else{return result("stats_unavailable",Some(ver),vec![])};
-    result("available",Some(ver),cameras)
+    let raw=read(&client,port,"go2rtc/streams",MAX_STATS).ok().map(zeroize::Zeroizing::new).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+    let mut output=result("available",Some(ver),cameras);
+    attach_go2rtc(&mut output,raw.as_ref());
+    output
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -66,6 +104,16 @@ pub(crate) fn probe(production:bool)->Value{
      assert_eq!(front["detection"],json!({"enabled":true,"fps":2.0,"process_fps":5.0,"skipped_fps":0.5}));
      let bad=rows.iter().find(|r|r["id"]=="bad").unwrap();assert_eq!(bad["detection"],json!({"enabled":null,"fps":null,"process_fps":null,"skipped_fps":null}));
      assert!(!json!(rows).to_string().contains("private"));
+    }
+    #[test]fn go2rtc_diagnostics_project_only_fixed_fields(){
+        let mut out=result("available",None,vec![json!({"id":"front","fps":5.0})]);
+        let upstream=json!({"front":{"producers":[{"url":"rtsp://user:private@camera/stream","receivers":[{"codec":{"codec_name":"h264"}},{"codec":{"codec_name":"SECRET"}}]}],"consumers":[{"url":"private"}]},"front_sub":{"producers":[{"url":"private"}],"consumers":null},"unrelated":{"producers":[{"url":"private"}]}});
+        attach_go2rtc(&mut out,Some(&upstream));assert_eq!(out["go2rtc"]["state"],"available");assert_eq!(out["cameras"][0]["go2rtc"]["main"],json!({"state":"negotiated","producers":1,"consumers":1,"codecs":["H264"]}));
+        assert_eq!(out["cameras"][0]["go2rtc"]["sub"]["state"],"configured");
+        for secret in ["private","rtsp://","SECRET","unrelated"]{assert!(!out.to_string().contains(secret))}
+        assert_eq!(stream_info(None)["state"],"not_configured");assert_eq!(stream_info(Some(&json!({"producers":null,"consumers":null})))["state"],"no_producer");
+        assert_eq!(stream_info(Some(&json!({"producers":vec![json!({});65]})))["state"],"unknown");
+        let mut bad=result("available",None,vec![json!({"id":"front"})]);attach_go2rtc(&mut bad,Some(&json!([])));assert_eq!(bad["go2rtc"]["state"],"unavailable");assert!(bad["cameras"][0].get("go2rtc").is_none());
     }
     #[test]fn frame_validation(){for s in ["","../x","a/b","a?x","%2f","a.b"]{assert!(!camera_id(s));}assert!(camera_id("front_01"));assert!(!jpeg(b"<html>"));assert!(jpeg(&[0xff,0xd8,0xff,0xd9]));assert!(matches!(frame(false,"front"),Err(FrameError::Disabled)));assert!(matches!(frame(true,"../x"),Err(FrameError::Invalid)));}
     #[test]fn version_safe(){assert_eq!(version(b"0.18.2-abcdef\n").as_deref(),Some("0.18.2-abcdef"));assert!(version(b"<html>").is_none());assert_eq!(probe(false)["state"],"preview_disabled");}

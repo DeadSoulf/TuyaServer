@@ -97,6 +97,31 @@ fn list(c:&Connection)->ApiResult{
  let mut rows=Vec::new();if exists(c).map_err(internal)?{let mut q=c.prepare(&format!("{SELECT} ORDER BY archived,name,id LIMIT 128")).map_err(internal)?;for r in q.query_map([],row).map_err(internal)?{let mut r=r.map_err(internal)?;options(c,&mut r).map_err(internal)?;rows.push(public(&r));}}
  Ok(Json(json!({"cameras":rows})))
 }
+// Match the configured endpoint address, not a device serial or MAC (neither
+// is stored in the registry). Multiple channels on one NVR are legitimate.
+// Only administrative metadata is selected, no paths or credential blobs.
+pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiResult{
+ let mut by_ip=std::collections::BTreeMap::<String,Vec<Value>>::new();
+ if exists(c).map_err(internal)?{
+  let mut stmt=c.prepare("SELECT id,name,address,port,enabled,archived FROM camera_registry ORDER BY archived,name,id LIMIT 129").map_err(internal)?;
+  let entries=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u16>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?))).map_err(internal)?;
+  for (i,entry) in entries.enumerate(){
+   if i>=128{return Err(internal("camera registry exceeds limit"))}
+   let(id,name,address,port,enabled,archived)=entry.map_err(internal)?;
+   let ip=address.parse::<Ipv4Addr>().map_err(internal)?.to_string();
+   by_ip.entry(ip).or_default().push(json!({"id":id,"name":name,"port":port,"enabled":enabled,"archived":archived}));
+  }
+ }
+ for group in ["devices","stream_candidates","other_hosts"]{
+  if let Some(rows)=result[group].as_array_mut(){for row in rows{
+   let matches=row["address"].as_str().and_then(|a|by_ip.get(a)).cloned().unwrap_or_default();
+   let state=if matches.iter().any(|r|r["archived"]==false){"added"}else if !matches.is_empty(){"archived"}else{"new"};
+   row["registry_status"]=json!(state);
+   row["registered_cameras"]=json!(matches);
+  }}
+ }
+ Ok(Json(result))
+}
 pub(in crate::http) fn read_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount)->ApiResult{if !app.production{return Err(denied())}list(c)}
 fn new_id()->std::result::Result<String,ApiError>{let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(internal)?;Ok(format!("cam_{}",hex::encode(b)))}
 pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,mut b:Save)->ApiResult{
@@ -223,6 +248,19 @@ async fn web_verify(State(app):State<Shared>,h:HeaderMap,Json(b):Json<verify::Ve
 pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn discovery_marks_registry_matches_without_secrets_or_collapsing_channels(){
+  let db=Connection::open_in_memory().unwrap();
+  let source=json!({"devices":[{"address":"192.168.1.2"},{"address":"192.168.1.3"}],"stream_candidates":[{"address":"192.168.1.4"}],"other_hosts":[{"address":"192.168.1.5"}]});
+  let empty=annotate_discovery(&db,source.clone()).ok().unwrap().0;assert_eq!(empty["devices"][0]["registry_status"],"new");
+  db.execute_batch(TABLE).unwrap();
+  for (id,addr,name,archived,enabled) in [("a","192.168.1.2","channel one",false,true),("b","192.168.1.2","channel two",false,false),("c","192.168.1.4","archived camera",true,false),("d","192.168.1.5","manual camera",false,true)]{
+   db.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,1,?2,?3,554,'/SECRET_PATH','',X'0102',?4,'continuous',30,?5)",params![id,name,addr,enabled,archived]).unwrap();
+  }
+  let out=annotate_discovery(&db,source).ok().unwrap().0;
+  assert_eq!(out["devices"][0]["registry_status"],"added");assert_eq!(out["devices"][0]["registered_cameras"].as_array().unwrap().len(),2);
+  assert_eq!(out["devices"][1]["registry_status"],"new");assert_eq!(out["stream_candidates"][0]["registry_status"],"archived");
+  assert_eq!(out["other_hosts"][0]["registry_status"],"added");assert!(!out.to_string().contains("SECRET_PATH"));assert!(!out.to_string().contains("secret"));
+ }
  #[test]fn vendor_hints_only_paths(){let v=vendor_presets();assert_eq!(v["verified_stream"],false);for p in v["presets"].as_array().unwrap(){assert_eq!(p["transport"],"rtsp_tcp");assert!(path_ok(p["main_path"].as_str().unwrap()));assert!(path_ok(p["sub_path"].as_str().unwrap()));assert_ne!(p["main_path"],p["sub_path"]);assert!(p.get("username").is_none());assert!(p.get("password").is_none())}}
  fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}

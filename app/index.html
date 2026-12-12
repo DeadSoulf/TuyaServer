@@ -706,7 +706,7 @@ const sharedPages=new Set(['overview','devices','energy','climate','systemSettin
 function allowedPage(id){return isAdmin()||sharedPages.has(id)}
 function applyAccess(){
  $('obsBulkOpen').hidden=!canOperate();
- $('obsSessionManagement').hidden=!isAdmin();$('frigatePanel').hidden=!isAdmin();if(!isAdmin()){stopLive();stopArchive();$('onvifDevices').replaceChildren();$('onvifStatus').textContent='';$('cameraRegistry').replaceChildren();$('cameraManagerStatus').textContent='';if($('cameraEditDialog').open)$('cameraEditDialog').close();}
+ $('obsSessionManagement').hidden=!isAdmin();$('frigatePanel').hidden=!isAdmin();if(!isAdmin()){stopLive();stopArchive();cameraDiscoveryView=null;$('onvifDevices').replaceChildren();$('onvifStatus').textContent='';$('cameraRegistry').replaceChildren();$('cameraManagerStatus').textContent='';if($('cameraEditDialog').open)$('cameraEditDialog').close();}
  $('accountInfo').hidden=!activeUser;$('accountInfo').textContent=activeUser?activeUser.username+' · '+roleName(activeUser.role,activeUser.owner):'';
  for(const b of document.querySelectorAll('#nav button[data-page],button[data-go]'))b.hidden=!allowedPage(b.dataset.page||b.dataset.go);
  for(const id of ['addDevice','arrangeCards','siteEdit','userManagement','editDetail','deleteDetail','directTechnical','dpDetails','pilotPanel','zigbeeObservationSection'])$(id).hidden=!isAdmin();
@@ -2007,11 +2007,17 @@ function formatOnvifPtz(d){
  const describe=v=>v===true?'заявлено':v===false?'не заявлено':'нет данных';
  return ' PTZ (только сведения): панорама/наклон '+describe(d.continuous_pan_tilt)+', зум '+describe(d.continuous_zoom)+'. Управление не выполнялось.';
 }
+function formatGo2rtcStatus(d){
+ if(!d)return 'go2rtc: данные недоступны';
+ const labels={negotiated:'согласованы дорожки',configured:'настроен, дорожки не согласованы',no_producer:'нет источника',not_configured:'не настроен',unknown:'неизвестно'};
+ const fmt=x=>{const codes=Array.isArray(x?.codecs)?x.codecs.filter(c=>['H264','H265','MJPEG','VP8','VP9','AV1','AAC','OPUS','PCMA','PCMU'].includes(c)):[];return (labels[x?.state]||'нет данных')+(codes.length?' · '+codes.join(', '):'')};
+ return 'go2rtc · основной: '+fmt(d.main)+'; дополнительный: '+fmt(d.sub)+' (не проверка кадров)';
+}
 async function frigateCheck(){
  if(!isAdmin())return;void cameraList();const who=activeUser,b=$('frigateRefresh'),box=$('frigateCameras'),status=$('frigateStatus');if(b.disabled)return;b.disabled=true;box.replaceChildren();status.textContent='Проверка…';
  try{const d=await api('frigate/status');if(who!==activeUser)return;const states={available:'Frigate отвечает',not_configured:'Не подключён. Владелец должен настроить локальный порт на сервере.',config_invalid:'Ошибка настройки порта',offline:'Frigate не отвечает',stats_unavailable:'Версия получена, статистика недоступна',busy:'Проверка уже выполняется',preview_disabled:'В тестовом режиме подключение отключено'};
- status.textContent=(states[d.state]||'Неизвестное состояние')+(d.version?' · '+d.version:'');
- for(const c of d.cameras||[]){const tile=el('div',undefined,'tile');tile.append(artworkHeading({kind:'camera',name:c.id},c.id),el('small',c.state==='receiving'?'Кадры поступают':c.state==='no_frames'?'Нет кадров':'Нет данных'),el('p',c.fps==null?'—':c.fps+' FPS'),el('p',formatDetectionStatus(c.detection),'subtle'));const b=el('button','Посмотреть кадр');b.type='button';b.onclick=()=>openCameraFrame(c.id);tile.append(b);box.append(tile)}
+ status.textContent=(states[d.state]||'Неизвестное состояние')+(d.version?' · '+d.version:'')+(d.go2rtc?' · go2rtc: '+(d.go2rtc.state==='available'?'API доступен':'диагностика недоступна'):'');
+ for(const c of d.cameras||[]){const tile=el('div',undefined,'tile');tile.append(artworkHeading({kind:'camera',name:c.id},c.id),el('small',c.state==='receiving'?'Кадры поступают':c.state==='no_frames'?'Нет кадров':'Нет данных'),el('p',c.fps==null?'—':c.fps+' FPS'),el('p',formatDetectionStatus(c.detection),'subtle'),el('p',formatGo2rtcStatus(c.go2rtc),'subtle'));const b=el('button','Посмотреть кадр');b.type='button';b.onclick=()=>openCameraFrame(c.id);tile.append(b);box.append(tile)}
  if(d.state==='available'&&!d.cameras?.length)status.textContent+=' · Нет камер';
  }catch(e){if(who===activeUser)status.textContent=e.message}finally{b.disabled=false}
 }
@@ -2212,6 +2218,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){stopLive()
 window.addEventListener('pagehide',()=>{stopLive();stopArchive()});
 
 
+var cameraDiscoveryView=null,cameraListEpoch=0;
 let cameraEditing=null,cameraVerifyRequest=null;
 function cameraEdit(row,address='',onvifPort=80){
  if(!isAdmin())return;cameraEditing=row;$('camOnvifPort').value=onvifPort||80;$('camAutoStatus').textContent='Введите логин и пароль ONVIF, затем определите потоки.';
@@ -2271,14 +2278,15 @@ $('cameraEditDialog').addEventListener('close',()=>{resetCameraVerify();$('camUs
 $('cameraAdd').onclick=()=>cameraEdit(null);
 $('cameraListRefresh').onclick=()=>run(cameraList);
 async function cameraList(){
- if(!isAdmin())return;const who=activeUser,box=$('cameraRegistry'),status=$('cameraManagerStatus');box.replaceChildren();status.textContent='Загрузка…';
- try{const d=await api('cameras');if(who!==activeUser||!isAdmin())return;
+ if(!isAdmin())return;const who=activeUser,epoch=++cameraListEpoch,box=$('cameraRegistry'),status=$('cameraManagerStatus');box.replaceChildren();status.textContent='Загрузка…';
+ try{const d=await api('cameras');if(who!==activeUser||!isAdmin()||epoch!==cameraListEpoch)return;
+ if(cameraDiscoveryView?.who===who)cameraDiscoveryView.refresh(d.cameras||[]);
  for(const c of d.cameras||[]){const tile=el('div',undefined,'tile');tile.append(el('b',c.name),el('small',c.address+':'+c.port),el('p',(c.archived?'В архиве':c.enabled?'Включена':'Отключена')+' · '+(c.pending?'Изменения не переданы':'Конфигурация передана; состояние проверяется отдельно')));
  const edit=el('button',c.archived?'Восстановить / изменить':'Изменить');edit.type='button';edit.onclick=()=>cameraEdit(c);tile.append(edit);
  if(!c.archived){const archive=el('button','Убрать из активных');archive.type='button';archive.onclick=()=>run(async()=>{if(!confirm('Отключить камеру? Записи не удаляются этой командой. Затем передайте изменения Frigate.'))return;await api('cameras/archive',{id:c.id,revision:c.revision});await cameraList()});tile.append(archive)}
  const apply=el('button','Передать настройки Frigate');apply.type='button';apply.onclick=()=>run(async()=>{if(!confirm('Передать конфигурацию камеры? Для применения потребуется отдельный перезапуск Frigate.'))return;apply.disabled=true;try{await api('cameras/apply',{id:c.id,revision:c.revision});await cameraList();$('cameraManagerStatus').textContent='Настройки сохранены Frigate. Требуется перезапуск.'}finally{apply.disabled=false}});tile.append(apply);box.append(tile);}
  status.textContent='Камер в реестре: '+(d.cameras||[]).length;
- }catch(e){if(who===activeUser&&isAdmin())status.textContent=e.message}
+ }catch(e){if(who===activeUser&&isAdmin()&&epoch===cameraListEpoch)status.textContent=e.message}
 }
 $('cameraEditForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin())return;const who=activeUser,b=$('cameraSave');if(b.disabled)return;if(cameraVerifyRequest)resetCameraVerify();b.disabled=true;try{
  const body={id:cameraEditing?.id||'',revision:cameraEditing?.revision||0,name:$('camName').value,address:$('camAddress').value,port:Number($('camPort').value),main_path:$('camMain').value,sub_path:$('camSub').value,enabled:$('camEnabled').checked,mode:$('camMode').value,days:Number($('camDays').value),transport:$('camTransport').value,detect_objects:$('camDetect').checked};
@@ -2312,24 +2320,38 @@ function cameraDiscoveryGroups(d){
  for(const row of rows){if(row.classification==='other'||row.device_kind==='intercom_or_access'||row.protocol==='lan_hint')unknown.push(row);else if(row.classification==='stream_candidate'||(!row.classification&&['rtsp','mjpeg','http_camera','mdns'].includes(row.protocol)))possible.push(row);else cameras.push(row)}
  return [cameras,possible,unknown];
 }
+function cameraDiscoveryRegistration(item,registry){
+ const rows=Array.isArray(registry)?registry.filter(c=>c.address===item.address):Array.isArray(item.registered_cameras)?item.registered_cameras:[];
+ const state=Array.isArray(registry)||item.registry_status?rows.some(c=>!c.archived)?'added':rows.length?'archived':'new':'unknown';
+ return {state,rows};
+}
+function cameraDiscoveryRegistryLabel(reg){
+ return reg.state==='added'?'✓ Уже добавлено · '+reg.rows.filter(c=>!c.archived).length+' в реестре':reg.state==='archived'?'В архиве · '+reg.rows.length:reg.state==='new'?'Новое устройство':'Статус реестра неизвестен';
+}
 $('onvifDiscover').onclick=()=>run(async()=>{
  if(!isAdmin())return;const who=activeUser,b=$('onvifDiscover'),box=$('onvifDevices'),status=$('onvifStatus');if(b.disabled)return;
- b.disabled=true;box.replaceChildren();status.textContent='Поиск камер: SADP, ONVIF, SSDP, mDNS, RTSP и HTTP…';
+ b.disabled=true;cameraDiscoveryView=null;box.replaceChildren();status.textContent='Поиск камер: SADP, ONVIF, SSDP, mDNS, RTSP и HTTP…';
  try{const d=await api('cameras/discover',{});if(who!==activeUser||!isAdmin())return;
- const groups=cameraDiscoveryGroups(d),scan=d.lan_scan;
+ const groups=cameraDiscoveryGroups(d),scan=d.lan_scan;let registry=null,selectedGroup=0;
  status.textContent='Камер и регистраторов: '+groups[0].length+' · возможных потоков: '+groups[1].length+' · других устройств: '+groups[2].length+' · видео не проверено'+(d.adapters?.sadp==='unavailable'?' · SADP недоступен':'')+(scan?.partial?' · поиск неполный':'');
  const tabs=el('div',undefined,'section-heading'),list=el('div',undefined,'grid'),buttons=[];
  const names=['Камеры и регистраторы','Возможные видеопотоки','Другие устройства'];
- const render=i=>{if(!isAdmin()||who!==activeUser)return;buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));list.replaceChildren();if(!groups[i].length)list.append(el('p','Нет устройств в этой категории.','subtle'));
+ const render=i=>{if(!isAdmin()||who!==activeUser)return;selectedGroup=i;buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));list.replaceChildren();if(!groups[i].length)list.append(el('p','Нет устройств в этой категории.','subtle'));
  for(const item of groups[i]){const tile=el('div',undefined,'tile');tile.append(el('b',item.model?item.model+' · '+item.address:item.address),el('small',item.source==='arp_cache'?'MAC '+item.mac+' · таблица соседей, тип и связь не подтверждены':cameraDiscoveryLabel(item)));
- const add=el('button',i===0?'Добавить':'Добавить вручную');add.type='button';add.onclick=()=>{if(!isAdmin()||who!==activeUser)return;cameraEdit(null,item.address,item.onvif_port||item.sadp_http_port||80);if(item.model)$('camName').value=item.model;
+ const reg=cameraDiscoveryRegistration(item,registry);
+ const label=el('p',cameraDiscoveryRegistryLabel(reg),reg.state==='added'?'subtle':'');label.setAttribute('role','status');if(reg.state==='added'){label.style.color='var(--success, #21844a)';label.style.fontWeight='600'}tile.append(label);
+ for(const match of reg.rows){const edit=el('button',(match.archived?'Восстановить / изменить: ':'Изменить: ')+match.name+' :'+match.port+(match.enabled?'':' · отключена'));edit.type='button';edit.onclick=()=>run(async()=>{if(!isAdmin()||who!==activeUser)return;const fresh=await api('cameras');if(!isAdmin()||who!==activeUser)return;const c=(fresh.cameras||[]).find(c=>c.id===match.id&&c.address===item.address);if(!c){registry=fresh.cameras||[];render(i);return}cameraEdit(c)});tile.append(edit)}
+ const registered=reg.state==='added'||reg.state==='archived',multi=item.device_kind!=='ipc';
+ const add=el('button',registered?'Добавить другой канал / поток':i===0?'Добавить':'Добавить вручную');add.type='button';add.onclick=()=>{if(!isAdmin()||who!==activeUser)return;if(registered&&!confirm('Этот IP уже есть в реестре. Добавить отдельный канал или другой поток?'))return;cameraEdit(null,item.address,item.onvif_port||item.sadp_http_port||80);if(item.model)$('camName').value=item.model;
  const preset=i!==2?cameraDiscoveryDefaults(item):null;if(preset){$('camTransport').value=preset.transport;$('camPort').value=preset.port;$('camMain').value=preset.path;resetCameraVerify()}
  if(item.sadp&&item.device_kind==='ipc'&&preset?.transport==='rtsp_tcp'){$('camMain').value='/Streaming/Channels/101';$('camSub').value='/Streaming/Channels/102';}
  if(item.protocol!=='onvif')$('camAutoStatus').textContent=item.device_kind==='recorder'?'Регистратор: выберите нужный канал и укажите его путь потока вручную.':'ONVIF не обнаружен. Проверьте транспорт, путь и учётные данные. Предложенные пути не подтверждены.';
- };list.append(tile);tile.append(add)}
+ };list.append(tile);if(!registered||multi)tile.append(add)}
  };
  names.forEach((name,i)=>{const button=el('button',name+' ('+groups[i].length+')');button.type='button';button.onclick=()=>render(i);buttons.push(button);tabs.append(button)});
- box.append(tabs,list);render(0);
+ box.append(tabs,list);cameraDiscoveryView={who,refresh:rows=>{registry=rows;render(selectedGroup)}};render(0);
+ // Read-only registry refresh supports older Core releases and any save during scan.
+ await cameraList();
  }catch(e){if(who===activeUser&&isAdmin())status.textContent=e.message}finally{b.disabled=false}
 });
 

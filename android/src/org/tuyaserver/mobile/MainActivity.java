@@ -644,9 +644,15 @@ public final class MainActivity extends Activity {
   for(int i=0;i<keys.length;i++){JSONArray ports=item.optJSONArray(keys[i]);if(ports==null)continue;ArrayList<String> valid=new ArrayList<>();for(int j=0;j<ports.length()&&j<16;j++){int port=ports.optInt(j);if(port>0&&port<=65535)valid.add(String.valueOf(port));}if(!valid.isEmpty())ways.add(labels[i]+" "+android.text.TextUtils.join(", ",valid));}
   return ways.isEmpty()?"Способ обнаружения неизвестен":android.text.TextUtils.join(" · ",ways);
  }
+ String cameraRegistryLabel(JSONObject item){
+  String state=item.optString("registry_status");JSONArray rows=arr(item,"registered_cameras");
+  String label="added".equals(state)?"✓ Уже добавлено":"archived".equals(state)?"В архиве":"new".equals(state)?"Новое устройство":"Статус реестра неизвестен";
+  for(int i=0;i<rows.length();i++){JSONObject c=rows.optJSONObject(i);if(c!=null)label+=" · "+c.optString("name")+":"+c.optInt("port")+(c.optBoolean("archived")?" (архив)":c.optBoolean("enabled")?"":" (отключена)");}
+  return label;
+ }
  void renderDiscoveryGroup(LinearLayout panel,ArrayList<JSONObject> rows){
   panel.removeAllViews();if(rows.isEmpty())caption(panel,"Нет устройств в этой категории.");
-  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));}
+  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));panel.addView(text(cameraRegistryLabel(item),14,"added".equals(item.optString("registry_status"))?0xff21844a:TEXT));}
  }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;

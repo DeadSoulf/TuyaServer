@@ -32,6 +32,10 @@ async function main(){
  assert.equal(detection({enabled:false,fps:0}),'Детекция выключена');
  assert.match(detection({enabled:true,fps:0,process_fps:5,skipped_fps:null}),/детекция 0, обработка 5, пропуски —/);
  assert.match(detection({enabled:null,fps:1,process_fps:'3',skipped_fps:-1}),/неизвестно.*детекция 1, обработка —, пропуски —/);
+ const go2rtc=ctx.formatGo2rtcStatus;
+ assert.match(go2rtc(undefined),/недоступны/);
+ assert.match(go2rtc({main:{state:'negotiated',codecs:['H264','SECRET']},sub:{state:'configured'}}),/согласованы дорожки · H264.*настроен/);
+ assert.doesNotMatch(go2rtc({main:{state:'negotiated',codecs:['SECRET']}}),/SECRET/);
  const ptz=ctx.formatOnvifPtz;
  assert.match(ptz(undefined),/недоступны/);
  assert.match(ptz({configuration_present:false}),/не заявлен/);

@@ -179,18 +179,21 @@ async fn cameras_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Valu
     let result=tokio::task::spawn_blocking(move||crate::onvif::scan_cameras(production)).await.map_err(internal)?;
     work(app,move|app,db|{
         if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"||!app.production{return Err(denied())}
-        result.map(Json).map_err(|e|match e{
+        let found=result.map_err(|e|match e{
             crate::onvif::ScanError::Disabled=>ApiError(StatusCode::FORBIDDEN,"Поиск отключён"),
             crate::onvif::ScanError::Config=>ApiError(StatusCode::BAD_REQUEST,"Настройте разрешённую локальную сеть"),
             crate::onvif::ScanError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Повторите поиск позднее"),
             crate::onvif::ScanError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"Поиск камер недоступен")
-        })
+        })?;
+        cameras::annotate_discovery(db.connection(),found)
     }).await
 }
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
-    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let before=h.clone();
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&before)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
     let production=app.production;
-    tokio::task::spawn_blocking(move||Json(crate::frigate::probe(production))).await.map_err(internal)
+    let result=tokio::task::spawn_blocking(move||crate::frigate::probe(production)).await.map_err(internal)?;
+    work(app,move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(result))}).await
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
     let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
