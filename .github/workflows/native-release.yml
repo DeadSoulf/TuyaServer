@@ -121,6 +121,7 @@ jobs:
           node rust-core/tests/zigbee_diagnostics_smoke.js app/index.html
           node rust-core/tests/scenario_editor_smoke.js app/index.html
           node rust-core/tests/web_diagnostics_queue_smoke.js app/index.html
+          node rust-core/tests/web_camera_tools_smoke.js app/index.html
           python3 rust-core/tests/device_order_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           python3 rust-core/tests/video_api_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html
           python3 rust-core/tests/camera_path_smoke.py "rust-core/target/${{ matrix.target }}/release/tuyaserver-core" app/index.html

@@ -1,6 +1,7 @@
 //! Bounded, read-only ONVIF WS-Discovery. Advertisements are never trusted as
 //! endpoints: only the source IPv4 is returned and no follow-up is automatic.
 #[path="onvif_mdns.rs"]mod mdns;
+#[path="onvif_lan.rs"]mod lan;
 use crate::control::Network;
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,net::{Ipv4Addr,SocketAddr,UdpSocket},sync::Mutex,time::{Duration,Instant}};
@@ -90,18 +91,39 @@ fn scan_impl(production:bool,multi:bool)->Result<Value,ScanError>{
         std::thread::scope(|scope|{
             let ssdp=scope.spawn(||discover_ssdp(&nets));
             let dns=scope.spawn(||mdns::discover(&nets));
+            let active=scope.spawn(||lan::discover(&nets));
             let onvif=discover(&nets);
             let extra=ssdp.join().ok().and_then(Result::ok);
             let advertised=dns.join().ok().and_then(Result::ok);
-            if onvif.is_err()&&extra.is_none()&&advertised.is_none(){return Err(ScanError::Unavailable)}
+            let active=active.join().map_err(|_|ScanError::Unavailable)?;
+            let multicast_failed=onvif.is_err()||extra.is_none()||advertised.is_none();
+            if onvif.is_err()&&extra.is_none()&&advertised.is_none()&&active.hosts==0{return Err(ScanError::Unavailable)}
             let mut result=onvif.unwrap_or_default();
             for x in extra.unwrap_or_default(){if result.len()>=128{break}if let Some(v)=result.iter_mut().find(|v|v["address"]==x["address"]){v["ssdp"]=json!(true);v["http_port"]=x["http_port"].clone()}else{result.push(x)}}
             for x in advertised.unwrap_or_default(){if let Some(v)=result.iter_mut().find(|v|v["address"]==x["address"]){v["mdns"]=json!(true)}else if result.len()<128{result.push(x)}}
-            Ok(result)
+            let (result,truncated)=merge_lan(result,active.rows);
+            let neighbor_cache_available=active.neighbors.is_some();
+            let mut other_hosts=active.neighbors.unwrap_or_default();
+            other_hosts.retain(|v|!result.iter().any(|r|r["address"]==v["address"]));
+            let other_truncated=other_hosts.len()>128;other_hosts.truncate(128);
+            Ok(json!({"devices":result,"other_hosts":other_hosts,"verified":false,"read_only":true,
+                "lan_scan":{"hosts":active.hosts,"skipped_networks":active.skipped,"attempted":active.attempted,"planned":active.planned,
+                "neighbor_cache_available":neighbor_cache_available,"other_hosts_truncated":other_truncated,"multicast_failed":multicast_failed,"partial":active.skipped>0||active.attempted<active.planned||truncated||multicast_failed}}))
         })
-    }else{discover(&nets).map_err(|_|ScanError::Unavailable)};
+    }else{discover(&nets).map(|devices|json!({"devices":devices,"verified":false,"read_only":true})).map_err(|_|ScanError::Unavailable)};
     *guard=Some(Instant::now());
-    res.map(|devices|json!({"devices":devices,"verified":false,"read_only":true}))
+    res
+}
+fn merge_lan(mut rows:Vec<Value>,mut active:Vec<Value>)->(Vec<Value>,bool){
+    // Prefer positive protocol evidence over open-port-only candidates.
+    active.sort_by_key(|v|v["protocol"]=="lan_hint");
+    let mut truncated=false;
+    for candidate in active{
+        if let Some(existing)=rows.iter_mut().find(|v|v["address"]==candidate["address"]){
+            if let Some(fields)=candidate.as_object(){for (k,v) in fields{if !matches!(k.as_str(),"address"|"protocol"|"verified"){existing[k]=v.clone();}}}
+        }else if rows.len()<128{rows.push(candidate)}else{truncated=true}
+    }
+    (rows,truncated)
 }
 fn discover(nets:&[Network])->anyhow::Result<Vec<Value>>{
     let mut random=[0u8;16];getrandom::getrandom(&mut random).map_err(|_|anyhow::anyhow!("random unavailable"))?;
@@ -126,6 +148,24 @@ fn discover(nets:&[Network])->anyhow::Result<Vec<Value>>{
 mod tests{
     use super::*;
     fn fixture(id:&str)->String{format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESS}" xmlns:d="{DISCOVERY}" xmlns:n="{DEVICE}"><s:Header><a:RelatesTo>{id}</a:RelatesTo><a:Action>{DISCOVERY}/ProbeMatches</a:Action></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><d:Types>n:NetworkVideoTransmitter</d:Types><d:XAddrs>http://127.0.0.1/evil</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#)}
+    // Explicit operator-only smoke; never runs in ordinary cargo test/CI.
+    #[test]#[ignore="requires explicit authorized LAN and TUYA_NETWORKS"]fn authorized_lan_smoke(){
+        assert!(std::env::var("TUYA_NETWORKS").is_ok(),"missing configured LAN");
+        let result=scan_cameras(true).ok().expect("camera discovery failed");
+        let rows=result["devices"].as_array().unwrap();
+        // Report only counts; never print private addresses or raw responses.
+        let count=|key:&str|rows.iter().filter(|r|r[key].as_array().is_some_and(|v|!v.is_empty())).count();
+        println!("camera candidates={}, onvif={}, non_onvif={}, rtsp_response={}, rtsp_open={}, http_camera={}, multipart={}, rtmp_open={}, vendor_open={}, coverage={}",rows.len(),rows.iter().filter(|r|r["protocol"]=="onvif").count(),rows.iter().filter(|r|r["protocol"]!="onvif").count(),count("rtsp_ports"),count("rtsp_open_ports"),count("http_camera_ports"),count("mjpeg_ports"),count("rtmp_open_ports"),count("vendor_open_ports"),result["lan_scan"]);
+        println!("unclassified neighbor cache entries={}",result["other_hosts"].as_array().map_or(0,Vec::len));
+        assert!(rows.iter().all(|r|r["verified"]==false));
+    }
+    #[test]fn lan_merge_preserves_onvif_and_prefers_evidence(){
+        let known=json!({"address":"192.168.1.2","protocol":"onvif","onvif_port":80,"verified":false});
+        let hint=json!({"address":"192.168.1.3","protocol":"lan_hint","vendor_open_ports":[37777],"verified":false});
+        let active=json!({"address":"192.168.1.2","protocol":"rtsp","rtsp_ports":[8554],"verified":false});
+        let (rows,partial)=merge_lan(vec![known],vec![hint,active]);
+        assert!(!partial);assert_eq!(rows.len(),2);assert_eq!(rows[0]["protocol"],"onvif");assert_eq!(rows[0]["rtsp_ports"],json!([8554]));assert_eq!(rows[0]["onvif_port"],80);assert_eq!(rows[1]["protocol"],"lan_hint");
+    }
     #[test]fn ssdp_camera_hint_only(){
         let ip="10.10.10.3".parse().unwrap();let f=format!("HTTP/1.1 200 OK\r\nST: {CAMERA_ST}\r\nLOCATION: http://10.10.10.3:8000/description.xml\r\n\r\n");
         assert_eq!(ssdp_reply(f.as_bytes(),ip),Some(8000));assert_eq!(ssdp_reply(f.replace("10.10.10.3","127.0.0.1").as_bytes(),ip),None);

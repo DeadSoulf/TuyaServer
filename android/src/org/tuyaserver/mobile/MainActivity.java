@@ -627,18 +627,32 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти ONVIF-камеры",()->onvifDiscover()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
+ String cameraDiscoveryLabel(JSONObject item){
+  ArrayList<String> ways=new ArrayList<>();String protocol=item.optString("protocol");
+  if("onvif".equals(protocol))ways.add("ONVIF "+item.optInt("onvif_port",80));
+  if("ssdp".equals(protocol)||item.optBoolean("ssdp"))ways.add("SSDP");
+  if("mdns".equals(protocol)||item.optBoolean("mdns"))ways.add("mDNS RTSP");
+  String[] keys={"rtsp_ports","rtsp_open_ports","mjpeg_ports","http_camera_ports","rtmp_open_ports","vendor_open_ports"};
+  String[] labels={"Ответ RTSP","Открытый RTSP-порт","HTTP multipart (возможный MJPEG)","HTTP-признаки камеры","Открытый RTMP-порт","Фирменные порты"};
+  for(int i=0;i<keys.length;i++){JSONArray ports=item.optJSONArray(keys[i]);if(ports==null)continue;ArrayList<String> valid=new ArrayList<>();for(int j=0;j<ports.length()&&j<16;j++){int port=ports.optInt(j);if(port>0&&port<=65535)valid.add(String.valueOf(port));}if(!valid.isEmpty())ways.add(labels[i]+" "+android.text.TextUtils.join(", ",valid));}
+  return ways.isEmpty()?"Способ обнаружения неизвестен":android.text.TextUtils.join(" · ",ways);
+ }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
-  request(()->result[0]=client.post("/onvif/discover",auth,new JSONObject()),()->{
+  request(()->result[0]=client.post("/cameras/discover",auth,new JSONObject()),()->{
    if(tab!=INTEGRATIONS||result[0]==null||g!=generation||!visible||!admin())return;
    JSONArray rows=arr(result[0],"devices");closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
-   panel.addView(text("Ответили: "+rows.length()+" · не проверены и не добавлены",16,TEXT));
-   for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · ONVIF",14,MUTED));}
+   JSONObject scan=result[0].optJSONObject("lan_scan");
+   String summary="Кандидатов: "+rows.length()+" · видео не проверено и камеры не добавлены";
+   if(scan!=null)summary+=" · TCP-проб: "+scan.optInt("attempted")+"/"+scan.optInt("planned")+(scan.optBoolean("partial")?" · поиск неполный":"");
+   panel.addView(text(summary,16,TEXT));
+   for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · "+cameraDiscoveryLabel(item),14,MUTED));}
+   JSONArray other=arr(result[0],"other_hosts");if(other.length()>0){panel.addView(text("Другие устройства · тип не определён",16,TEXT));for(int i=0;i<other.length();i++){JSONObject item=other.optJSONObject(i);if(item!=null)panel.addView(text(item.optString("address")+" · MAC "+item.optString("mac")+" · не подтверждено",14,MUTED));}}
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Поиск камер").setView(scroll).setNegativeButton("Закрыть",null).create();
    cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);

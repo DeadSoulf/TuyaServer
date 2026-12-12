@@ -40,7 +40,8 @@
     "TS-21/23, Rust/SQLite: тесты границ срока, FIFO и лимитов очереди симуляций; поведение рабочей конфигурации и физическое исполнение не менялись.",
     "12.12: подписанный Noise 1.1.32 установлен, Core не перезапускался, ключи и список клиентов неизменны, SQLite quick_check OK; клиентский Noise handshake с телефоном не проверен.",
     "TS-21/22/23: изолированный Rust candidate command_ledger, 5 tests PASS, simulation queue 5 tests PASS; runtime wiring, production schema migration and physical dispatch not implemented. Zigbee read-only: 15/15 online according to stored data, 1 gateway OK.",
-    "12.12: TS-24 упорядочивание блоков и валидация черновика simulation-only; JS smoke PASS. TS-29/25: изолированный device_order_smoke на установленном Core 1.1.32 и Zigbee UI smoke PASS, телефон/pairing/ESPHome не проверены."
+    "12.12: TS-24 упорядочивание блоков и валидация черновика simulation-only; JS smoke PASS. TS-29/25: изолированный device_order_smoke на установленном Core 1.1.32 и Zigbee UI smoke PASS, телефон/pairing/ESPHome не проверены.",
+    "12.12 TS-08/09: активный TCP-поиск с bounded allowlist, RTSP/HTTP evidence и ARP unknown. 12 unit tests PASS, Web smoke PASS, authorized LAN smoke PASS: 4 кандидата, 1 без ONVIF с RTSP, 17 неклассифицированных соседей; рабочие службы не изменены. Android сборка/CI и signed release ожидаются."
   ],
   "development_base": "10bc52a42782dfcfcf30f6fb846a6e21a95b15d1"
 }

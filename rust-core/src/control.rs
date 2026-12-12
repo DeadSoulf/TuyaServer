@@ -41,6 +41,12 @@ impl Network {
         if ip&mask!=ip{return None}
         Some(Self{base:ip,mask})
     }
+    /// Enumerate only bounded configured subnets, excluding network/broadcast.
+    pub(crate) fn bounded_hosts(self,limit:usize)->Option<Vec<Ipv4Addr>>{
+        let count=u64::from(!self.mask).saturating_sub(1);
+        if count>limit as u64{return None}
+        Some((1..=count).map(|n|Ipv4Addr::from(self.base+(n as u32))).filter(|ip|self.contains(*ip)).collect())
+    }
     pub(crate) fn contains(self,ip:Ipv4Addr)->bool{
         let i=u32::from(ip);
         i&self.mask==self.base && i!=self.base && i!=(self.base|!self.mask) &&

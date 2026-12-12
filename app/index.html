@@ -2288,19 +2288,31 @@ $('cameraEditForm').onsubmit=async e=>{e.preventDefault();if(!isAdmin())return;c
  }catch(err){if(who===activeUser&&isAdmin())$('cameraEditStatus').textContent=err.message}finally{b.disabled=false;$('camUsername').value='';$('camPassword').value=''}
 };
 $('cameraRestartFrigate').onclick=()=>run(async()=>{if(!isAdmin()||!confirm('Перезапустить только Frigate? Все видеопотоки и запись временно прервутся.'))return;const b=$('cameraRestartFrigate');b.disabled=true;try{await api('cameras/restart-frigate',{});$('cameraManagerStatus').textContent='Запрошен перезапуск Frigate. Проверьте связь после запуска.'}finally{b.disabled=false}});
+function cameraDiscoveryPorts(item,key){return Array.isArray(item[key])?item[key].filter(p=>Number.isInteger(p)&&p>0&&p<=65535):[]}
 function cameraDiscoveryLabel(item){
  const ways=[];
  if(item.protocol==='onvif')ways.push('ONVIF '+(item.onvif_port||'порт не определён'));
  if(item.protocol==='ssdp'||item.ssdp)ways.push('SSDP · HTTP '+(item.http_port||'порт неизвестен'));
  if(item.protocol==='mdns'||item.mdns)ways.push('mDNS · объявление RTSP');
- return (ways.join(' · ')||'Способ обнаружения неизвестен')+' · требуется подтверждение';
+ for(const [key,label] of [['rtsp_ports','Ответ RTSP'],['rtsp_open_ports','Открытый порт RTSP'],['mjpeg_ports','HTTP multipart (возможный MJPEG)'],['http_camera_ports','HTTP-признаки камеры'],['rtmp_open_ports','Открытый порт RTMP'],['vendor_open_ports','Фирменные порты (кандидат)']]){const ports=cameraDiscoveryPorts(item,key);if(ports.length)ways.push(label+' '+ports.join(', '))}
+ return (ways.join(' · ')||'Способ обнаружения неизвестен')+' · видео не проверено';
+}
+function cameraDiscoveryDefaults(item){
+ const rtsp=cameraDiscoveryPorts(item,'rtsp_ports'),open=cameraDiscoveryPorts(item,'rtsp_open_ports'),mjpeg=cameraDiscoveryPorts(item,'mjpeg_ports');
+ if(rtsp.length)return {transport:'rtsp_tcp',port:rtsp[0],path:''};
+ if(mjpeg.length)return {transport:'http_mjpeg',port:mjpeg[0],path:'/'};
+ if(open.length)return {transport:'rtsp_tcp',port:open[0],path:''};
+ return null;
 }
 $('onvifDiscover').onclick=()=>run(async()=>{
  if(!isAdmin())return;const who=activeUser,b=$('onvifDiscover'),box=$('onvifDevices'),status=$('onvifStatus');if(b.disabled)return;
- b.disabled=true;box.replaceChildren();status.textContent='Поиск ONVIF, SSDP и mDNS…';
+ b.disabled=true;box.replaceChildren();status.textContent='Поиск камер: ONVIF, SSDP, mDNS, RTSP, HTTP и открытые видеопорты…';
  try{const d=await api('cameras/discover',{});if(who!==activeUser||!isAdmin())return;
- const rows=Array.isArray(d.devices)?d.devices:[];status.textContent='Ответили: '+rows.length+' · не проверены, не добавлены';
- for(const item of rows){const tile=el('div',undefined,'tile');tile.append(el('b',item.address),el('small',cameraDiscoveryLabel(item)));const add=el('button','Добавить');add.type='button';add.onclick=()=>cameraEdit(null,item.address,item.onvif_port||80);tile.append(add);box.append(tile)}
+ const rows=Array.isArray(d.devices)?d.devices:[],scan=d.lan_scan;
+ status.textContent='Кандидатов: '+rows.length+' · видео не проверено, камеры не добавлены'+(scan?' · адресов: '+scan.hosts+' · TCP-проб: '+scan.attempted+'/'+scan.planned+(scan.partial?' · поиск неполный (лимит времени, сети или результатов)':''):' · сервер не поддерживает активный TCP-поиск');
+ for(const item of rows){const tile=el('div',undefined,'tile');tile.append(el('b',item.address),el('small',cameraDiscoveryLabel(item)));const add=el('button','Добавить');add.type='button';add.onclick=()=>{if(!isAdmin()||who!==activeUser)return;cameraEdit(null,item.address,item.onvif_port||80);const preset=cameraDiscoveryDefaults(item);if(preset){$('camTransport').value=preset.transport;$('camPort').value=preset.port;$('camMain').value=preset.path;resetCameraVerify()}if(item.protocol!=='onvif')$('camAutoStatus').textContent='ONVIF не обнаружен. Выберите транспорт, укажите путь потока и учётные данные вручную; порт не подтверждает получение видео.'};tile.append(add);box.append(tile)}
+ const other=Array.isArray(d.other_hosts)?d.other_hosts:[];
+ if(other.length){box.append(el('h3','Другие устройства · тип не определён ('+other.length+')'));for(const item of other){const tile=el('div',undefined,'tile');tile.append(el('b',item.address),el('small','MAC '+item.mac+' · из таблицы соседей, не подтверждена камера или связь'));const add=el('button','Добавить вручную');add.type='button';add.onclick=()=>{if(!isAdmin()||who!==activeUser)return;cameraEdit(null,item.address);$('camAutoStatus').textContent='Тип устройства не определён. Укажите транспорт, порт, путь видеопотока и учётные данные вручную.'};tile.append(add);box.append(tile)}}
  }catch(e){if(who===activeUser&&isAdmin())status.textContent=e.message}finally{b.disabled=false}
 });
 

@@ -16,7 +16,7 @@ const ctx=vm.createContext({
 });
 vm.runInContext(section('let archiveClipRequest=null','function stopArchive()')
  +section('function archiveClipRange(', "$('archiveFull').onclick")
- +section('function cameraDiscoveryLabel(', "$('onvifDiscover').onclick"),ctx);
+ +section('function cameraDiscoveryPorts(', "$('onvifDiscover').onclick"),ctx);
 async function main(){
  const call=()=>nodes.archiveClipExport.onclick();
  const good={ok:true,status:200,headers:{get:()=> 'video/mp4'},blob:async()=>({size:16})};
@@ -47,6 +47,12 @@ async function main(){
  assert.match(label({protocol:'onvif',onvif_port:8000,ssdp:true,http_port:80,mdns:true}),/ONVIF 8000.*SSDP.*mDNS/);
  assert.equal(label({protocol:'ssdp',ssdp:true,http_port:8080}).match(/SSDP/g).length,1);
  assert.match(label({protocol:'new'}),/неизвестен/);
+ assert.match(label({protocol:'rtsp',rtsp_ports:[8554],rtsp_open_ports:[554],vendor_open_ports:[37777]}),/Ответ RTSP 8554.*Открытый порт RTSP 554.*Фирменные порты/);
+ assert.match(label({protocol:'mjpeg',mjpeg_ports:[81]}),/возможный MJPEG.*81/);
+ assert.equal(ctx.cameraDiscoveryDefaults({rtsp_ports:[8554]}).port,8554);
+ assert.equal(ctx.cameraDiscoveryDefaults({mjpeg_ports:[81]}).transport,'http_mjpeg');
+ assert.equal(ctx.cameraDiscoveryDefaults({vendor_open_ports:[37777]}),null);
+ assert.equal(ctx.cameraDiscoveryDefaults({rtsp_ports:[0,65536,'554']}),null);
  console.log('WEB CAMERA PASS: source syntax, mDNS/ONVIF/SSDP, range limits, file handoff, errors, denied role, cancellation');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
