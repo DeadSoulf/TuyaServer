@@ -21,13 +21,13 @@ public final class MainActivity extends Activity {
  final ExecutorService executor=Executors.newSingleThreadExecutor();
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
- static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс"};
- static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12;
+ static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
+ static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
  JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
- boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
+ boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS||p==CAMERAS;}
  JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
  JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
 
@@ -108,7 +108,7 @@ public final class MainActivity extends Activity {
   }
   if(visible)handler.postDelayed(this,30000);
  }};
- final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
+ final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
  @Override protected void onNewIntent(android.content.Intent intent){
   super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
@@ -203,8 +203,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){closeCameraDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){closeCameraDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
@@ -230,9 +230,9 @@ public final class MainActivity extends Activity {
   sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(12),0,dp(8));root.addView(sectionTitle);
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
-  int[] sections=admin()?new int[]{0,1,2,3,4}:new int[]{0,1,2,4};
-  String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки"};
-  String[] glyphs={"home","devices","energy","automation","settings"};
+  int[] sections=admin()?new int[]{0,1,2,3,5,4}:new int[]{0,1,2,4};
+  String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
+  String[] glyphs={"home","devices","energy","automation","settings","cameras"};
   bottom.setBackgroundColor(CARD);
   for(int group:sections){final int section=group;boolean selected=navSection(tab)==section;
    LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(dp(1),dp(8),dp(1),dp(8));item.setMinimumHeight(dp(64));
@@ -245,14 +245,14 @@ public final class MainActivity extends Activity {
   root.addView(bottom);render();
  }
  int navSection(int p){
-  switch(p){case HOME:case OVERVIEW:case CLIMATE:case MAP:case FAVORITES:return 0;case DEVICES:return 1;case ENERGY:return 2;case AUTOMATION:case EVENTS:return 3;default:return 4;}
+  switch(p){case HOME:case OVERVIEW:case CLIMATE:case MAP:case FAVORITES:return 0;case DEVICES:return 1;case ENERGY:return 2;case AUTOMATION:case EVENTS:return 3;case CAMERAS:return 5;default:return 4;}
  }
  int[] navPages(int section){
-  switch(section){case 0:return new int[]{HOME,OVERVIEW,FAVORITES,CLIMATE,MAP};case 1:return new int[]{DEVICES};case 2:return new int[]{ENERGY};case 3:return new int[]{AUTOMATION,EVENTS};default:return new int[]{SETTINGS,INTEGRATIONS,YANDEX,DIAGNOSTICS};}
+  switch(section){case 0:return new int[]{HOME,OVERVIEW,FAVORITES,CLIMATE,MAP};case 1:return new int[]{DEVICES};case 2:return new int[]{ENERGY};case 3:return new int[]{AUTOMATION,EVENTS};case 5:return new int[]{CAMERAS};default:return new int[]{SETTINGS,INTEGRATIONS,YANDEX,DIAGNOSTICS};}
  }
  String navLabel(int p){switch(p){case HOME:return "Главная";case OVERVIEW:return "Состояние дома";case DEVICES:return "Все устройства";case SETTINGS:return "Профиль и безопасность";case AUTOMATION:return "Автоматизация";default:return PAGES[p];}}
  void showSection(int section){
-  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки"};
+  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
   ArrayList<String> names=new ArrayList<>();ArrayList<Integer> pages=new ArrayList<>();
   for(int p:navPages(section)){if(adminPage(p)&&!admin())continue;names.add(navLabel(p));pages.add(p);}
   if(section==4){names.add("Обновление приложения");pages.add(-1);}
@@ -261,15 +261,15 @@ public final class MainActivity extends Activity {
   new AlertDialog.Builder(this).setTitle(titles[section]).setItems(names.toArray(new String[0]),(d,w)->{int p=pages.get(w);if(p==-1)checkUpdate(true);else selectPage(p);}).show();
  }
  void showMenu(){
-  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки"};
-  int[] sections=admin()?new int[]{0,1,2,3,4}:new int[]{0,1,2,4};
+  String[] titles={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
+  int[] sections=admin()?new int[]{0,1,2,3,5,4}:new int[]{0,1,2,4};
   ArrayList<String> names=new ArrayList<>();for(int section:sections)names.add(titles[section]);
   new AlertDialog.Builder(this).setTitle("Разделы").setItems(names.toArray(new String[0]),(d,w)->showSection(sections[w])).show();
  }
  void selectPage(int page){
   if(home.dragging())return;
   if(adminPage(page)&&!admin())return;
-  if(tab!=page){tab=page;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
+  if(tab!=page){closeCameraDialog();tab=page;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
   if(!busy)load();
  }
  interface Task{void run()throws Exception;}
@@ -289,6 +289,7 @@ public final class MainActivity extends Activity {
   final Api a=api;final String t=token;final int selected=tab;
   final JSONObject[] out=new JSONObject[11];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
+   if(selected==CAMERAS){out[4]=optional(a,t,"/cameras",err);out[9]=optional(a,t,"/frigate/status",err);return;}
    out[0]=a.get("/devices",t);out[1]=a.get("/favorites",t);
    try{out[8]=a.get("/device-order",t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status!=404&&e.status!=501)throw e;}
    if(selected==ENERGY||selected==OVERVIEW||selected==HOME)out[2]=a.get("/energy/cost",t);
@@ -315,6 +316,7 @@ public final class MainActivity extends Activity {
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
   },()->{
+   if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];catalog=out[9];optionalError=err[0];status.setText("●  На связи · "+user);render();return;}
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
    if(selected!=tab){load();return;}
    if(selected==MAP){
@@ -366,6 +368,7 @@ public final class MainActivity extends Activity {
    case MAP:renderMap();break;
    case AUTOMATION:renderAutomation();break;
    case INTEGRATIONS:renderModules();break;
+   case CAMERAS:renderCameras();break;
    case EVENTS:renderEvents();break;
    case DIAGNOSTICS:renderDiagnostics();break;
    case SETTINGS:renderSettings();break;
@@ -382,7 +385,7 @@ public final class MainActivity extends Activity {
    for(int i=0;i<meters.length();i++){JSONObject m=meters.optJSONObject(i);if(m!=null&&root.equals(m.optString("id"))){JSONObject today=obj(obj(m,"periods"),"today");LinearLayout e=card("Энергия · основной ввод");metric(e,"Сегодня",number(today.opt("kwh"))+" кВт·ч");metric(e,"Стоимость",rubles(today.opt("estimated_cost")));e.addView(button("Энергомониторинг →",()->selectPage(ENERGY)));break;}}
   }
   }
-  if(widget("obsOverviewExtra")){LinearLayout quick=card("Быстрый доступ");quick.addView(button("Устройства →",()->selectPage(DEVICES)));quick.addView(button("Климат →",()->selectPage(CLIMATE)));quick.addView(button("Интеграции →",()->selectPage(INTEGRATIONS)));if(admin())quick.addView(button("Карта дома →",()->selectPage(MAP)));
+  if(widget("obsOverviewExtra")){LinearLayout quick=card("Быстрый доступ");quick.addView(button("Устройства →",()->selectPage(DEVICES)));quick.addView(button("Климат →",()->selectPage(CLIMATE)));quick.addView(button("Интеграции →",()->selectPage(INTEGRATIONS)));if(admin()){quick.addView(button("Карта дома →",()->selectPage(MAP)));quick.addView(button("Камеры →",()->selectPage(CAMERAS)));}
   }
   if(widget("favoriteHome")){LinearLayout fav=card("Избранное");boolean any=false;for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&favorite(d.optString("id"))){deviceCard(fav,d);any=true;}}
   if(!any)caption(fav,"Добавьте устройства в избранное.");
@@ -640,8 +643,31 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));c.addView(button("Проверить зарегистрированные камеры",()->cameraVerifyRegistry()));c.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");if(admin())c.addView(button("Открыть камеры →",()->selectPage(CAMERAS)));c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));c.addView(button("Проверить зарегистрированные камеры",()->cameraVerifyRegistry()));c.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
+ }
+ boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}
+ void renderCameras(){
+  if(!admin())return;
+  LinearLayout tools=card("Видеонаблюдение");
+  caption(tools,"Просмотр последних кадров и проверка потоков. Прямой эфир и архив пока недоступны.");
+  tools.addView(button("Найти камеры в сети",()->onvifDiscover()));
+  tools.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));
+  tools.addView(button("Диагностика Frigate",()->frigateCheck()));
+  if(extra==null){caption(card("Камеры"),"Получение списка камер…");return;}
+  JSONArray rows=arr(extra,"cameras"),stats=arr(catalog,"cameras");int shown=0;
+  for(int i=0;i<rows.length();i++){
+   JSONObject row=rows.optJSONObject(i);if(row==null||row.optBoolean("archived"))continue;
+   String id=row.optString("id");if(!id.matches("cam_[0-9a-f]{32}"))continue;
+   boolean enabled=row.optBoolean("enabled");JSONObject state=null;
+   for(int j=0;j<stats.length();j++){JSONObject st=stats.optJSONObject(j);if(st!=null&&id.equals(st.optString("id"))){state=st;break;}}
+   LinearLayout c=card(row.optString("name","Камера"));shown++;deviceArt(c,"camera");
+   String summary=!enabled?"Отключена":state==null?"Нет данных о видеопотоке":"receiving".equals(state.optString("state"))?"Видео поступает":"no_frames".equals(state.optString("state"))?"Нет кадров":"Состояние неизвестно";
+   caption(c,summary+(row.optBoolean("pending")?" · Настройки не применены":""));
+   if(enabled&&state!=null){c.addView(button("Последний кадр",()->cameraFrame(id,row.optString("name","Камера"))));}
+   c.addView(button("Проверить видеопотоки",()->cameraVerifySaved(row)));
+  }
+  if(shown==0)caption(card("Камеры"),"Нет активных записей в реестре. Воспользуйтесь поиском или добавьте камеру в Web.");
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
@@ -670,7 +696,7 @@ public final class MainActivity extends Activity {
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
   request(()->result[0]=client.post("/cameras/discover",auth,new JSONObject()),()->{
-   if(tab!=INTEGRATIONS||result[0]==null||g!=generation||!visible||!admin())return;
+   if(!cameraPage()||result[0]==null||g!=generation||!visible||!admin())return;
    JSONArray rows=arr(result[0],"devices");closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
    ArrayList<JSONObject> cameras=new ArrayList<>(),possible=new ArrayList<>(),other=new ArrayList<>();
    JSONArray streams=arr(result[0],"stream_candidates"),neighbors=arr(result[0],"other_hosts");
@@ -692,7 +718,7 @@ public final class MainActivity extends Activity {
   if(busy||!admin()||token==null||!visible)return;
   Api client=api;String auth=token;int g=generation;JSONObject[] data={null};
   request(()->data[0]=client.get("/cameras",auth),()->{
-   if(g!=generation||!visible||!admin()||tab!=INTEGRATIONS||data[0]==null)return;
+   if(g!=generation||!visible||!admin()||!cameraPage()||data[0]==null)return;
    closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
    caption(panel,"Проверка использует сохранённые параметры. Настройки и Frigate не изменяются.");
    JSONArray rows=arr(data[0],"cameras");
@@ -706,13 +732,13 @@ public final class MainActivity extends Activity {
   },false);
  }
  void cameraVerifySaved(JSONObject row){
-  if(busy||!admin()||token==null||!visible||tab!=INTEGRATIONS)return;
+  if(busy||!admin()||token==null||!visible||!cameraPage())return;
   final Api client=api;final String auth=token;final int g=generation;final JSONObject body=new JSONObject();
   try{for(String k:new String[]{"id","revision","address","port","transport","main_path","sub_path"})body.put(k,row.get(k));}catch(JSONException e){return;}
   cameraVerifyRequest(row.optString("name"),body,client,auth,g);
  }
  void cameraVerifyDraft(){
-  if(busy||!admin()||token==null||!visible||tab!=INTEGRATIONS)return;
+  if(busy||!admin()||token==null||!visible||!cameraPage())return;
   closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
   caption(panel,"Введите параметры камеры. Проверка не создаёт запись и не изменяет Frigate.");
   EditText address=new EditText(this);address.setSingleLine(true);address.setHint("IPv4 камеры");address.setInputType(android.text.InputType.TYPE_CLASS_PHONE);panel.addView(address);
@@ -727,7 +753,7 @@ public final class MainActivity extends Activity {
   ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверить новую камеру").setView(scroll).setNegativeButton("Закрыть",null).create();
   final int g=generation;cameraDialog=dialog;
   panel.addView(button("Проверить видеопотоки",()->{
-   if(cameraDialog!=dialog||g!=generation||busy||!visible||!admin()||token==null||tab!=INTEGRATIONS)return;
+   if(cameraDialog!=dialog||g!=generation||busy||!visible||!admin()||token==null||!cameraPage())return;
    try{
     int p=Integer.parseInt(port.getText().toString().trim());String ip=address.getText().toString().trim(),a=main.getText().toString(),b=sub.getText().toString();
     if(p<1||p>65535||!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!a.startsWith("/")||a.startsWith("//")||a.length()>512||(!b.isEmpty()&&(!b.startsWith("/")||b.startsWith("//")||b.length()>512)))throw new IllegalArgumentException();
@@ -751,7 +777,7 @@ public final class MainActivity extends Activity {
    catch(Exception e){result="Проверка не подтверждена. Проверьте связь с сервером.";}
    finally{body.remove("username");body.remove("password");body.remove("main_path");body.remove("sub_path");}
    final String message=result;final int errorCode=code;
-   handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);if(errorCode==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(cameraDialog==dialog&&visible&&admin()&&tab==INTEGRATIONS)info.setText(message);});
+   handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);if(errorCode==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(cameraDialog==dialog&&visible&&admin()&&cameraPage())info.setText(message);});
   });
  }
  String cameraVerifySummary(String title,JSONObject row){
@@ -771,7 +797,7 @@ public final class MainActivity extends Activity {
  }
  void frigateCheck(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] data={null};int g=generation;
-  request(()->data[0]=client.get("/frigate/status",auth),()->{if(tab!=INTEGRATIONS||data[0]==null||g!=generation||!visible||!admin())return;JSONObject d=data[0];String state=d.optString("state"),msg;
+  request(()->data[0]=client.get("/frigate/status",auth),()->{if(!cameraPage()||data[0]==null||g!=generation||!visible||!admin())return;JSONObject d=data[0];String state=d.optString("state"),msg;
    switch(state){case "available":msg="Frigate отвечает";break;case "not_configured":msg="Не подключён";break;case "stats_unavailable":msg="Статистика недоступна";break;case "busy":msg="Проверка уже выполняется";break;case "preview_disabled":msg="Отключено в тестовом режиме";break;case "config_invalid":msg="Ошибка настройки";break;default:msg="Frigate не отвечает";}
    closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));panel.addView(text(msg+(d.isNull("version")?"":" · "+d.optString("version")),16,TEXT));
    JSONArray cameras=arr(d,"cameras");for(int i=0;i<cameras.length();i++){JSONObject c=cameras.optJSONObject(i);if(c==null)continue;String id=c.optString("id");if(!id.matches("[a-zA-Z0-9_-]{1,128}"))continue;LinearLayout camera=cardIn(panel,"");deviceArt(camera,"camera");camera.addView(text(id+" · "+(c.isNull("fps")?"Нет данных":c.optString("fps")+" FPS"),14,MUTED));camera.addView(button("Посмотреть кадр",()->{closeCameraDialog();cameraFrame(id);}));}
@@ -779,15 +805,16 @@ public final class MainActivity extends Activity {
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Камеры").setView(scroll).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
   },false);
  }
- void cameraFrame(String id){
-  if(!admin()||token==null||!visible||!id.matches("[a-zA-Z0-9_-]{1,128}"))return;
+ void cameraFrame(String id){cameraFrame(id,"Камера");}
+ void cameraFrame(String id,String name){
+  if(!admin()||token==null||!visible||!(cameraPage()||tab==MAP)||!id.matches("[a-zA-Z0-9_-]{1,128}"))return;
   closeCameraDialog();int g=generation;Api client=api;String auth=token;LinearLayout panel=vertical();panel.setPadding(dp(16),dp(12),dp(16),dp(12));
   TextView info=text("Получение кадра…",14,MUTED);panel.addView(info);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,dp(240)));
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(id).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;
   final Button[] refresh={null};Runnable load=()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin())return;refresh[0].setEnabled(false);image.setImageDrawable(null);info.setText("Получение кадра…");
    executor.execute(()->{try{byte[] bytes=client.cameraFrame(id,auth);android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>4096||bounds.outHeight>2160)throw new java.io.IOException("Image size");android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap==null)throw new java.io.IOException("Image decode");
     handler.post(()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin()){bitmap.recycle();return;}image.setImageBitmap(bitmap);info.setText("Последний доступный кадр · не прямой эфир");refresh[0].setEnabled(true);});}
-    catch(Exception ex){handler.post(()->{if(cameraDialog==dialog&&g==generation&&visible){info.setText("Кадр недоступен. Проверьте связь.");refresh[0].setEnabled(true);}});}});};
+    catch(Exception ex){handler.post(()->{if(cameraDialog==dialog&&g==generation&&visible&&admin()){if(ex instanceof Api.Failure&&((Api.Failure)ex).status==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}info.setText("Кадр недоступен. Проверьте связь.");refresh[0].setEnabled(true);}});}});};
   refresh[0]=button("Обновить кадр",load);panel.addView(refresh[0]);dialog.setOnDismissListener(x->{image.setImageDrawable(null);if(cameraDialog==dialog)cameraDialog=null;});dialog.show();load.run();
  }
  String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
