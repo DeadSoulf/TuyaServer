@@ -10,7 +10,7 @@
       "priority": "high",
       "status": "installed",
       "depends_on": [],
-      "evidence": "12.12: Core и Noise 1.1.32, SHA-256/Ed25519 Noise проверены ранее доверенным ключом, служба active, TCP 8181 доступен, файлы идентичности и список клиентов не изменились, Core PID и /api/health OK. Полный вход с телефона после обновления не проверен."
+      "evidence": "12.12: Core и Noise 1.1.32, SHA-256/Ed25519 Noise проверены ранее доверенным ключом, служба active, TCP 8181 доступен, файлы идентичности и список клиентов не изменились, Core PID и /api/health OK. Полный вход с телефона после обновления не проверен. 13.12: Core и Noise 1.1.45 установлены с проверкой подписей, ключи и список клиентов сохранены."
     },
     {
       "id": "TS-02",
@@ -39,7 +39,7 @@
       "priority": "high",
       "status": "released",
       "depends_on": [],
-      "evidence": "Тег android-v0.5.29 существует. Точная установленная версия отдельно не измерена."
+      "evidence": "Тег android-v0.5.29 существует. Точная установленная версия отдельно не измерена. 13.12: Android 0.5.35 опубликован, SHA-256 APK совпал. Установка на телефоне не проверена."
     },
     {
       "id": "TS-05",
@@ -116,7 +116,7 @@
       "depends_on": [
         "TS-09"
       ],
-      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial. 88c7c64: отдельный Web admin pre-save HTTP MJPEG probe, два декодируемых кадра, bounded IO, secret-free FFmpeg argv. Синтетический вызов FFmpeg в изолированной среде PASS; весь Rust CI и независимый аудит ожидаются. В Web появилась отдельная проверка HTTP MJPEG до сохранения, с отменой при правке полей; синтетический тест PASS. RTSP/RTMP/FLV, Android и физическая проверка не готовы. Проверка MJPEG не является обязательным условием сохранения. 12.12: universal Web pre-save verify-streams, independent main/sub, reachable/auth/path/timeout/codec/dimensions/FPS projection, stored and ONVIF path binding, bounded isolated FFmpeg relay for RTSP TCP/UDP/HTTP FLV/RTMP plus strict MJPEG. Synthetic relay 4 transports PASS, HTTPS e2e PASS, Web PASS, Rust tests PASS. Real 5 RTSP devices: 3/5, 6/10 streams H265 decoded, 2 devices auth_error; 1 verified camera pending Frigate. Android UI, independent audit, long-term stability and production acceptance pending. 12.12: 1.1.38 mobile read-only verify-streams shared with Web; Android candidate 0.5.32 existing/draft camera check for five transports with separate result lines. Debian Rust 5 unit PASS (1.1.37 source + mobile route), 1.1.38 debug build and isolated HTTPS Web/mobile fixture PASS (bearer/CSRF/shared cooldown/no writes), 4 relay transports and JS PASS. Android CI/phone/Noise actual acceptance pending; preview/path suggestions and security review remain. 12.12: candidate 1.1.40 opt-in Web fixed BMP preview before save, bounded isolated decoder, concurrent stdout drain; synthetic 4 relay transports + HTTPS API + camera path + Web smoke PASS, 6 verify unit tests PASS. Selected vendor/channel templates, no automatic brute force. Actual browser/camera acceptance and security audit pending. 12.12: candidate 1.1.41 selected ONVIF source, optional MAC and advisory changed IP, explicit endpoint credentials and revision; 20 camera Rust tests, camera_path + verify_streams_api synthetic PASS. Real camera auth issues remain. Web: предварительная проверка и сохранение не игнорируют введённый логин/пароль при снятом флаге; требуют явно выбрать новые или оставить сохранённые. JS smoke PASS; реальная авторизация не изменялась. 13.12: две проблемные камеры дали H.265 main/sub в изолированной проверке, две отклонили вход. В Frigate после переключения на go2rtc подтверждено восстановление одной камеры. Полная приёмка открыта. 13.12: Все пять камер с кадрами и записью, четыре через go2rtc."
+      "evidence": "Исследование на 9635160: ONVIF probe не подтверждает кадр. Нужны ограниченный декодер и безопасная передача секретов; TS-09 partial. 88c7c64: отдельный Web admin pre-save HTTP MJPEG probe, два декодируемых кадра, bounded IO, secret-free FFmpeg argv. Синтетический вызов FFmpeg в изолированной среде PASS; весь Rust CI и независимый аудит ожидаются. В Web появилась отдельная проверка HTTP MJPEG до сохранения, с отменой при правке полей; синтетический тест PASS. RTSP/RTMP/FLV, Android и физическая проверка не готовы. Проверка MJPEG не является обязательным условием сохранения. 12.12: universal Web pre-save verify-streams, independent main/sub, reachable/auth/path/timeout/codec/dimensions/FPS projection, stored and ONVIF path binding, bounded isolated FFmpeg relay for RTSP TCP/UDP/HTTP FLV/RTMP plus strict MJPEG. Synthetic relay 4 transports PASS, HTTPS e2e PASS, Web PASS, Rust tests PASS. Real 5 RTSP devices: 3/5, 6/10 streams H265 decoded, 2 devices auth_error; 1 verified camera pending Frigate. Android UI, independent audit, long-term stability and production acceptance pending. 12.12: 1.1.38 mobile read-only verify-streams shared with Web; Android candidate 0.5.32 existing/draft camera check for five transports with separate result lines. Debian Rust 5 unit PASS (1.1.37 source + mobile route), 1.1.38 debug build and isolated HTTPS Web/mobile fixture PASS (bearer/CSRF/shared cooldown/no writes), 4 relay transports and JS PASS. Android CI/phone/Noise actual acceptance pending; preview/path suggestions and security review remain. 12.12: candidate 1.1.40 opt-in Web fixed BMP preview before save, bounded isolated decoder, concurrent stdout drain; synthetic 4 relay transports + HTTPS API + camera path + Web smoke PASS, 6 verify unit tests PASS. Selected vendor/channel templates, no automatic brute force. Actual browser/camera acceptance and security audit pending. 12.12: candidate 1.1.41 selected ONVIF source, optional MAC and advisory changed IP, explicit endpoint credentials and revision; 20 camera Rust tests, camera_path + verify_streams_api synthetic PASS. Real camera auth issues remain. Web: предварительная проверка и сохранение не игнорируют введённый логин/пароль при снятом флаге; требуют явно выбрать новые или оставить сохранённые. JS smoke PASS; реальная авторизация не изменялась. 13.12: две проблемные камеры дали H.265 main/sub в изолированной проверке, две отклонили вход. В Frigate после переключения на go2rtc подтверждено восстановление одной камеры. Полная приёмка открыта. 13.12: Все пять камер с кадрами и записью, четыре через go2rtc. 13.12: Повторный замер после обновления подтвердил пять камер и архив за 15 минут."
     },
     {
       "id": "TS-12",
@@ -217,7 +217,7 @@
         "TS-06",
         "TS-07"
       ],
-      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты."
+      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты. 13.12: APK 0.5.35 опубликован, приёмка устройства открыта."
     },
     {
       "id": "TS-21",
@@ -334,14 +334,14 @@
       "depends_on": [
         "TS-30"
       ],
-      "evidence": "TS-31: новые и пересохранённые пути шифруются, старые скрыты в API; offline перенос шифрует legacy. Старые записи в исходной БД/WAL/копиях не мигрированы; требуются контролируемая миграция и приёмка. 13.12: 1.1.45 проверяет права и активность камеры до получения и перед выдачей кадра в Web и mobile."
+      "evidence": "TS-31: новые и пересохранённые пути шифруются, старые скрыты в API; offline перенос шифрует legacy. Старые записи в исходной БД/WAL/копиях не мигрированы; требуются контролируемая миграция и приёмка. 13.12: 1.1.45 проверяет права и активность камеры до получения и перед выдачей кадра в Web и mobile. 13.12: Установлено. Тест LAN по HTTPS с изолированной БД подтвердил привязку, отзыв и срок действия."
     },
     {
       "id": "TS-32",
       "title": "Итоговая комплексная приёмка",
       "owner": "release",
       "priority": "critical",
-      "status": "todo",
+      "status": "partial",
       "depends_on": [
         "TS-11",
         "TS-13",
@@ -358,7 +358,7 @@
         "TS-33",
         "TS-35"
       ],
-      "evidence": "Не закрывать до проверки интеграции и явно отмеченных аппаратных ограничений."
+      "evidence": "Не закрывать до проверки интеграции и явно отмеченных аппаратных ограничений. 13.12: Релиз 1.1.45 проверен в CI на обеих архитектурах, все 24 локальные проверки прошли, реальный телефон и суточный тест остаются."
     },
     {
       "id": "TS-33",
@@ -367,7 +367,7 @@
       "priority": "high",
       "status": "partial",
       "depends_on": [],
-      "evidence": "Последняя подтверждённая rehearsal PASS; отдельный восстановленный запуск и актуальный post-update backup требуют проверки. 13.12: Полная копия 38 файлов проверена и восстановлена в изоляции с Core 1.1.44."
+      "evidence": "Последняя подтверждённая rehearsal PASS; отдельный восстановленный запуск и актуальный post-update backup требуют проверки. 13.12: Полная копия 38 файлов проверена и восстановлена в изоляции с Core 1.1.44. 13.12: Перед установкой создана и проверена полная копия 38 файлов, репетиция на подписанном 1.1.45 прошла."
     },
     {
       "id": "TS-34",
@@ -383,11 +383,11 @@
       "title": "Суточный тест текущей версии",
       "owner": "release",
       "priority": "high",
-      "status": "partial",
+      "status": "in_progress",
       "depends_on": [
         "TS-01"
       ],
-      "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден. 13.12: Добавлен management/soak.py с контролем кадров, разовый замер 1.1.41 успешен. Суточный результат не получен."
+      "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден. 13.12: Добавлен management/soak.py с контролем кадров, разовый замер 1.1.41 успешен. Суточный результат не получен. 13.12: Начало 13.12.2026 05:25:54 UTC на 1.1.45, первый замер без ошибок. Завершение проверять по событию finish."
     },
     {
       "id": "TS-36",
