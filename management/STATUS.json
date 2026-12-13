@@ -13,7 +13,7 @@
     "soak": "1.1.45 observation interrupted by Core 1.1.46 version/process change; finish not verified"
   },
   "android": {
-    "published": "0.5.38",
+    "published": "0.5.39",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
     "installed_version": "not_directly_verified"
@@ -55,7 +55,8 @@
     "13.12: Core и Noise 1.1.45 установлены, UI совпадает с релизом, подтверждено 5/5 камер и записи. APK 0.5.35 опубликован. Суточный тест начат, итог не подтверждён.",
     "13.12 candidate Core 1.1.46/Android 0.5.36: 52 Rust Web tests, 15 Web, synthetic camera_path/video_api/ptz_api PASS; native Android playback and Noise live/physical acceptance not complete. Production 1.1.45 and soak unchanged.",
     "13.12 verified Android 0.5.36 compile fix and release; candidate 1.1.47 / 0.5.37 bounded Noise MP4, mobile PTZ, detection draft, 3 combined API fixtures PASS. Physical and continuous Noise playback pending. No production changes in this development session.",
-    "13.12: Android 0.5.38 опубликован, контрольная сумма APK совпадает с GitHub. Подтверждено декодирование 10/10 потоков H.264 и по одному MP4 с 5 камер на сервере. Клиент на физическом телефоне не проверен. Core/Noise 1.1.47 проверены отдельно, рабочие версии не менялись."
+    "13.12: Android 0.5.38 опубликован, контрольная сумма APK совпадает с GitHub. Подтверждено декодирование 10/10 потоков H.264 и по одному MP4 с 5 камер на сервере. Клиент на физическом телефоне не проверен. Core/Noise 1.1.47 проверены отдельно, рабочие версии не менялись.",
+    "Android 0.5.39 опубликован. Сетка камер с миниатюрами, быстрый эфир и архив, диагностика в меню. Проверка на устройстве ожидается."
   ],
-  "development_base": "a65842b6091a9d5fe06694e4dd72c3d2aa825eea"
+  "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
 }
