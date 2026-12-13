@@ -31,7 +31,12 @@ final class CameraVideo {
  private final ArrayList<Clip> clips=new ArrayList<>();
  private MediaPlayer player;
  private BytesSource source;
- private Future<?> pending;
+ private Future<?> pending,ahead;
+ private final VideoWindow window=new VideoWindow();
+ private boolean waitingNext;
+ private long liveStarted;
+
+ private final Runnable reconnect=()->openLive();
  private boolean closed,ready,surfaceReady,playingRequested;
  private int epoch,index=-1,windowHours=1;
  private long dayStart=0,dayEnd=0;
@@ -68,7 +73,7 @@ final class CameraVideo {
    @Override public void surfaceChanged(SurfaceHolder h,int format,int width,int height){}
    @Override public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;cancelMedia();}
   });
-  toggle=a.button("Пауза / продолжить",()->{if(current()&&ready&&player!=null){try{if(player.isPlaying()){if(live){cancelMedia();info.setText("Поток остановлен. Нажмите «Переподключить».");}else{player.pause();playingRequested=false;}}else{player.start();playingRequested=true;}}catch(IllegalStateException ignored){}}});
+  toggle=a.button(live?"Остановить эфир":"Пауза / продолжить",()->{if(current()&&ready&&player!=null){try{if(player.isPlaying()){if(live){cancelMedia();info.setText("Поток остановлен. Нажмите «Переподключить».");}else{player.pause();playingRequested=false;}}else{player.start();playingRequested=true;a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}}catch(IllegalStateException ignored){}}});
   panel.addView(toggle);
   if(live)panel.addView(a.button("Переподключить",this::openLive));
   else{
@@ -82,10 +87,14 @@ final class CameraVideo {
    for(int hours:new int[]{1,6,24})times.addView(a.button(hours+" ч",()->{windowHours=hours;dayStart=dayEnd=0;loadArchive();}),new LinearLayout.LayoutParams(0,-2,1));
    panel.addView(times);
    panel.addView(a.button("Выбрать дату",this::chooseDay));
+   panel.addView(a.button("Перейти ко времени",this::chooseTime));
    captionTime();
    chooser=new Spinner(a);panel.addView(chooser);
    panel.addView(a.button("Воспроизвести",()->openClip(chooser.getSelectedItemPosition(),false)));
-   panel.addView(a.button("Следующий фрагмент",()->openClip(index+1,false)));
+   LinearLayout steps=new LinearLayout(a);
+   steps.addView(a.button("Назад",()->openClip(chooser.getSelectedItemPosition()-1,false)),new LinearLayout.LayoutParams(0,-2,1));
+   steps.addView(a.button("Далее",()->openClip(chooser.getSelectedItemPosition()+1,false)),new LinearLayout.LayoutParams(0,-2,1));
+   panel.addView(steps);
    panel.addView(a.button("Короткий клип MP4",()->openClip(index>=0?index:chooser.getSelectedItemPosition(),true)));
    panel.addView(a.button("События объектов",this::showEvents));
    panel.addView(a.button("Обновить архив",this::loadArchive));
@@ -97,6 +106,9 @@ final class CameraVideo {
  void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);if(!live)loadArchive();else if(surfaceReady&&player==null)openLive();}
  private boolean current(){return !closed&&a.videoPreview==this&&a.cameraDialog==dialog&&dialog.isShowing()&&a.visible&&a.admin()&&a.cameraPage()&&a.generation==generation&&client==a.api&&auth.equals(a.token);}
  private void cancelMedia(){
+  a.handler.removeCallbacks(reconnect);
+  waitingNext=false;window.clear();
+  if(ahead!=null){ahead.cancel(true);ahead=null;}
   epoch++;if(pending!=null){pending.cancel(true);pending=null;}
   ready=false;playingRequested=false;seeking=false;a.handler.removeCallbacks(progressTick);if(seek!=null){seek.setEnabled(false);seek.setProgress(0);}
   if(player!=null){player.setOnPreparedListener(null);player.setOnCompletionListener(null);player.setOnErrorListener(null);player.release();player=null;}
@@ -112,10 +124,67 @@ final class CameraVideo {
  private MediaPlayer prepare(int request){
   MediaPlayer p=new MediaPlayer();player=p;ready=false;toggle.setEnabled(false);
   p.setDisplay(surface.getHolder());p.setVolume(0,0);
-  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live&&seek!=null){int duration=Math.max(0,m.getDuration());seek.setMax(duration);seek.setEnabled(duration>0);if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested)m.start();});
-  p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(live&&client.noise!=null&&playingRequested)openLive();else if(!live&&index+1<clips.size()&&playingRequested)openClip(index+1,false);else{info.setText(live?"Сеанс потока завершён. Переподключите.":"Конец доступных записей");}});
+  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live&&seek!=null){int duration=Math.max(0,m.getDuration());seek.setMax(duration);seek.setEnabled(duration>0);if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested){m.start();prefetch(request);}});
+  p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(!playingRequested)return;
+   if(live&&client.noise==null){cancelMedia();if(android.os.SystemClock.elapsedRealtime()-liveStarted<5000){info.setText("Поток прерван. Нажмите «Переподключить».");return;}info.setText("Обновление эфира…");a.handler.postDelayed(reconnect,500);return;}
+   if(!live&&index+1>=clips.size()){playingRequested=false;a.handler.removeCallbacks(progressTick);info.setText("Конец доступных записей");return;}
+   int target=live?0:index+1;
+   if(window.expect(target)){waitingNext=true;toggle.setEnabled(false);info.setText("Загрузка продолжения…");advance();}
+   else if(live)openLive();else openClip(target,false);
+  });
   p.setOnErrorListener((m,what,extra)->{if(current()&&epoch==request&&player==m){cancelMedia();info.setText(live?"Прямой поток не воспроизводится этим устройством. Выберите другой поток или кадры.":"Не удалось воспроизвести MP4. Проверьте кодек или выберите другой фрагмент.");}return true;});
   return p;
+ }
+ private void prefetch(final int request){
+  if(live&&client.noise==null||!live&&index+1>=clips.size())return;
+  final int target=live?0:index+1;
+  final long file=live?0:clips.get(target).file;
+  window.begin(target);
+  ahead=a.executor.submit(()->{
+   try{
+    byte[] bytes=live?client.liveClip(id,sub,auth):client.videoClip(id,file,0,auth);
+    if(Thread.currentThread().isInterrupted()){VideoWindow.wipe(bytes);return;}
+    a.handler.post(()->{
+     if(!current()||request!=epoch){VideoWindow.wipe(bytes);return;}
+     ahead=null;if(window.offer(target,bytes))advance();
+    });
+   }catch(Exception e){a.handler.post(()->{
+    if(!current()||request!=epoch)return;
+    ahead=null;window.clear();
+    if(e instanceof Api.Failure&&(((Api.Failure)e).status==401||((Api.Failure)e).status==403)){fail(e,request);return;}
+    if(waitingNext){waitingNext=false;if(live)openLive();else openClip(target,false);}
+   });}
+  });
+ }
+ private void advance(){
+  byte[] bytes=window.take();if(bytes==null)return;
+  cancelMedia();offsetMs=0;playingRequested=true;
+  if(!live){index++;chooser.setSelection(index);}
+  try{source=new BytesSource(bytes);MediaPlayer p=prepare(epoch);p.setDataSource(source);p.prepareAsync();}
+  catch(Exception ex){cancelMedia();info.setText("Невозможно открыть следующий фрагмент.");}
+ }
+ private void chooseTime(){
+  if(!current()||clips.isEmpty()){info.setText("Сначала выберите период с записями.");return;}
+  java.util.Calendar clock=java.util.Calendar.getInstance();
+  clock.setTimeInMillis(clips.get(Math.max(0,chooser.getSelectedItemPosition())).start*1000L);
+  android.app.TimePickerDialog picker=new android.app.TimePickerDialog(a,(view,hour,minute)->{
+   if(!current()||clips.isEmpty())return;
+   clock.set(java.util.Calendar.HOUR_OF_DAY,hour);clock.set(java.util.Calendar.MINUTE,minute);
+   clock.set(java.util.Calendar.SECOND,0);clock.set(java.util.Calendar.MILLISECOND,0);
+   long when=clock.getTimeInMillis()/1000L;
+   if(dayStart==0){
+    long end=endTime(),start=startTime(end);
+    if(when<start-59){clock.add(java.util.Calendar.DAY_OF_MONTH,1);when=clock.getTimeInMillis()/1000L;}
+    else if(when>end){clock.add(java.util.Calendar.DAY_OF_MONTH,-1);when=clock.getTimeInMillis()/1000L;}
+    if(when<start-59||when>end){info.setText("Выберите время внутри загруженного периода или укажите дату.");return;}
+   }
+   long[] ends=new long[clips.size()];
+   for(int i=0;i<ends.length;i++)ends[i]=clips.get(i).end;
+   int pos=VideoWindow.find(ends,when);
+   if(pos<0){info.setText("После выбранного времени в этом периоде нет записей.");return;}
+   openClip(pos,false,(int)Math.max(0,(when-clips.get(pos).start)*1000L));
+  },clock.get(java.util.Calendar.HOUR_OF_DAY),clock.get(java.util.Calendar.MINUTE),true);
+  secondary=picker;picker.setOnDismissListener(ignored->{if(secondary==picker)secondary=null;});picker.show();
  }
  private void updateProgress(){
   if(!current()||live||!ready||player==null||seek==null)return;
@@ -124,7 +193,7 @@ final class CameraVideo {
  }
  private void openLive(){
   if(!current()||!surfaceReady)return;
-  cancelMedia();if(client.noise!=null){
+  cancelMedia();liveStarted=android.os.SystemClock.elapsedRealtime();if(client.noise!=null){
    final int request=epoch;playingRequested=true;info.setText("Получение живого MP4 через Noise…");
    pending=a.executor.submit(()->{try{
     byte[] bytes=client.liveClip(id,sub,auth);
