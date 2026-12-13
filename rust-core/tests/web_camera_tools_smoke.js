@@ -10,16 +10,17 @@ const ctx=vm.createContext({
  $:id=>nodes[id],isAdmin:()=>ctx.activeUser.role==='admin',activeUser:{role:'admin'},
  archiveEpoch:1,videoTab:'archive',archiveWindow:{after:1000,before:2000},
  archiveSegments:[{start:1050,end:1400}],validVideoId:id=>/^[a-zA-Z0-9_-]+$/.test(id),clock:String,
- AbortController,URLSearchParams,fetch:(url,options)=>{requests.push([url,options]);return release?new Promise(r=>options.signal.addEventListener('abort',()=>r(response),{once:true})):response},
+ AbortController,DOMException,Blob,URLSearchParams,fetch:(url,options)=>{requests.push([url,options]);return release?new Promise(r=>options.signal.addEventListener('abort',()=>r(response),{once:true})):response},
  URL:{createObjectURL:()=> 'blob:test',revokeObjectURL:url=>revoked.push(url)},setTimeout:fn=>fn(),
  document:{body:{append(){}},createElement:()=>({click(){downloads.push([this.href,this.download])},remove(){}})}
 });
-vm.runInContext(section('let archiveClipRequest=null','function stopArchive()')
+vm.runInContext(section('async function boundedVideoBlob(', 'async function fetchCompatible(')+section('let archiveClipRequest=null','function stopArchive()')
  +section('function archiveClipRange(', "$('archiveFull').onclick")
  +section('function cameraDiscoveryMac(', "$('onvifDiscover').onclick"),ctx);
 async function main(){
  const call=()=>nodes.archiveClipExport.onclick();
- const good={ok:true,status:200,headers:{get:()=> 'video/mp4'},blob:async()=>({size:16})};
+ const reader=chunks=>({getReader(){return {async read(){return chunks.length?{done:false,value:chunks.shift()}:{done:true}},async cancel(){},releaseLock(){}}}});
+ const good={ok:true,status:200,headers:{get:k=>k.toLowerCase()==='content-type'?'video/mp4':null},get body(){return reader([new Uint8Array(16)])}};
  for(const bad of [0,61,1.5,NaN]){
   nodes.archiveClipSeconds.valueAsNumber=bad;await call();assert.match(nodes.archiveClipStatus.textContent,/1–60/);
  }
@@ -34,7 +35,9 @@ async function main(){
  assert.deepEqual(downloads,[['blob:test','camera-test_cam-1060-1120.mp4']]);assert.deepEqual(revoked,['blob:test']);
  response={ok:false,status:403};await call();assert.match(nodes.archiveClipStatus.textContent,/Нет доступа/);
  response={...good,headers:{get:()=> 'text/html'}};await call();assert.match(nodes.archiveClipStatus.textContent,/Не удалось/);
- response={...good,blob:async()=>({size:0})};await call();assert.match(nodes.archiveClipStatus.textContent,/пустой/);
+ response={...good,body:reader([])};await call();assert.match(nodes.archiveClipStatus.textContent,/Неполный/);
+ response={...good,headers:{get:k=>k.toLowerCase()==='content-type'?'video/mp4':'16777217'}};await call();assert.match(nodes.archiveClipStatus.textContent,/размер/);
+ await assert.rejects(ctx.boundedVideoBlob({...good,body:reader([new Uint8Array(9)])},8,new AbortController().signal),/слишком большой/);
  response=good;release=true;const pending=call();assert.equal(nodes.archiveClipExport.disabled,true);
  ctx.cancelArchiveClip();await pending;
  assert.equal(requests.at(-1)[1].signal.aborted,true);
@@ -85,13 +88,15 @@ async function main(){
  vm.runInContext(section('function formatDetectionStatus(', 'async function frigateCheck(')+section('function cameraRegistryCard(', 'async function cameraList('),ctx);
  const diagnostic=ctx.cameraDiagnosticCard({id:'cam_internal',state:'receiving',fps:5,detection:{enabled:false},go2rtc:{main:{state:'negotiated',codecs:['H264']}}},'Front',ctx.activeUser);
  assert.deepEqual(captions(diagnostic),['Front','Видео поступает','Посмотреть кадр','']);
- const detail=diagnostic.children[3];assert.equal(detail.tag,'details');assert.notEqual(detail.open,true);assert.ok(captions(detail).includes('ID: cam_internal'));assert.ok(captions(detail).includes('5 FPS'));
+ const detail=diagnostic.children[3];assert.equal(detail.tag,'details');assert.notEqual(detail.open,true);assert.ok(captions(detail).includes('ID: cam_internal'));assert.ok(captions(detail).includes('5 FPS'));assert.ok(captions(detail).some(x=>x.includes('Детекция выключена')));
  const registry={id:'cam_internal',name:'Front',address:'192.168.1.2',port:554,enabled:true,pending:false,archived:false,revision:2};
  const compact=ctx.cameraRegistryCard(registry,ctx.activeUser);
  assert.deepEqual(captions(compact),['Front','Включена','Настройки','']);
  assert.ok(captions(compact.children[3]).includes('192.168.1.2:554'));
  assert.ok(captions(compact.children[3]).includes('Убрать из активных'));
  assert.ok(captions(compact.children[3]).includes('Передать настройки Frigate'));
+ const ptz=ctx.cameraRegistryCard({...registry,transport:'rtsp_tcp'},ctx.activeUser,true);assert.ok(captions(ptz).includes('PTZ · управление'));
+ assert.ok(!captions(ctx.cameraRegistryCard({...registry,transport:'rtsp_tcp',pending:true},ctx.activeUser,true)).includes('PTZ · управление'));
  const pendingCard=ctx.cameraRegistryCard({...registry,pending:true},ctx.activeUser);
  assert.ok(captions(pendingCard).includes('Передать настройки Frigate'));
  assert.ok(captions(pendingCard).includes('Включена · Не применено'));

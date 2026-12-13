@@ -43,6 +43,7 @@ def catalogue(binary):
         Test("verify_streams_api", (py, TESTS+"verify_streams_api_smoke.py", core, UI), 150, True, True),
         Test("camera_path", (py, TESTS+"camera_path_smoke.py", core, UI), 240, True),
         Test("video_api", (py, TESTS+"video_api_smoke.py", core, UI), 240, True),
+        Test("ptz_api", (py, TESTS+"ptz_api_smoke.py", core, UI), 150, True, True),
         Test("device_order", (py, TESTS+"device_order_smoke.py", core, UI), 300, True),
         Test("github_update", (py, TESTS+"github_update_smoke.py", core), 120),
         Test("backup_control", ("bash", "deploy/test-backup.sh")),
@@ -65,7 +66,7 @@ def select(args, quick, fixtures):
     if args.suite == "web":
         return quick
     if args.suite == "camera":
-        return quick + fixtures[:4]
+        return quick + fixtures[:5]
     if args.suite == "fixtures":
         return quick + fixtures
     # Conservative selection: no baseline, any unknown/core/deploy/CI change,

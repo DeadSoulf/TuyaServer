@@ -39,6 +39,36 @@ final class Api {
    try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;long end=System.nanoTime()+10_000_000_000L;while((n=in.read(b))!=-1){if(out.size()+n>2*1024*1024||System.nanoTime()>end)throw new IOException("Image limit");out.write(b,0,n);}byte[] data=out.toByteArray();if(data.length<4||(data[0]&255)!=255||(data[1]&255)!=216||(data[data.length-2]&255)!=255||(data[data.length-1]&255)!=217)throw new IOException("Image format");return data;}
   }finally{c.disconnect();}
  }
+ // Archive files are bounded for both authenticated transports. No external
+ // media URLs, redirects, cookies, or unencrypted fallback.
+ byte[] videoClip(String id,long start,long end,String token)throws Exception{
+  if(!id.matches("cam_[0-9a-f]{32}")||start<946684800L||token==null||end!=0&&(end<=start||end-start>60))throw new IllegalArgumentException("Invalid clip");
+  String path="/api/v1/video/"+id+(end==0?"/segment/"+start:"/export?after="+start+"&before="+end);
+  final int max=4*1024*1024;
+  byte[] data;
+  if(noise!=null){
+   NoiseTransport.Reply r=NoiseTransport.request(base,noise,path,token,null,max);
+   if(r.status!=200)throw new Failure(r.status);
+   if(!r.type.split(";")[0].trim().equalsIgnoreCase("video/mp4"))throw new IOException("Invalid video type");
+   data=r.body;
+  }else{
+   HttpsURLConnection c=(HttpsURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
+   try{
+    c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(20000);c.setUseCaches(false);
+    c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","video/mp4");
+    int status=c.getResponseCode();if(status!=200)throw new Failure(status);
+    String type=c.getContentType();if(type==null||!type.split(";")[0].trim().equalsIgnoreCase("video/mp4"))throw new IOException("Invalid video type");
+    int length=c.getContentLength();if(length>max||length==0)throw new IOException("Video limit");
+    try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+     byte[] b=new byte[8192];int n;long deadline=System.nanoTime()+25_000_000_000L;
+     while((n=in.read(b))!=-1){if(Thread.currentThread().isInterrupted()||out.size()+n>max||System.nanoTime()>deadline)throw new IOException("Video limit");out.write(b,0,n);}
+     data=out.toByteArray();if(length>=0&&data.length!=length)throw new IOException("Incomplete video");
+    }
+   }finally{c.disconnect();}
+  }
+  if(data.length<16||data.length>max||data[4]!='f'||data[5]!='t'||data[6]!='y'||data[7]!='p')throw new IOException("Invalid MP4");
+  return data;
+ }
  private JSONObject request(String path,String token,JSONObject body)throws Exception {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   if(noise!=null){

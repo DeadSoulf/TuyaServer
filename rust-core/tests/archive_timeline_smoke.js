@@ -2,7 +2,7 @@
 // Synthetic timeline regression (TS-12); no backend, cameras or recordings.
 function runArchiveTimelineChecks(html,equal){
  const slice=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i+1);if(i<0||j<0)throw Error('Missing '+a);return html.slice(i,j)};
- const source=slice('function localDate(','function clock(')+slice('function setArchiveView(','async function prepareArchive(');
+ const source=slice('function localDate(','function clock(')+slice('function setArchiveView(','let archiveEventRequest=');
  const paint={clearRect(){},fillRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){}};
  const nodes={archiveDate:{value:'2026-03-29'},archiveZoom:{value:'1'},archiveCursor:{value:0,disabled:true},
   archiveTimeline:{width:800,height:24,getContext(){return paint}},

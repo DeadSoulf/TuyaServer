@@ -1,4 +1,4 @@
-//! Read-only ONVIF Media1 discovery. No redirects, arbitrary hosts or URI credentials.
+//! ONVIF Media1 discovery and opt-in, bounded, exact-profile RelativeMove. No redirects or arbitrary endpoints.
 use super::*;
 use base64ct::{Base64,Encoding};
 use std::{io::Read,time::{Duration,Instant},net::Ipv4Addr,sync::Mutex};
@@ -74,6 +74,92 @@ fn ptz_options(raw:&str)->Option<Value>{
  let pan=spaces.children().filter(|n|n.has_tag_name((TT,"ContinuousPanTiltVelocitySpace"))).any(|s|text_of(s,TT,"URI")==Some("http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace")&&range(s,"XRange")&&range(s,"YRange"));
  let zoom=spaces.children().filter(|n|n.has_tag_name((TT,"ContinuousZoomVelocitySpace"))).any(|s|text_of(s,TT,"URI")==Some("http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace")&&range(s,"XRange"));
  Some(json!({"configuration_present":true,"continuous_pan_tilt":pan,"continuous_zoom":zoom,"control_available":false}))
+}
+#[derive(Deserialize,zeroize::ZeroizeOnDrop)]#[serde(deny_unknown_fields)]
+pub(super) struct PtzMove{id:String,revision:i64,onvif_port:u16,username:String,password:String,direction:String,confirmed:bool}
+static PTZ_MOVE:Mutex<Option<Instant>>=Mutex::new(None);
+pub(super) fn ptz_enabled(app:&App)->bool{app.production&&app.admin_write&&app.writes_allowed()&&std::env::var("TUYA_CAMERA_PTZ").as_deref()==Ok("1")}
+fn relative_translation(direction:&str)->Option<(&'static str,&'static str)>{
+ Some(match direction{
+  "left"=>("pan",r#"<tt:PanTilt x="-0.1" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"/>"#),
+  "right"=>("pan",r#"<tt:PanTilt x="0.1" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"/>"#),
+  "up"=>("pan",r#"<tt:PanTilt x="0" y="0.1" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"/>"#),
+  "down"=>("pan",r#"<tt:PanTilt x="0" y="-0.1" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"/>"#),
+  "zoom_in"=>("zoom",r#"<tt:Zoom x="0.1" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace"/>"#),
+  "zoom_out"=>("zoom",r#"<tt:Zoom x="-0.1" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace"/>"#),
+  _=>return None
+ })
+}
+fn relative_supported(raw:&str,kind:&str)->bool{
+ let Some(d)=parse(raw).ok()else{return false};
+ let Some(options)=body(&d,PTZ,"GetConfigurationOptionsResponse").and_then(|n|n.children().find(|n|n.has_tag_name((PTZ,"PTZConfigurationOptions")))).and_then(|n|n.children().find(|n|n.has_tag_name((TT,"Spaces"))))else{return false};
+ let range=|node:roxmltree::Node<'_, '_>,name:&str|node.children().find(|n|n.has_tag_name((TT,name))).is_some_and(|n|{
+  matches!((text_of(n,TT,"Min").and_then(|s|s.parse::<f64>().ok()),text_of(n,TT,"Max").and_then(|s|s.parse::<f64>().ok())),(Some(a),Some(b)) if a.is_finite()&&b.is_finite()&&a>=-1.0&&b<=1.0&&a<=-0.1&&b>=0.1)
+ });
+ let (tag,uri)=if kind=="pan"{("RelativePanTiltTranslationSpace","http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace")}else if kind=="zoom"{("RelativeZoomTranslationSpace","http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace")}else{return false};
+ options.children().filter(|n|n.has_tag_name((TT,tag))).any(|n|text_of(n,TT,"URI")==Some(uri)&&range(n,"XRange")&&(kind=="zoom"||range(n,"YRange")))
+}
+// One non-retried WS-Security request. A timeout/unknown reply is never
+// interpreted as a rejected command: the operator must visually check first.
+fn relative_once(c:&reqwest::blocking::Client,endpoint:&str,p:&Probe,profile:&str,translation:&str,end:Instant)->anyhow::Result<()>{
+ let left=end.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));if left.is_zero(){anyhow::bail!("deadline")}
+ let mut nonce=[0u8;16];getrandom::getrandom(&mut nonce).map_err(|_|anyhow::anyhow!("random unavailable"))?;
+ let created=jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+ let mut hash=ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);hash.update(&nonce);hash.update(created.as_bytes());hash.update(p.password.as_bytes());
+ let envelope=zeroize::Zeroizing::new(format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:m="{PTZ}" xmlns:tt="{TT}" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><s:Header><wsse:Security s:mustUnderstand="1"><wsse:UsernameToken><wsse:Username>{}</wsse:Username><wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</wsse:Password><wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</wsse:Nonce><wsu:Created>{}</wsu:Created></wsse:UsernameToken></wsse:Security></s:Header><s:Body><m:RelativeMove><m:ProfileToken>{}</m:ProfileToken><m:Translation>{translation}</m:Translation></m:RelativeMove></s:Body></s:Envelope>"#,esc(&p.username),Base64::encode_string(hash.finish().as_ref()),Base64::encode_string(&nonce),created,esc(profile)));
+ let r=c.post(endpoint).timeout(left).header("Content-Type",format!("application/soap+xml; charset=utf-8; action=\"{PTZ}/RelativeMove\"")).body(envelope.as_bytes().to_vec()).send().map_err(|_|anyhow::anyhow!("move response unknown"))?;
+ if !r.status().is_success(){anyhow::bail!("move response unknown")}
+ let mut raw=zeroize::Zeroizing::new(String::new());r.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("oversized XML")}
+ let d=parse(&raw)?;if body(&d,PTZ,"RelativeMoveResponse").is_none(){anyhow::bail!("move response unknown")}Ok(())
+}
+pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+ if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
+ let (kind,translation)=relative_translation(&b.direction).ok_or_else(super::invalid)?;
+ if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.is_empty()||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}
+ let row=super::get_row(db,&b.id).map_err(internal)?.filter(|r|r.revision==b.revision&&r.saved_revision==r.revision&&r.enabled&&!r.archived&&r.transport.starts_with("rtsp_")).ok_or_else(super::conflict)?;
+ let nets=super::super::registry::networks().map_err(|_|super::invalid())?;
+ if !super::address_ok(&row.address,&nets){return Err(super::invalid())}
+ let expected=super::resolve_path(app,&row.address,row.port,&row.main_path)?;
+ let p=Probe{address:row.address.clone(),onvif_port:b.onvif_port,username:b.username.clone(),password:b.password.clone()};
+ let ip=p.address.parse::<Ipv4Addr>().map_err(|_|super::invalid())?;
+ let mut lock=PTZ_MOVE.try_lock().map_err(|_|super::conflict())?;
+ if lock.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return Err(super::conflict())}
+ *lock=Some(Instant::now());
+ let _=rustls::crypto::ring::default_provider().install_default();
+ let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build().map_err(internal)?;
+ let end=Instant::now()+Duration::from_secs(25);
+ let device=format!("http://{ip}:{}/onvif/device_service",p.onvif_port);
+ let unsupported=||ApiError(StatusCode::CONFLICT,"PTZ не подтверждён для точного профиля и относительного перемещения");
+ let cap=soap(&c,&device,DEV,"GetCapabilities","<m:Category>All</m:Category>",&p,end).map_err(|_|unsupported())?;
+ let media=safe_service(&cap,ip,p.onvif_port,"Media").ok_or_else(unsupported)?;
+ let ptz=safe_service(&cap,ip,p.onvif_port,"PTZ").ok_or_else(unsupported)?;
+ let raw=soap(&c,&media,MEDIA,"GetProfiles","",&p,end).map_err(|_|unsupported())?;
+ let prof=profiles(&raw).map_err(|_|unsupported())?;
+ let document=parse(&raw).map_err(|_|unsupported())?;
+ let count=body(&document,MEDIA,"GetProfilesResponse").ok_or_else(unsupported)?.children().filter(|n|n.has_tag_name((MEDIA,"Profiles"))).count();
+ if prof.is_empty()||prof.len()>8||count!=prof.len(){return Err(unsupported())}
+ let mut matched=vec![];
+ for pr in &prof{
+  let content=format!("<m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup><m:ProfileToken>{}</m:ProfileToken>",esc(&pr.token));
+  let raw=soap(&c,&media,MEDIA,"GetStreamUri",&content,&p,end).map_err(|_|unsupported())?;
+  let (port,path)=rtsp(&raw,ip).ok_or_else(unsupported)?;
+  if port==row.port&&path==expected.as_str(){matched.push(pr)}
+ }
+ if matched.len()!=1{return Err(unsupported())}
+ let pr=matched[0];if pr.source.is_empty(){return Err(unsupported())}let config=pr.ptz.as_deref().ok_or_else(unsupported)?;
+ let raw=soap(&c,&ptz,PTZ,"GetConfigurationOptions",&format!("<m:ConfigurationToken>{}</m:ConfigurationToken>",esc(config)),&p,end).map_err(|_|unsupported())?;
+ if !relative_supported(&raw,kind){return Err(unsupported())}
+ // Serial camera writes cannot race the final revision check or the move.
+ let _serial=app.camera_write_guard()?;
+ let _camera_lock=super::LOCK.try_lock().map_err(|_|super::conflict())?;
+ if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
+ let current=super::get_row(db,&b.id).map_err(internal)?.ok_or_else(super::conflict)?;
+ if current.revision!=row.revision||current.saved_revision!=row.saved_revision||!current.enabled||current.archived||current.address!=row.address||current.main_path!=row.main_path{return Err(super::conflict())}
+ let result=relative_once(&c,&ptz,&p,&pr.token,translation,end);
+ *lock=Some(Instant::now());
+ if result.is_err(){return Err(ApiError(StatusCode::BAD_GATEWAY,"Результат PTZ неизвестен. Проверьте положение камеры, не повторяйте команду автоматически."))}
+ if !authorized()?{return Err(super::denied())}
+ Ok(Json(json!({"acknowledged":true,"position_verified":false,"relative_step":0.1})))
 }
 fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
  let d=parse(raw)?;let n=body(&d,MEDIA,"GetProfilesResponse").ok_or_else(||anyhow::anyhow!("no profiles response"))?;
@@ -170,6 +256,12 @@ pub(in crate::http) fn probe_in(app:&App,p:Probe,authorized:impl Fn()->std::resu
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn relative_ptz_is_bounded_and_requires_advertised_space(){
+  for d in ["left","right","up","down","zoom_in","zoom_out"]{let (k,x)=relative_translation(d).unwrap();assert!(matches!(k,"pan"|"zoom"));assert!(x.contains("0.1")&&!x.contains("ContinuousMove"))}
+  assert!(relative_translation("stop; arbitrary").is_none());
+  let xml=format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:p="{PTZ}" xmlns:t="{TT}"><s:Body><p:GetConfigurationOptionsResponse><p:PTZConfigurationOptions><t:Spaces><t:RelativeZoomTranslationSpace><t:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</t:URI><t:XRange><t:Min>-1</t:Min><t:Max>1</t:Max></t:XRange></t:RelativeZoomTranslationSpace></t:Spaces></p:PTZConfigurationOptions></p:GetConfigurationOptionsResponse></s:Body></s:Envelope>"#);
+  assert!(relative_supported(&xml,"zoom"));assert!(!relative_supported(&xml,"pan"));assert!(!relative_supported(&xml.replace("<t:Max>1</t:Max>","<t:Max>0.05</t:Max>"),"zoom"));
+ }
  #[test]fn ptz_capability_only(){
   let r=|min:&str,max:&str|format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:p="{PTZ}" xmlns:t="{TT}"><s:Body><p:GetConfigurationOptionsResponse><p:PTZConfigurationOptions><t:Spaces><t:ContinuousPanTiltVelocitySpace><t:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</t:URI><t:XRange><t:Min>{min}</t:Min><t:Max>{max}</t:Max></t:XRange><t:YRange><t:Min>-1</t:Min><t:Max>1</t:Max></t:YRange></t:ContinuousPanTiltVelocitySpace></t:Spaces></p:PTZConfigurationOptions></p:GetConfigurationOptionsResponse></s:Body></s:Envelope>"#);
   assert_eq!(ptz_options(&r("-1","1")).unwrap()["continuous_pan_tilt"],true);

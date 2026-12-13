@@ -154,7 +154,7 @@ pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiRe
  }
  Ok(Json(result))
 }
-pub(in crate::http) fn read_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount)->ApiResult{if !app.production{return Err(denied())}list(c)}
+pub(in crate::http) fn read_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount)->ApiResult{if !app.production{return Err(denied())}let mut value=list(c)?.0;value["ptz_control_enabled"]=json!(streams::ptz_enabled(app));Ok(Json(value))}
 fn new_id()->std::result::Result<String,ApiError>{let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(internal)?;Ok(format!("cam_{}",hex::encode(b)))}
 pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,mut b:Save)->ApiResult{
  if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
@@ -281,6 +281,13 @@ async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiR
 async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|archive_in(app,c,u,b)).await}
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
 async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
+static PTZ_CONTROL:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+async fn web_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{
+ post_header(&h)?;
+ let _=work(app.clone(),{let h=h.clone();move|a,db|{if !streams::ptz_enabled(a)||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}}).await?;
+ let permit=PTZ_CONTROL.try_acquire().map_err(|_|conflict())?;
+ tokio::task::spawn_blocking(move||{let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();streams::ptz_move_in(&app,c,b,||Ok(principal(&app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await.map_err(internal)?
+}
 async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 // Fixed vendor path hints; never discover credentials or initiate a connection.
 fn vendor_presets()->Value{json!({"presets":[
@@ -303,7 +310,7 @@ async fn web_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Json<ve
  }).await.map_err(internal)?;
  drop(permit);result
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/verify-streams",post(web_verify_streams)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/verify-streams",post(web_verify_streams)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras/ptz",post(web_ptz)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn discovery_marks_registry_matches_without_secrets_or_collapsing_channels(){

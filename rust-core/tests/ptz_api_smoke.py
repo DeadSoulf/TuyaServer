@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Synthetic ONVIF fixture. Never contacts cameras or physical devices.
+A fresh nested network namespace is mandatory; CI may explicitly skip if unavailable."""
+import http.server,json,os,pathlib,socket,sqlite3,ssl,subprocess,sys,tempfile,threading,time,urllib.error,urllib.request,xml.etree.ElementTree as ET
+binary,ui=map(lambda x:pathlib.Path(x).resolve(),sys.argv[1:3])
+if os.environ.get("TS_PTZ_TEST_NAMESPACE")!="1":
+    env=os.environ.copy();env["TS_PTZ_TEST_NAMESPACE"]="1";env["TS_PTZ_PARENT_NS"]=os.readlink("/proc/self/ns/net")
+    if subprocess.run(["/usr/bin/unshare","-Urn","true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+        if "--skip-if-unavailable" in sys.argv:
+            print("SKIP: isolated PTZ namespace unavailable");sys.exit(0)
+        raise RuntimeError("namespace unavailable")
+    subprocess.run(["/usr/bin/unshare","-Urn",sys.executable,str(pathlib.Path(__file__).resolve()),str(binary),str(ui)],env=env,check=True);sys.exit(0)
+assert os.readlink("/proc/self/ns/net")!=os.environ.get("TS_PTZ_PARENT_NS")
+subprocess.run(["/usr/sbin/ip","link","set","lo","up"],check=True)
+subprocess.run(["/usr/sbin/ip","addr","add","192.168.100.10/32","dev","lo"],check=True)
+SOAP="http://www.w3.org/2003/05/soap-envelope";DEV="http://www.onvif.org/ver10/device/wsdl";MEDIA="http://www.onvif.org/ver10/media/wsdl";PTZ="http://www.onvif.org/ver20/ptz/wsdl";TT="http://www.onvif.org/ver10/schema"
+moves=[];wrong_profile=False;fail_move=False
+class Fixture(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n=int(self.headers.get("Content-Length","0"));assert 0<n<=262144
+        root=ET.fromstring(self.rfile.read(n));op=list(root.find("{"+SOAP+"}Body"))[0];name=op.tag.split("}")[-1]
+        ip=f"http://192.168.100.10:{self.server.server_port}"
+        if name=="GetCapabilities":
+            ns=DEV;body=f"<m:Capabilities><tt:Media><tt:XAddr>{ip}/media</tt:XAddr></tt:Media><tt:PTZ><tt:XAddr>{ip}/ptz</tt:XAddr></tt:PTZ></m:Capabilities>"
+        elif name=="GetProfiles":
+            ns=MEDIA;body='<m:Profiles token="profile-one"><tt:VideoSourceConfiguration><tt:SourceToken>source-one</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>480</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration><tt:PTZConfiguration token="ptz-one"/></m:Profiles>'
+        elif name=="GetStreamUri":
+            ns=MEDIA;body=f'<m:MediaUri><tt:Uri>rtsp://192.168.100.10:554/{("wrong" if wrong_profile else "fixture")}</tt:Uri></m:MediaUri>'
+        elif name=="GetConfigurationOptions":
+            ns=PTZ;body='<m:PTZConfigurationOptions><tt:Spaces><tt:RelativePanTiltTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange></tt:RelativePanTiltTranslationSpace></tt:Spaces></m:PTZConfigurationOptions>'
+        elif name=="RelativeMove":
+            assert self.path=="/ptz"
+            assert op.find("{"+PTZ+"}ProfileToken").text=="profile-one"
+            tr=op.find("{"+PTZ+"}Translation").find("{"+TT+"}PanTilt")
+            assert tr.attrib["x"]=="-0.1" and tr.attrib["y"]=="0"
+            assert root.find("{"+SOAP+"}Header") is not None
+            moves.append(name)
+            if fail_move:self.send_error(500);return
+            ns=PTZ;body=""
+        else:self.send_error(404);return
+        raw=f'<s:Envelope xmlns:s="{SOAP}" xmlns:m="{ns}" xmlns:tt="{TT}"><s:Body><m:{name}Response>{body}</m:{name}Response></s:Body></s:Envelope>'.encode()
+        self.send_response(200);self.send_header("Content-Type","application/soap+xml");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+    def log_message(self,*args):pass
+fixture=http.server.ThreadingHTTPServer(("192.168.100.10",0),Fixture)
+threading.Thread(target=fixture.serve_forever,daemon=True).start()
+try:
+    with tempfile.TemporaryDirectory(prefix="tuya-ptz-fixture-") as td:
+        p=pathlib.Path(td);data=p/"data";data.mkdir(mode=0o700)
+        password=subprocess.check_output([str(binary),"init",str(data)],text=True).strip()
+        cert=p/"cert.pem";key=p/"key.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        with socket.socket() as sock:sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        url=f"https://127.0.0.1:{port}";ctx=ssl.create_default_context(cafile=str(cert))
+        env={"PATH":"/usr/bin:/bin","TUYA_RUST_PRODUCTION":"1","TUYA_RUST_COMBINED":"1","TUYA_RUST_COMBINED_WRITE":"1","TUYA_PREVIEW_ADMIN_WRITE":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_BIND_IPV4":"127.0.0.1","TUYA_RUST_HTTPS_HOSTS":"fixture.invalid","TUYA_NETWORKS":"192.168.100.0/24","TUYA_CAMERA_PTZ":"1"}
+        with (p/"log").open("w") as log:
+            proc=subprocess.Popen([str(binary),"serve-production",str(data/"tuyaserver.sqlite3"),str(port),str(cert),str(key),str(data/"master.key"),"--exclusive"],env=env,stdout=log,stderr=log)
+            def req(path,body=None,cookie=None,status=200):
+                headers={}
+                if cookie:headers["Cookie"]=cookie
+                if body is not None:headers.update({"Content-Type":"application/json","Origin":url,"X-Tuya-Request":"1"})
+                q=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+                try:r=urllib.request.urlopen(q,context=ctx,timeout=40)
+                except urllib.error.HTTPError as e:r=e
+                with r:raw=r.read();assert r.status==status,(path,r.status,status,raw[:200]);return json.loads(raw),r.headers
+            try:
+                for _ in range(60):
+                    try:req("/api/health");break
+                    except OSError:time.sleep(.25)
+                else:raise RuntimeError("fixture failed")
+                cookie=req("/api/login",{"username":"admin","password":password})[1]["Set-Cookie"].split(";",1)[0]
+                saved=req("/api/cameras",{"id":"","revision":0,"name":"PTZ fixture","address":"192.168.100.10","port":554,"main_path":"/fixture","sub_path":"","username":"synthetic","password":"fixture","enabled":True,"mode":"off","days":1,"transport":"rtsp_tcp"},cookie)[0]
+                # Mark only this synthetic registry row applied; no Frigate involved.
+                with sqlite3.connect(data/"tuyaserver.sqlite3") as c:c.execute("UPDATE camera_registry SET saved_revision=revision WHERE id=?",(saved["id"],))
+                body={"id":saved["id"],"revision":saved["revision"],"onvif_port":fixture.server_port,"username":"synthetic","password":"fixture","direction":"left","confirmed":True}
+                req("/api/cameras/ptz",body,status=401)
+                req("/api/cameras/ptz",dict(body,confirmed=False),cookie,400)
+                req("/api/cameras/ptz",dict(body,revision=0),cookie,409)
+                wrong_profile=True;req("/api/cameras/ptz",body,cookie,409);assert moves==[]
+                time.sleep(3.1);wrong_profile=False
+                result=req("/api/cameras/ptz",body,cookie)[0];assert result["acknowledged"] and not result["position_verified"];assert len(moves)==1
+                req("/api/cameras/ptz",body,cookie,409);assert len(moves)==1
+                time.sleep(3.1);fail_move=True;req("/api/cameras/ptz",body,cookie,502);assert len(moves)==2
+                print("PTZ API PASS: isolated exact profile, opt-in, confirmation, revision, one finite step, cooldown, uncertain response not retried")
+            finally:
+                proc.terminate()
+                try:proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+finally:
+    fixture.shutdown();fixture.server_close()

@@ -12,18 +12,25 @@ static EXPORT:Semaphore=Semaphore::const_new(1);
 const MAX_EXPORT:usize=16*1024*1024;
 const MAX_EXPORT_SECONDS:i64=60;
 const MAX_SEGMENT:usize=64*1024*1024;
+// Noise v1 has a 5 MiB response ceiling. Leave room for its envelope.
+const MAX_MOBILE_CLIP:usize=4*1024*1024;
 fn unavailable()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Видеоданные недоступны")}
 fn invalid()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные параметры видео")}
 fn busy()->ApiError{ApiError(StatusCode::TOO_MANY_REQUESTS,"Лимит видеопотоков")}
 fn camera(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))}
 fn port()->std::result::Result<u16,ApiError>{std::env::var("TUYA_FRIGATE_PORT").ok().and_then(|v|v.parse().ok()).filter(|p:&u16|*p>=1024).ok_or_else(unavailable)}
 async fn authorize(app:Shared,h:HeaderMap,id:String,live:bool)->std::result::Result<(),ApiError>{
+ authorize_for(app,h,id,live,false).await
+}
+async fn authorize_for(app:Shared,h:HeaderMap,id:String,live:bool,mobile:bool)->std::result::Result<(),ApiError>{
  // Video uses the same auth/storage worker pool but waits briefly so a grid's
  // simultaneous requests do not spuriously reject all but two tiles.
  let permit=timeout(Duration::from_secs(2),app.workers.clone().acquire_owned()).await.map_err(|_|busy())?.map_err(internal)?;
  tokio::task::spawn_blocking(move||{
   let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;
-  if !app.production||principal(&app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
+  if !app.production{return Err(denied())}
+  let u=if mobile{app.sessions.principal(db.connection(),&token(&h)?).map_err(internal)?.ok_or_else(unauthorized)?}else{principal(&app,db.connection(),&h)?.ok_or_else(unauth)?};
+  if u.role!="admin"{return Err(denied())}
   let c=db.connection();
   let table:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0)).map_err(internal)?;
   if !table{return Err(ApiError(StatusCode::NOT_FOUND,"Камера не зарегистрирована"))}
@@ -54,9 +61,11 @@ fn timeline(raw:&Value,q:&Window)->Option<Value>{
  result.sort_by(|a,b|a["start"].as_f64().unwrap().total_cmp(&b["start"].as_f64().unwrap()));
  Some(json!({"segments":result}))
 }
-async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{
+async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{recordings_for(app,h,id,q,false).await}
+async fn mobile_recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{recordings_for(app,h,id,q,true).await}
+async fn recordings_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->ApiResult{
  if !camera(&id)||!valid_window(&q){return Err(invalid())}
- authorize(app.clone(),h.clone(),id.clone(),false).await?;let p=port()?;
+ authorize_for(app.clone(),h.clone(),id.clone(),false,mobile).await?;let p=port()?;
  let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
  let check_id=id.clone();let result=tokio::task::spawn_blocking(move||->ApiResult{
   let r=client()?.get(format!("http://127.0.0.1:{p}/api/{id}/recordings?after={}&before={}",q.after,q.before)).send().map_err(|_|unavailable())?;
@@ -66,7 +75,40 @@ async fn recordings(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<Strin
   let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
   timeline(&raw,&q).map(Json).ok_or_else(unavailable)
  }).await.map_err(internal)?;
- drop(permit);authorize(app,h,check_id,false).await?;result
+ drop(permit);authorize_for(app,h,check_id,false,mobile).await?;result
+}
+// Strict camera/window projection for Frigate object events. Motion intervals
+// remain in recordings(); absence of object events is not proof of no motion.
+fn object_events(raw:&Value,id:&str,q:&Window)->Option<Value>{
+ let rows=raw.as_array()?;if rows.len()>100{return None}
+ let mut events=Vec::new();
+ for e in rows{
+  if e["camera"].as_str()!=Some(id){continue}
+  let Some(start)=e["start_time"].as_f64().filter(|t|t.is_finite()&&*t>=q.after as f64&&*t<q.before as f64)else{continue};
+  let Some(label)=e["label"].as_str().filter(|s|!s.is_empty()&&s.len()<=64&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'))else{continue};
+  let end=e["end_time"].as_f64().filter(|t|t.is_finite()&&*t>=start&&*t<=jiff::Timestamp::now().as_second() as f64+60.0);
+  let score=e.pointer("/data/top_score").or_else(||e.get("top_score")).and_then(Value::as_f64).filter(|n|n.is_finite()&&*n>=0.0&&*n<=1.0);
+  events.push(json!({"start":start,"end":end,"label":label,"score":score,"recording":e["has_clip"].as_bool()}));
+ }
+ events.sort_by(|a,b|b["start"].as_f64().unwrap().total_cmp(&a["start"].as_f64().unwrap()));
+ Some(json!({"events":events,"limited":rows.len()==100,"read_only":true}))
+}
+async fn web_object_events(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{events_for(app,h,id,q,false).await}
+async fn mobile_object_events(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->ApiResult{events_for(app,h,id,q,true).await}
+async fn events_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->ApiResult{
+ if !camera(&id)||!valid_window(&q){return Err(invalid())}
+ authorize_for(app.clone(),h.clone(),id.clone(),false,mobile).await?;
+ let p=port()?;let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;let camera=id.clone();
+ let result=tokio::task::spawn_blocking(move||->ApiResult{
+  let _permit=permit;
+  let response=client()?.get(format!("http://127.0.0.1:{p}/api/events?camera={camera}&after={}&before={}&limit=100&include_thumbnails=0",q.after,q.before)).send().map_err(|_|unavailable())?;
+  if !response.status().is_success(){return Err(unavailable())}
+  let mut bytes=Vec::new();response.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
+  if bytes.len()>1024*1024{return Err(unavailable())}
+  let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
+  object_events(&raw,&camera,&q).map(Json).ok_or_else(unavailable)
+ }).await.map_err(internal)?;
+ authorize_for(app,h,id,false,mobile).await?;result
 }
 fn export_path(id:&str,q:&Window)->Option<String>{
  if !camera(id)||!valid_window(q)||q.before-q.after>MAX_EXPORT_SECONDS||q.before>jiff::Timestamp::now().as_second(){return None}
@@ -91,22 +133,25 @@ fn complete_mp4(data:&[u8])->bool{
  }
  ftyp&&moov&&mdat
 }
-async fn export(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->std::result::Result<Response,ApiError>{
+async fn export(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->std::result::Result<Response,ApiError>{export_for(app,h,id,q,false).await}
+async fn mobile_export(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<Window>)->std::result::Result<Response,ApiError>{export_for(app,h,id,q,true).await}
+async fn export_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->std::result::Result<Response,ApiError>{
+ let limit=if mobile{MAX_MOBILE_CLIP}else{MAX_EXPORT};
  let path=export_path(&id,&q).ok_or_else(invalid)?;
- authorize(app.clone(),h.clone(),id.clone(),false).await?;
+ authorize_for(app.clone(),h.clone(),id.clone(),false,mobile).await?;
  let p=port()?;let permit=EXPORT.try_acquire().map_err(|_|busy())?;
  let bytes=tokio::task::spawn_blocking(move||->std::result::Result<Vec<u8>,ApiError>{
   let _permit=permit;
   let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
   if r.status()==StatusCode::NOT_FOUND||r.status()==StatusCode::BAD_REQUEST{return Err(ApiError(StatusCode::NOT_FOUND,"Запись за указанный период не найдена"))}
   if r.status()!=StatusCode::OK||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
-  let expected=r.content_length();if expected.is_some_and(|n|n==0||n>MAX_EXPORT as u64){return Err(unavailable())}
-  let mut bytes=Vec::new();r.take(MAX_EXPORT as u64+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
-  if bytes.len()>MAX_EXPORT||expected.is_some_and(|n|n!=bytes.len() as u64)||!complete_mp4(&bytes){return Err(unavailable())}
+  let expected=r.content_length();if expected.is_some_and(|n|n==0||n>limit as u64){return Err(unavailable())}
+  let mut bytes=Vec::new();r.take(limit as u64+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
+  if bytes.len()>limit||expected.is_some_and(|n|n!=bytes.len() as u64)||!complete_mp4(&bytes){return Err(unavailable())}
   Ok(bytes)
  }).await.map_err(internal)??;
  let filename=format!("attachment; filename=\"{id}-{}-{}.mp4\"",q.after,q.before);
- authorize(app,h,id,false).await?;
+ authorize_for(app,h,id,false,mobile).await?;
  Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE,"video/mp4").header(header::CONTENT_DISPOSITION,filename).header(header::CACHE_CONTROL,"no-store").header(header::X_CONTENT_TYPE_OPTIONS,"nosniff").body(Body::from(bytes)).map_err(internal)
 }
 fn segment_path(id:&str,ts:i64)->Option<String>{
@@ -147,6 +192,24 @@ async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(St
  if let Some(v)=range{out=out.header(header::CONTENT_RANGE,v)}
  out.body(Body::from_stream(stream)).map_err(internal)
 }
+async fn mobile_segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
+ let path=segment_path(&id,ts).ok_or_else(invalid)?;
+ authorize_for(app.clone(),h.clone(),id.clone(),false,true).await?;
+ let p=port()?;let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
+ let bytes=tokio::task::spawn_blocking(move||->std::result::Result<Vec<u8>,ApiError>{
+  let _permit=permit;
+  let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
+  if r.status()==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
+  if r.status()!=StatusCode::OK||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+  let len=r.content_length().filter(|n|*n>0).ok_or_else(unavailable)?;
+  if len>MAX_MOBILE_CLIP as u64{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Фрагмент превышает 4 МиБ; выберите короткий клип"))}
+  let mut bytes=Vec::new();r.take(len+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
+  if bytes.len() as u64!=len||!complete_mp4(&bytes){return Err(unavailable())}
+  Ok(bytes)
+ }).await.map_err(internal)??;
+ authorize_for(app,h,id,false,true).await?;
+ Ok(([(header::CONTENT_TYPE,"video/mp4"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
+}
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn compatible_file(path:&str,p:u16)->std::result::Result<Vec<u8>,ApiError>{
@@ -169,7 +232,7 @@ fn compatible_file(path:&str,p:u16)->std::result::Result<Vec<u8>,ApiError>{
  let end=std::time::Instant::now()+Duration::from_secs(35);
  loop{match child.try_wait(){Ok(Some(status)) if status.success()=>break,Ok(Some(_))=>return Err(unavailable()),Ok(None) if std::time::Instant::now()<end=>std::thread::sleep(Duration::from_millis(100)),_=>{let _=child.kill();let _=child.wait();return Err(unavailable())}}}
  let size=fs::metadata(&output).map_err(|_|unavailable())?.len();if size<16||size>=16*1024*1024{return Err(unavailable())}
- let data=fs::read(output).map_err(|_|unavailable())?;if data.get(4..8)!=Some(b"ftyp"){return Err(unavailable())}Ok(data)
+ let data=fs::read(output).map_err(|_|unavailable())?;if !complete_mp4(&data){return Err(unavailable())}Ok(data)
 }
 async fn compatible(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
  let path=segment_path(&id,ts).ok_or_else(invalid)?;authorize(app.clone(),h.clone(),id.clone(),false).await?;
@@ -236,6 +299,66 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
+async fn mobile_live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>)->std::result::Result<Response,ApiError>{
+ if !camera(&id){return Err(invalid())}
+ // Native player can request the initial byte range. No random access in live.
+ if h.get(header::RANGE).is_some_and(|v|v!="bytes=0-"){return Err(ApiError(StatusCode::RANGE_NOT_SATISFIABLE,"Прямой эфир не поддерживает перемотку"))}
+ authorize_for(app.clone(),h.clone(),id.clone(),true,true).await?;
+ let p=port()?;let permit=LIVE.try_acquire().map_err(|_|busy())?;
+ let source=match q.stream{StreamChoice::Main=>id.clone(),StreamChoice::Sub=>{
+  let check=id.clone();
+  let _=work(app.clone(),move|_,db|{
+   let available:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND sub_path<>'' AND enabled=1 AND archived=0)",[check],|r|r.get(0)).map_err(internal)?;
+   if !available{return Err(ApiError(StatusCode::NOT_FOUND,"Дополнительный поток не настроен"))}Ok(Json(json!(true)))
+  }).await?;format!("{id}_sub")
+ }};
+ let config=WebSocketConfig::default().max_message_size(Some(4*1024*1024)).max_frame_size(Some(4*1024*1024));
+ let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={source}");
+ let (mut upstream,_)=timeout(Duration::from_secs(5),connect_async_with_config(endpoint,Some(config),false)).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
+ let codecs=if q.hevc{"hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033"}else{"avc1.640029,avc1.64002A,avc1.640033"};
+ timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(json!({"type":"mse","value":codecs}).to_string().into()))).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
+ // Confirm upstream MIME before sending headers; never forward arbitrary text.
+ let negotiate=async{
+  loop{match upstream.next().await{
+   Some(Ok(UpMessage::Text(t))) if t.len()<=1024=>{
+    let v:Value=serde_json::from_str(&t).map_err(|_|unavailable())?;
+    if v["type"]=="mse"&&v["value"].as_str().is_some_and(|m|m.len()<256&&m.starts_with("video/mp4;")&&(m.contains("avc1")||(q.hevc&&m.contains("hvc1")))){return Ok(())}
+    return Err(unavailable())
+   },
+   Some(Ok(UpMessage::Ping(b)))=>upstream.send(UpMessage::Pong(b)).await.map_err(|_|unavailable())?,
+   Some(Ok(UpMessage::Pong(_)))=>{},
+   _=>return Err(unavailable())
+  }}
+ };
+ timeout(Duration::from_secs(8),negotiate).await.map_err(|_|unavailable())??;
+ authorize_for(app.clone(),h.clone(),id.clone(),true,true).await?;
+ let deadline=Instant::now()+Duration::from_secs(300);
+ let stream=futures_util::stream::unfold(Some((upstream,permit,app,h,id,deadline,Instant::now(),true)),|state|async move{
+  let (mut up,permit,app,h,id,deadline,mut checked,mut first)=state?;
+  let result=async{
+   loop{
+    if Instant::now()>=deadline{return Ok(None)}
+    if checked.elapsed()>=Duration::from_secs(15){
+     authorize_for(app.clone(),h.clone(),id.clone(),true,true).await.map_err(|_|std::io::Error::other("video authorization ended"))?;checked=Instant::now();
+    }
+    let wait=deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(12));
+    match timeout(wait,up.next()).await{
+     Ok(Some(Ok(UpMessage::Binary(b)))) if !b.is_empty()&&b.len()<=4*1024*1024=>{
+      if checked.elapsed()>=Duration::from_secs(15){authorize_for(app.clone(),h.clone(),id.clone(),true,true).await.map_err(|_|std::io::Error::other("video authorization ended"))?;checked=Instant::now();}
+      if first{if b.get(4..8)!=Some(b"ftyp"){return Err(std::io::Error::other("missing MP4 initialization"))}first=false}
+      return Ok(Some(b))
+     },
+     Ok(Some(Ok(UpMessage::Ping(b))))=>{timeout(Duration::from_secs(3),up.send(UpMessage::Pong(b))).await.map_err(|_|std::io::Error::other("video timeout"))?.map_err(|_|std::io::Error::other("video upstream"))?;},
+     Ok(Some(Ok(UpMessage::Pong(_))))=>{},
+     Ok(None)|Ok(Some(Ok(UpMessage::Close(_))))=>return Ok(None),
+     _=>return Err(std::io::Error::other("video interrupted"))
+    }
+   }
+  }.await;
+  match result{Ok(Some(b))=>Some((Ok::<_,std::io::Error>(b),Some((up,permit,app,h,id,deadline,checked,first)))),Err(e)=>Some((Err(e),None)),Ok(None)=>None}
+ });
+ Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE,"video/mp4").header(header::CACHE_CONTROL,"no-store").header(header::X_CONTENT_TYPE_OPTIONS,"nosniff").body(Body::from_stream(stream)).map_err(internal)
+}
 fn archive_mount(root_dev:u64,archive_dev:u64,frigate_dev:u64,archive_dir:bool,frigate_dir:bool)->bool{
  archive_dir&&frigate_dir&&root_dev!=archive_dev&&archive_dev==frigate_dev
 }
@@ -255,9 +378,15 @@ async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
   Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":storage_warning(pct)})))
  }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/events",get(web_object_events)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible)).route("/api/v1/video/{id}/recordings",get(mobile_recordings)).route("/api/v1/video/{id}/events",get(mobile_object_events)).route("/api/v1/video/{id}/segment/{ts}",get(mobile_segment)).route("/api/v1/video/{id}/export",get(mobile_export)).route("/api/v1/video/{id}/live",get(mobile_live))}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn object_events_are_camera_bound_and_redacted(){
+  let q=Window{after:1577836800,before:1577836900};
+  let raw=json!([{"camera":"front","start_time":1577836810,"end_time":1577836820,"label":"person","data":{"top_score":0.87,"secret":"private"},"has_clip":true,"thumbnail":"private"},{"camera":"other","start_time":1577836810,"label":"person"},{"camera":"front","start_time":1577837000,"label":"person"},{"camera":"front","start_time":1577836810,"label":"http://private"}]);
+  let result=object_events(&raw,"front",&q).unwrap();assert_eq!(result["events"].as_array().unwrap().len(),1);
+  assert_eq!(result["events"][0]["label"],"person");assert!(!result.to_string().contains("private"));assert!(object_events(&json!(vec![json!({});101]),"front",&q).is_none());
+ }
  #[test]fn export_bounds_and_mp4(){
   let q=Window{after:1577836800,before:1577836860};
   assert_eq!(export_path("fixture_cam",&q).as_deref(),Some("api/fixture_cam/start/1577836800/end/1577836860/clip.mp4"));

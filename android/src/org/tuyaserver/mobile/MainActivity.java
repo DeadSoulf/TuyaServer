@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){if(snapshotPreview!=null)snapshotPreview.close();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onPause(){if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -650,7 +650,7 @@ public final class MainActivity extends Activity {
  void renderCameras(){
   if(!admin())return;
   LinearLayout tools=card("Видеонаблюдение");
-  caption(tools,"Кадры с ручным или автоматическим обновлением и проверка потоков. Прямой эфир и архив пока недоступны.");
+  caption(tools,"Онлайн-видео HTTPS, архив MP4, кадры и диагностика. Через Noise v1 доступны архив и кадры.");
   tools.addView(button("Найти камеры в сети",()->onvifDiscover()));
   tools.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));
   tools.addView(button("Диагностика Frigate",()->frigateCheck()));
@@ -664,13 +664,18 @@ public final class MainActivity extends Activity {
    LinearLayout c=card(row.optString("name","Камера"));shown++;deviceArt(c,"camera");
    String summary=!enabled?"Отключена":state==null?"Нет данных о видеопотоке":"receiving".equals(state.optString("state"))?"Видео поступает":"no_frames".equals(state.optString("state"))?"Нет кадров":"Состояние неизвестно";
    caption(c,summary+(row.optBoolean("pending")?" · Настройки не применены":""));
-   if(enabled&&state!=null){c.addView(button("Последний кадр",()->cameraFrame(id,row.optString("name","Камера"))));}
+   if(state!=null){JSONObject detection=state.optJSONObject("detection");if(detection!=null)caption(c,"Детекция объектов: "+(detection.isNull("enabled")?"нет данных":detection.optBoolean("enabled")?"включена":"выключена")+" · FPS "+(detection.isNull("fps")?"—":detection.optString("fps"))); }
+   caption(c,"Запись: "+("motion".equals(row.optString("mode"))?"по движению":"continuous".equals(row.optString("mode"))?"непрерывная":"отключена")+" · желаемая детекция объектов: "+(row.optBoolean("detect_objects")?"вкл.":"выкл."));
+   if(enabled&&state!=null){c.addView(button("Последний кадр",()->cameraFrame(id,row.optString("name","Камера"))));
+    if(api!=null&&api.noise==null){c.addView(button("Онлайн · основной",()->openCameraVideo(id,row.optString("name","Камера"),true,false)));if(row.optBoolean("has_substream"))c.addView(button("Онлайн · дополнительный",()->openCameraVideo(id,row.optString("name","Камера"),true,true)));}
+   }
+   c.addView(button("Видеоархив",()->openCameraVideo(id,row.optString("name","Камера"),false,false)));
    c.addView(button("Проверить видеопотоки",()->cameraVerifySaved(row)));
   }
   if(shown==0)caption(card("Камеры"),"Нет активных записей в реестре. Воспользуйтесь поиском или добавьте камеру в Web.");
  }
  AlertDialog cameraDialog;
- void closeCameraDialog(){if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
+ void closeCameraDialog(){if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
  String cameraDiscoveryLabel(JSONObject item){
   ArrayList<String> ways=new ArrayList<>();String protocol=item.optString("protocol");
   if(item.optBoolean("sadp")||"sadp".equals(protocol)){String kind=item.optString("device_kind");ways.add("SADP "+item.optString("model")+" · "+("ipc".equals(kind)?"IP-камера":"recorder".equals(kind)?"Регистратор":"intercom_or_access".equals(kind)?"Домофон / СКУД":"Тип не определён"));if(item.optInt("sdk_port")>0)ways.add("SDK "+item.optInt("sdk_port"));}
@@ -813,6 +818,11 @@ public final class MainActivity extends Activity {
   snapshotPreview.show();
  }
  CameraPreview snapshotPreview;
+ CameraVideo videoPreview;
+ void openCameraVideo(String id,String name,boolean live,boolean sub){
+  if(!admin()||token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
+  closeCameraDialog();videoPreview=new CameraVideo(this,id,name,live,sub);videoPreview.show();
+ }
  String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
  void renderYandex(){
   LinearLayout c=card("Дом с Алисой");

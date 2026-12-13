@@ -139,7 +139,7 @@
         "TS-06",
         "TS-12"
       ],
-      "evidence": "Предзагрузка следующего фрагмента реализована; измерить разрывы, seek и отмену. Исправлена отмена воспроизведения/предзагрузки при переходе после последнего фрагмента, ограничения выбранного дня и устаревшее ended; синтетическая JS-регрессия PASS. Браузерные замеры разрывов и физическая приёмка остаются."
+      "evidence": "Предзагрузка следующего фрагмента реализована; измерить разрывы, seek и отмену. Исправлена отмена воспроизведения/предзагрузки при переходе после последнего фрагмента, ограничения выбранного дня и устаревшее ended; синтетическая JS-регрессия PASS. Браузерные замеры разрывов и физическая приёмка остаются. 13.12 candidate 1.1.46: bounded next original/compatible MP4 prefetch and safe direct fallback. Web/fixture PASS; physical smoothness pending."
     },
     {
       "id": "TS-14",
@@ -150,7 +150,7 @@
       "depends_on": [
         "TS-06"
       ],
-      "evidence": "670aba0: bounded MP4 export API (до 60 с, 16 МиБ; Native Linux packages PASS, run 48788296213). В Web диапазон выбирается от отметки на шкале; оригинальный фрагмент скачивается отдельной кнопкой. Синтетический тест JS проверяет границы, успешную передачу файла, отказ в доступе и отмену. Реальные записи, браузерная приёмка и работа на сервере не подтверждены."
+      "evidence": "670aba0: bounded MP4 export API (до 60 с, 16 МиБ; Native Linux packages PASS, run 48788296213). В Web диапазон выбирается от отметки на шкале; оригинальный фрагмент скачивается отдельной кнопкой. Синтетический тест JS проверяет границы, успешную передачу файла, отказ в доступе и отмену. Реальные записи, браузерная приёмка и работа на сервере не подтверждены. 13.12 candidate 1.1.46: bounded streaming response validation, mobile bounded export/segment for in-app playback. Web/fixture PASS, physical export pending."
     },
     {
       "id": "TS-15",
@@ -161,7 +161,7 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки. 10bc52a: безопасная проекция enabled/detection_fps/process_fps/skipped_fps из Frigate. Не включает детекцию; CI и нагрузка/физическая приёмка не подтверждены. Web показывает состояние и доступные показатели; ноль отличается от отсутствующих данных. Включение/нагрузка не проверялись."
+      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки. 10bc52a: безопасная проекция enabled/detection_fps/process_fps/skipped_fps из Frigate. Не включает детекцию; CI и нагрузка/физическая приёмка не подтверждены. Web показывает состояние и доступные показатели; ноль отличается от отсутствующих данных. Включение/нагрузка не проверялись. 13.12 candidate 1.1.46: camera/window filtered Frigate object events API and Web/Android navigation to recordings. Synthetic PASS; actual motion/object accuracy and zones pending."
     },
     {
       "id": "TS-16",
@@ -172,7 +172,7 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены."
+      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены. 13.12 candidate 1.1.46: opt-in, explicit confirmed single RelativeMove for unique exact RTSP ONVIF profile, WS-Security; isolated synthetic PTZ API PASS. Default off; physical tests and other PTZ modes pending."
     },
     {
       "id": "TS-17",
@@ -217,7 +217,7 @@
         "TS-06",
         "TS-07"
       ],
-      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты. 13.12: APK 0.5.35 опубликован, приёмка устройства открыта."
+      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты. 13.12: APK 0.5.35 опубликован, приёмка устройства открыта. 13.12 candidate Android 0.5.36/Core 1.1.46: HTTPS native fMP4 live endpoint and bounded MP4 archive through HTTPS/Noise, date/seek/next/events. Synthetic API and FFmpeg decode PASS. Android build/device and Noise live pending."
     },
     {
       "id": "TS-21",

@@ -6,11 +6,17 @@ import base64,hashlib,http.server,json,os,pathlib,socket,sqlite3,ssl,struct,subp
 binary,ui=map(lambda p:pathlib.Path(p).resolve(),sys.argv[1:3])
 camera="fixture_cam"
 now=int(time.time())-60
-segment=b"\x00\x00\x00\x18ftyp"+b"0"*1016
-sub_segment=b"\x00\x00\x00\x18ftyp"+b"1"*1016
+def synthetic_fmp4(source):
+    data=subprocess.check_output(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-f","lavfi","-i",source,"-t","2","-an","-threads","1","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p","-g","5","-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1"],timeout=15)
+    assert 100<len(data)<65536 and data[4:8]==b"ftyp"
+    return data
+segment=synthetic_fmp4("testsrc2=size=160x90:rate=5")
+sub_segment=synthetic_fmp4("color=c=blue:size=160x90:rate=5")
+assert segment!=sub_segment
 def box(kind,data):
     return struct.pack("!I",8+len(data))+kind+data
 clip=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x")
+arch_segment=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x"*1024)
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     def reply(self,code,body,content_type="application/json",headers=None):
@@ -18,7 +24,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers();self.wfile.write(body)
     def do_GET(self):
-        if self.path.startswith(f"/api/{camera}/recordings?"):
+        if self.path.startswith("/api/events?"):
+            self.reply(200,json.dumps([{"camera":camera,"label":"person","start_time":now,"end_time":now+10,"data":{"top_score":0.8,"secret":"private"},"has_clip":True},{"camera":"other","label":"person","start_time":now}]).encode())
+        elif self.path.startswith(f"/api/{camera}/recordings?"):
             self.reply(200,json.dumps([{"start_time":now,"end_time":now+10,"motion":3,"path":"/secret"}]).encode())
         elif self.path==f"/api/{camera}/start/{now}/end/{now+10}/clip.mp4":
             self.reply(200,clip,"video/mp4")
@@ -28,8 +36,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.reply(302,b"",headers={"Location":"http://127.0.0.1:1/"})
         elif self.path.startswith("/recordings/") and self.path.endswith(f"/{camera}/{time.strftime('%M.%S',time.gmtime(now))}.mp4"):
             if self.headers.get("Range")=="bytes=0-99":
-                self.reply(206,segment[:100],"video/mp4",{"Content-Range":f"bytes 0-99/{len(segment)}"})
-            else:self.reply(200,segment,"video/mp4")
+                self.reply(206,arch_segment[:100],"video/mp4",{"Content-Range":f"bytes 0-99/{len(arch_segment)}"})
+            else:self.reply(200,arch_segment,"video/mp4")
         elif self.path in (f"/live/mse/api/ws?src={camera}",f"/live/mse/api/ws?src={camera}_sub") and self.headers.get("Upgrade","").lower()=="websocket":
             key=self.headers["Sec-WebSocket-Key"]
             accept=base64.b64encode(hashlib.sha1((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -37,7 +45,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(5);opcode,data=read_frame(self.rfile);assert opcode==1
             assert json.loads(data)["type"]=="mse"
             self.wfile.write(frame(1,b'{"type":"mse","value":"video/mp4; codecs=\\"avc1.640029\\""}'))
-            self.wfile.write(frame(2,sub_segment if self.path.endswith("_sub") else segment));self.wfile.flush()
+            self.wfile.write(frame(2,sub_segment if self.path.endswith("_sub") else segment));self.wfile.write(frame(8,b"\x03\xe8"));self.wfile.flush()
             self.close_connection=True
         else:self.reply(404,b"{}")
     def log_message(self,*args):pass
@@ -60,6 +68,7 @@ try:
         with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
             c.execute("CREATE TABLE camera_registry(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,archived INTEGER NOT NULL,sub_path TEXT NOT NULL)")
             c.execute("INSERT INTO camera_registry VALUES(?,1,0,?)",(camera,"/fixture-sub"))
+            c.execute("INSERT INTO users(username,role,enabled,password,revision) SELECT 'video_viewer','viewer',1,password,1 FROM admin")
         cert=p/"cert.pem";key=p/"key.pem"
         subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
@@ -98,8 +107,29 @@ try:
                 cookie=req("/api/login",{"username":"admin","password":password})[1]["Set-Cookie"].split(";",1)[0]
                 raw,h=req(q,cookie=cookie);d=json.loads(raw);assert d["segments"]==[{"start":float(now),"end":float(now+10),"file":now,"motion":True}];assert b"secret" not in raw
                 req(q.replace(camera,"unknown_cam"),cookie=cookie,code=404)
+                mq=q.replace("/api/video/","/api/v1/video/")
+                req(mq,code=401);req(mq,cookie=cookie,code=401)
+                mobile=json.loads(req("/api/v1/auth/login",{"username":"admin","password":password})[0])["access_token"]
+                bearer={"Authorization":"Bearer "+mobile}
+                assert json.loads(req(mq,extra=bearer)[0])==d
+                req(q,extra=bearer,code=401)
+                viewer=json.loads(req("/api/v1/auth/login",{"username":"video_viewer","password":password})[0])["access_token"]
+                vh={"Authorization":"Bearer "+viewer}
+                req(mq,extra=vh,code=403);req(f"/api/v1/video/{camera}/segment/{now}",extra=vh,code=403);req(f"/api/v1/video/{camera}/live?stream=main",extra=vh,code=403)
+                req(mq.replace(camera,"unknown_cam"),extra=bearer,code=404)
+                assert req(f"/api/v1/video/{camera}/segment/{now}",extra=bearer)[0]==arch_segment
+                assert req(f"/api/v1/video/{camera}/export?after={now}&before={now+10}",extra=bearer)[0]==clip
+                req(f"/api/v1/video/{camera}/live?stream=main",code=401)
+                req(f"/api/v1/video/{camera}/live?stream=main",cookie=cookie,code=401)
+                raw,h=req(f"/api/v1/video/{camera}/live?stream=main",extra=bearer);assert raw==segment and h["Content-Type"]=="video/mp4"
+                subprocess.run(["ffmpeg","-nostdin","-v","error","-i","pipe:0","-f","null","-"],input=raw,check=True,timeout=10)
+                req(f"/api/v1/video/{camera}/live?stream=main",extra={**bearer,"Range":"bytes=10-"},code=416)
+                for path,kwargs in [(q.replace("/recordings?","/events?"),{"cookie":cookie}),(mq.replace("/recordings?","/events?"),{"extra":bearer})]:
+                    events=json.loads(req(path,**kwargs)[0]);assert len(events["events"])==1 and events["events"][0]["label"]=="person";assert "private" not in str(events)
+                req("/api/cameras/ptz",{"id":camera,"revision":1,"onvif_port":80,"username":"fixture","password":"fixture","direction":"left","confirmed":True},cookie=cookie,code=403)
+
                 route=f"/api/video/{camera}/segment/{now}"
-                raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=0-99"});assert raw==segment[:100] and h["Content-Range"].startswith("bytes 0-99/")
+                raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=0-99"});assert raw==arch_segment[:100] and h["Content-Range"].startswith("bytes 0-99/")
                 req(route,cookie=cookie,code=400,extra={"Range":"bytes=1-2,3-4"})
                 req(route,code=401)
                 export=f"/api/video/{camera}/export?after={now}&before="
@@ -115,7 +145,7 @@ try:
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
                     c.execute("UPDATE camera_registry SET sub_path='' WHERE id=?",(camera,))
                 ws(url,cookie,404,"sub");ws(url,cookie,101,"main")
-                print("VIDEO API PASS: archive timeline, range, admin-only camera registry, Origin, fixed MSE handshake and binary relay")
+                print("VIDEO API PASS: Web/mobile audiences and roles, archive/MP4/events, disabled PTZ, Origin, live fMP4 relay and synthetic decode")
             finally:
                 proc.terminate()
                 try:proc.wait(timeout=8)
