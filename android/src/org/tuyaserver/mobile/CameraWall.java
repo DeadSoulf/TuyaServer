@@ -1,14 +1,13 @@
 package org.tuyaserver.mobile;
 
 import android.app.AlertDialog;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.TextureView;
 import android.view.WindowManager;
 import android.widget.*;
 import java.util.ArrayList;
@@ -17,33 +16,29 @@ import java.util.concurrent.*;
 import org.json.*;
 import static org.tuyaserver.mobile.MainActivity.*;
 
-/** The camera list shows snapshots. Only a deliberate tap opens a live feed. */
+/** Camera dashboard: visible live tiles; archive and events are separate modes. */
 final class CameraWall {
  private final MainActivity a;
- private final ExecutorService worker=Executors.newSingleThreadExecutor();
- private final ArrayList<Tile> tiles=new ArrayList<>();
+ private final ExecutorService streams=Executors.newFixedThreadPool(2);
+ private final ArrayList<GridTile> liveTiles=new ArrayList<>();
+ private int mode; // 0 live, 1 archive, 2 events
+ private String signature;
+ private boolean denied;
+ private static final class GridTile {final View frame;final GridStream stream;GridTile(View f,GridStream s){frame=f;stream=s;}}
+ void suspend(){for(GridTile t:liveTiles)t.stream.setWanted(false);}
+ private void deny(){denied=true;suspend();a.closeCameraDialog();a.entryScreen("Доступ к камерам изменился. Выполните вход снова.");}
+ private String signature(){
+  StringBuilder b=new StringBuilder().append(mode).append(wide).append(a.generation).append(a.optionalError);
+  JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
+  for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","mode","transport","detect_objects"})b.append(r.optString(k)).append('\u0001');}
+  for(int i=0;i<stats.length();i++){JSONObject r=stats.optJSONObject(i);if(r!=null)b.append(r.optString("id")).append(':').append(r.optString("state")).append(';');}
+  if(a.extra!=null)b.append(a.extra.optBoolean("ptz_control_enabled"));return b.toString();
+ }
+ boolean canKeep(){return active()&&signature!=null&&a.extra!=null&&a.optionalError.isEmpty()&&signature.equals(signature());}
  private final Runnable scan=this::visibleTiles;
- private Future<?> task;
  private ScrollView viewport;
- private int epoch;
- private int displayedGeneration=-1;
- private Api displayedApi;
- private final java.util.HashMap<String,android.graphics.drawable.Drawable> prior=new java.util.HashMap<>();
- void resetForRender(){
-  java.util.HashMap<String,android.graphics.drawable.Drawable> keep=new java.util.HashMap<>();
-  if(active()&&a.generation==displayedGeneration&&a.api==displayedApi&&a.optionalError.isEmpty()&&a.extra!=null){
-   for(Tile tile:tiles)if(tile.view.getDrawable()!=null&&tile.view.getGlobalVisibleRect(new Rect()))keep.put(tile.id,tile.view.getDrawable());
-  }
-  clear();prior.putAll(keep);
- }
+ void resetForRender(){clear();}
  private boolean wide,ownsSecure;
- private static final class Tile {
-  final String id;
-  final ImageView view;
-  final TextView mark;
-  boolean requested;
-  Tile(String id,ImageView view,TextView mark){this.id=id;this.view=view;this.mark=mark;}
- }
  CameraWall(MainActivity activity){a=activity;}
  private int dp(int n){return a.dp(n);}
  private LinearLayout.LayoutParams weight(){return new LinearLayout.LayoutParams(0,-2,1);}
@@ -70,6 +65,7 @@ final class CameraWall {
  private boolean active(){return a.visible&&a.tab==CAMERAS&&a.admin()&&a.api!=null&&a.token!=null;}
  private void menu(String title,ArrayList<String> labels,ArrayList<Runnable> actions){
   if(!active())return;
+  suspend();
   final int generation=a.generation;
   a.closeCameraDialog();
   AlertDialog dialog=new AlertDialog.Builder(a).setTitle(title).setItems(labels.toArray(new String[0]),(d,i)->{
@@ -110,11 +106,17 @@ final class CameraWall {
  }
  void render(){
   if(a.extra==null){a.caption(a.content,"Загрузка камер…");return;}
+  signature=signature();denied=false;
+  LinearLayout modes=new LinearLayout(a);
+  String[] names={"Онлайн","Архив","События"};
+  for(int i=0;i<names.length;i++){final int selected=i;Button b=a.button(names[i],()->{if(mode!=selected){mode=selected;a.render();if(a.scroll!=null)a.scroll.post(()->a.scroll.scrollTo(0,0));}});if(mode==i)b.setTextColor(GOLD);modes.addView(b,weight());}
+  a.content.addView(modes);
+  if(mode==0&&a.api.noise!=null)a.caption(a.content,"Noise: просмотр короткими фрагментами, до двух камер одновременно.");
   JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
   java.util.HashMap<String,JSONObject> states=new java.util.HashMap<>();
   for(int i=0;i<stats.length();i++){JSONObject st=stats.optJSONObject(i);if(st!=null)states.put(st.optString("id"),st);}
   int width=a.getResources().getConfiguration().screenWidthDp;
-  int cols=wide||width<340||a.getResources().getConfiguration().fontScale>1.35f?1:width>=720?3:2;
+  int cols=mode!=0||wide||width<340||a.getResources().getConfiguration().fontScale>1.35f?1:width>=720?3:2;
   java.util.HashMap<String,Integer> totals=new java.util.HashMap<>(),seen=new java.util.HashMap<>();
   for(int i=0;i<rows.length();i++){
    JSONObject row=rows.optJSONObject(i);if(row==null||row.optBoolean("archived"))continue;
@@ -130,14 +132,13 @@ final class CameraWall {
    int ordinal=seen.getOrDefault(name,0)+1;seen.put(name,ordinal);
    line.addView(tile(row,states.get(id),id,totals.get(name)>1?ordinal+" · "+name:name),lp);count++;
   }
-  prior.clear();displayedGeneration=a.generation;displayedApi=a.api;
   if(count==0){a.caption(a.content,"Камер пока нет");a.content.addView(a.button("Найти камеры в сети",a::onvifDiscover));return;}
   while(count%cols!=0){LinearLayout.LayoutParams blank=weight();blank.leftMargin=dp(8);line.addView(new Space(a),blank);count++;}
   int flag=WindowManager.LayoutParams.FLAG_SECURE;
   ownsSecure=(a.getWindow().getAttributes().flags&flag)==0;
   if(ownsSecure)a.getWindow().addFlags(flag);
   viewport=a.scroll;viewport.setOnScrollChangeListener((v,x,y,ox,oy)->{a.handler.removeCallbacks(scan);a.handler.postDelayed(scan,120);});
-  viewport.post(scan);
+  a.handler.post(scan);
  }
  private View tile(JSONObject row,JSONObject state,String id,String name){
   boolean enabled=row.optBoolean("enabled");
@@ -145,20 +146,23 @@ final class CameraWall {
   boolean online=enabled&&"receiving".equals(status);
   String note=!enabled?"Отключена":online?"В сети":"no_frames".equals(status)?"Нет видео":"Нет данных";
   LinearLayout card=a.vertical();card.setBackground(a.surface(false));card.setClipToOutline(true);
+  if(mode!=0){card.addView(a.button(name,()->{if(mode==1)a.openCameraVideo(id,name,false,false);else a.openCameraEvents(id,name);}));return card;}
   FrameLayout frame=new FrameLayout(a){
    @Override protected void onMeasure(int w,int h){
     super.onMeasure(w,MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w)*9/16,MeasureSpec.EXACTLY));
    }
   };
   frame.setBackgroundColor(0xff10181e);
-  ImageView image=new ImageView(a);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setSaveEnabled(false);
-  if(online)image.setImageDrawable(prior.remove(id));
-  frame.addView(image,new FrameLayout.LayoutParams(-1,-1));
-  TextView mark=a.text(enabled?"▶":"Ⅱ",17,TEXT);mark.setGravity(Gravity.CENTER);
-  GradientDrawable circle=new GradientDrawable();circle.setShape(GradientDrawable.OVAL);circle.setColor(0x99000000);mark.setBackground(circle);
-  frame.addView(mark,new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.CENTER));
-  if(enabled){frame.setFocusable(true);frame.setOnClickListener(v->a.openCameraVideo(id,name,true,false));}
-  frame.setContentDescription(name+", "+note+(enabled?", открыть эфир":""));
+  TextureView video=new TextureView(a);frame.addView(video,new FrameLayout.LayoutParams(-1,-1));
+  View cover=new View(a);cover.setBackgroundColor(0xff10181e);frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
+  TextView mark=a.text(enabled?"Ожидание":"Отключена",12,TEXT);mark.setPadding(dp(5),dp(3),dp(5),dp(3));mark.setBackgroundColor(0xaa10181e);
+  frame.addView(mark,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
+  if(enabled){
+   boolean useSub=!wide&&row.optBoolean("has_substream");
+   GridStream stream=new GridStream(a,video,cover,mark,id,useSub,streams,this::deny);liveTiles.add(new GridTile(frame,stream));
+   frame.setFocusable(true);frame.setOnClickListener(v->{suspend();a.openCameraVideo(id,name,true,false);});
+  }
+  frame.setContentDescription(name+", "+note+(enabled?", открыть камеру":""));
   card.addView(frame,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);title.setPadding(dp(10),dp(8),dp(8),0);
   TextView dot=a.text("●",11,online?0xff62d6a3:enabled?0xffeab771:MUTED);dot.setContentDescription(note);
@@ -167,63 +171,27 @@ final class CameraWall {
   TextView archive=action("Архив","Архив · "+name,()->a.openCameraVideo(id,name,false,false));archive.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);archive.setPadding(dp(10),0,0,0);
   actions.addView(archive,weight());
   TextView more=action("⋮","Параметры · "+name,()->options(row,state,id,name));more.setTextSize(24);actions.addView(more);card.addView(actions);
-  if(enabled&&!"no_frames".equals(status))tiles.add(new Tile(id,image,mark));
-  if(!online){mark.setText(note);mark.setTextSize(12);mark.setBackgroundColor(0xaa111113);mark.setLayoutParams(new FrameLayout.LayoutParams(-1,dp(32),Gravity.CENTER));}
+
   return card;
  }
  private void visibleTiles(){
-  if(!active()||viewport==null)return;
-  if(a.cameraDialog!=null){a.handler.postDelayed(scan,1000);return;}
+  if(!active()||viewport==null||denied)return;
+  if(a.cameraDialog!=null){suspend();a.handler.postDelayed(scan,500);return;}
+  // Only tiles at least half visible compete for the bounded decoder budget.
+  int limit=a.api.noise==null?5:2,used=0;
   Rect bounds=new Rect();
-  Tile next=null;
-  for(Tile tile:tiles){
-   if(!tile.view.getGlobalVisibleRect(bounds)){tile.view.setImageDrawable(null);tile.requested=false;continue;}
-   if(next==null&&!tile.requested)next=tile;
+  for(GridTile tile:liveTiles){
+   boolean visible=tile.frame.getGlobalVisibleRect(bounds)&&bounds.height()*2>=tile.frame.getHeight()&&tile.frame.getHeight()>0;
+   boolean want=visible&&used<limit;if(want)used++;
+   tile.stream.setWanted(want);
   }
-  if(task!=null||next==null)return;
-  final Tile target=next;target.requested=true;
-  final int request=epoch,g=a.generation;
-  final String auth=a.token;final Api api=a.api;
-  task=worker.submit(()->{
-   Bitmap bmp=null;int code=0;byte[] bytes=null;
-   try{
-    bytes=api.cameraFrame(target.id,auth);
-    if(!Thread.currentThread().isInterrupted()){
-     BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
-     BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-     if(opts.outWidth>0&&opts.outWidth<=4096&&opts.outHeight>0&&opts.outHeight<=2160){
-      opts.inJustDecodeBounds=false;opts.inSampleSize=1;
-      while(opts.outWidth/opts.inSampleSize>960||opts.outHeight/opts.inSampleSize>540)opts.inSampleSize*=2;
-      bmp=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-     }
-    }
-   }catch(Api.Failure f){code=f.status;}catch(Exception ignored){}
-   finally{if(bytes!=null)Arrays.fill(bytes,(byte)0);}
-   final Bitmap result=bmp;final int status=code;
-   a.handler.post(()->{
-    if(request!=epoch||!active()||g!=a.generation||a.api!=api||!auth.equals(a.token)){
-     if(result!=null)result.recycle();return;
-    }
-    task=null;
-    if(status==401||status==403){
-     clear();a.closeCameraDialog();a.entryScreen(status==401?"Сессия истекла.":"Доступ к камерам изменился.");return;
-    }
-    if(target.view.getGlobalVisibleRect(new Rect())){
-     target.view.setImageBitmap(result);
-     if(result==null){target.mark.setText("Эфир");target.mark.setTextSize(11);}
-     else{target.mark.setText("▶");target.mark.setTextSize(17);}
-    }else{if(result!=null)result.recycle();target.requested=false;}
-    a.handler.post(scan);
-   });
-  });
+  a.handler.postDelayed(scan,500);
  }
  void clear(){
-  epoch++;a.handler.removeCallbacks(scan);
-  if(task!=null){task.cancel(true);task=null;}
+  signature=null;for(GridTile tile:liveTiles)tile.stream.close();liveTiles.clear();
+  a.handler.removeCallbacks(scan);
   if(viewport!=null){viewport.setOnScrollChangeListener(null);viewport=null;}
-  for(Tile t:tiles)t.view.setImageDrawable(null);
-  tiles.clear();prior.clear();displayedApi=null;displayedGeneration=-1;
   if(ownsSecure){a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);ownsSecure=false;}
  }
- void destroy(){clear();worker.shutdownNow();}
+ void destroy(){clear();streams.shutdownNow();}
 }

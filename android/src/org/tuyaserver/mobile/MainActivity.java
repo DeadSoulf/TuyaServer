@@ -324,7 +324,7 @@ public final class MainActivity extends Activity {
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
   },()->{
-   if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];catalog=out[9];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);render();return;}
+   if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];catalog=out[9];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);if(!cameraWall.canKeep())render();return;}
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
    if(selected!=tab){load();return;}
    if(selected==MAP){
@@ -833,7 +833,11 @@ public final class MainActivity extends Activity {
  CameraVideo videoPreview;
  void openCameraVideo(String id,String name,boolean live,boolean sub){
   if(!admin()||token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
-  closeCameraDialog();videoPreview=new CameraVideo(this,id,name,live,sub);videoPreview.show();
+  cameraWall.suspend();closeCameraDialog();videoPreview=new CameraVideo(this,id,name,live,sub);videoPreview.show();
+ }
+ void openCameraEvents(String id,String name){
+  if(!admin()||token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
+  cameraWall.suspend();closeCameraDialog();videoPreview=new CameraVideo(this,id,name,false,false);videoPreview.eventsOnOpen=true;videoPreview.show();
  }
  String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
  void renderYandex(){
