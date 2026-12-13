@@ -299,7 +299,9 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  }
  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;
 }
-async fn mobile_live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>)->std::result::Result<Response,ApiError>{
+async fn mobile_live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>)->std::result::Result<Response,ApiError>{mobile_live_for(app,h,id,q,false).await}
+async fn mobile_live_clip(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Query(q):Query<LiveQuery>)->std::result::Result<Response,ApiError>{mobile_live_for(app,h,id,q,true).await}
+async fn mobile_live_for(app:Shared,h:HeaderMap,id:String,q:LiveQuery,clip:bool)->std::result::Result<Response,ApiError>{
  if !camera(&id){return Err(invalid())}
  // Native player can request the initial byte range. No random access in live.
  if h.get(header::RANGE).is_some_and(|v|v!="bytes=0-"){return Err(ApiError(StatusCode::RANGE_NOT_SATISFIABLE,"Прямой эфир не поддерживает перемотку"))}
@@ -332,6 +334,30 @@ async fn mobile_live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<Stri
  };
  timeout(Duration::from_secs(8),negotiate).await.map_err(|_|unavailable())??;
  authorize_for(app.clone(),h.clone(),id.clone(),true,true).await?;
+ // Bounded independent live MP4 bursts fit the existing Noise request/response
+ // protocol. Collect whole upstream messages; never return a partial MP4.
+ if clip{
+  let end=Instant::now()+Duration::from_secs(6);
+  let mut data=Vec::new();
+  loop{
+   let wait=end.saturating_duration_since(Instant::now());if wait.is_zero(){break}
+   match timeout(wait,upstream.next()).await{
+    Ok(Some(Ok(UpMessage::Binary(b)))) if !b.is_empty()=>{
+     if data.len().saturating_add(b.len())>MAX_MOBILE_CLIP{break}
+     if data.is_empty()&&b.get(4..8)!=Some(b"ftyp"){return Err(unavailable())}
+     data.extend_from_slice(&b);
+     if data.len()>=MAX_MOBILE_CLIP/2&&complete_mp4(&data){break}
+    },
+    Ok(Some(Ok(UpMessage::Ping(b))))=>{timeout(wait,upstream.send(UpMessage::Pong(b))).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;},
+    Ok(Some(Ok(UpMessage::Pong(_))))=>{},
+    Ok(Some(Ok(UpMessage::Close(_))))|Ok(None)|Err(_)=>break,
+    _=>return Err(unavailable())
+   }
+  }
+  if !complete_mp4(&data){return Err(unavailable())}
+  authorize_for(app,h,id,true,true).await?;
+  return Ok(([(header::CONTENT_TYPE,"video/mp4"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],data).into_response())
+ }
  let deadline=Instant::now()+Duration::from_secs(300);
  let stream=futures_util::stream::unfold(Some((upstream,permit,app,h,id,deadline,Instant::now(),true)),|state|async move{
   let (mut up,permit,app,h,id,deadline,mut checked,mut first)=state?;
@@ -378,7 +404,7 @@ async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
   Ok(Json(json!({"mounted":true,"total_bytes":total,"available_bytes":free,"used_bytes":used,"used_percent":pct,"warning":storage_warning(pct)})))
  }).await
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/events",get(web_object_events)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible)).route("/api/v1/video/{id}/recordings",get(mobile_recordings)).route("/api/v1/video/{id}/events",get(mobile_object_events)).route("/api/v1/video/{id}/segment/{ts}",get(mobile_segment)).route("/api/v1/video/{id}/export",get(mobile_export)).route("/api/v1/video/{id}/live",get(mobile_live))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/events",get(web_object_events)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible)).route("/api/v1/video/{id}/recordings",get(mobile_recordings)).route("/api/v1/video/{id}/events",get(mobile_object_events)).route("/api/v1/video/{id}/segment/{ts}",get(mobile_segment)).route("/api/v1/video/{id}/export",get(mobile_export)).route("/api/v1/video/{id}/live",get(mobile_live)).route("/api/v1/video/{id}/live-clip",get(mobile_live_clip))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn object_events_are_camera_bound_and_redacted(){

@@ -3,17 +3,17 @@
   "observed_date": "2026-12-13",
   "source_base": "7603338f581a78483c9d09ea8a64e47edfc81d24",
   "production": {
-    "core": "1.1.45",
+    "core": "1.1.46",
     "noise": "1.1.45",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 5,
-    "soak": "started 2026-12-13 05:25:54 UTC"
+    "soak": "1.1.45 observation interrupted by Core 1.1.46 version/process change; finish not verified"
   },
   "android": {
-    "published": "0.5.35",
+    "published": "0.5.36",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
     "installed_version": "not_directly_verified"
@@ -53,7 +53,8 @@
     "13.12: Frigate 0.18.4, пять конфигураций применены, две камеры дают около 5 FPS. Две отклоняют прямой вход, ещё одна прошла прямой тест, но не подключилась через ретранслятор.",
     "13.12: пять камер с кадрами и записью, Core 1.1.41 и Noise 1.1.32 активны. Пробное восстановление 38 файлов с подписанным Core 1.1.44 проверено. Кандидаты 1.1.45 и 0.5.35 ожидают приёмки.",
     "13.12: Core и Noise 1.1.45 установлены, UI совпадает с релизом, подтверждено 5/5 камер и записи. APK 0.5.35 опубликован. Суточный тест начат, итог не подтверждён.",
-    "13.12 candidate Core 1.1.46/Android 0.5.36: 52 Rust Web tests, 15 Web, synthetic camera_path/video_api/ptz_api PASS; native Android playback and Noise live/physical acceptance not complete. Production 1.1.45 and soak unchanged."
+    "13.12 candidate Core 1.1.46/Android 0.5.36: 52 Rust Web tests, 15 Web, synthetic camera_path/video_api/ptz_api PASS; native Android playback and Noise live/physical acceptance not complete. Production 1.1.45 and soak unchanged.",
+    "13.12 verified Android 0.5.36 compile fix and release; candidate 1.1.47 / 0.5.37 bounded Noise MP4, mobile PTZ, detection draft, 3 combined API fixtures PASS. Physical and continuous Noise playback pending. No production changes in this development session."
   ],
-  "development_base": "000b27b6d1ca0d410ada5e8f93fe4e9a5f71b1e6"
+  "development_base": "2c50bb8970e8dca26167ebed78c29fd931390ca9"
 }

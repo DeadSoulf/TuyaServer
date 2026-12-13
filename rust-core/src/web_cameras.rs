@@ -6,7 +6,7 @@ use rusqlite::{Connection,OptionalExtension,params};
 use crate::vault::Vault;
 use std::{net::Ipv4Addr,io::Read,sync::Mutex,time::Duration,os::unix::fs::MetadataExt};
 static LOCK:Mutex<()>=Mutex::new(());
-use crate::camera_migration::TABLE;
+use crate::camera_migration::{TABLE,DETECTION_TABLE,DetectionSettings};
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 pub(in crate::http) struct Save{id:String,revision:i64,name:String,address:String,port:u16,main_path:String,#[serde(default)]sub_path:String,#[serde(default)]username:Option<String>,#[serde(default)]password:Option<String>,enabled:bool,mode:String,days:u16,#[serde(default)]transport:Option<String>,#[serde(default)]detect_objects:Option<bool>,#[serde(default)]mac:Option<String>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -188,6 +188,9 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  None=>old.as_ref().filter(|r|r.address==b.address).map(|r|r.mac.clone()).unwrap_or_default()};
  let rev=b.revision.checked_add(1).ok_or_else(invalid)?;
  c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,main_path,sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
+ if old.as_ref().is_some_and(|r|r.address!=b.address||r.port!=b.port||r.transport!=transport||b.main_path!="stored:"){
+  if detection_settings(c,&id)?.is_some(){c.execute("UPDATE camera_detection SET settings=?2 WHERE id=?1",params![id,serde_json::to_string(&DetectionSettings::default()).map_err(internal)?]).map_err(internal)?;}
+ }
  c.execute_batch(OPTIONS).map_err(internal)?;
  c.execute("INSERT INTO camera_options(id,transport,detect_objects) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET transport=excluded.transport,detect_objects=excluded.detect_objects",params![id,transport,detect]).map_err(internal)?;
  c.execute_batch(IDENTITY).map_err(internal)?;
@@ -200,6 +203,33 @@ pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicA
  if !id_ok(&b.id){return Err(invalid())}let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if r.revision!=b.revision{return Err(conflict())}
  c.execute("UPDATE camera_registry SET archived=1,enabled=0,revision=revision+1 WHERE id=?1",[&b.id]).map_err(internal)?;
  Ok(Json(public(&get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?)))
+}
+fn detection_settings(c:&Connection,id:&str)->std::result::Result<Option<DetectionSettings>,ApiError>{
+ let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_detection')",[],|r|r.get(0)).map_err(internal)?;
+ if !present{return Ok(None)}
+ let raw:Option<String>=c.query_row("SELECT settings FROM camera_detection WHERE id=?1",[id],|r|r.get(0)).optional().map_err(internal)?;
+ raw.map(|raw|{if raw.len()>2048{return Err(invalid())}let settings:DetectionSettings=serde_json::from_str(&raw).map_err(internal)?;if !settings.valid(){return Err(invalid())}Ok(settings)}).transpose()
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct DetectionChange{id:String,revision:i64,settings:DetectionSettings}
+async fn web_detection(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->ApiResult{
+ work(app,move|a,db|{
+  let c=db.connection();if !a.production||principal(a,c,&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}
+  if !id_ok(&id){return Err(invalid())}let r=get_row(c,&id).map_err(internal)?.filter(|r|!r.archived).ok_or_else(conflict)?;
+  let settings=detection_settings(c,&id)?;Ok(Json(json!({"id":id,"revision":r.revision,"configured":settings.is_some(),"settings":settings.unwrap_or_default()})))
+ }).await
+}
+async fn web_detection_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<DetectionChange>)->ApiResult{
+ super::settings::mutate_camera(app,h,move|a,c,_|{
+  if !a.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+  if !id_ok(&b.id)||!b.settings.valid(){return Err(invalid())}
+  let r=get_row(c,&b.id).map_err(internal)?.filter(|r|!r.archived&&r.revision==b.revision).ok_or_else(conflict)?;
+  let revision=r.revision.checked_add(1).ok_or_else(invalid)?;
+  c.execute_batch(DETECTION_TABLE).map_err(internal)?;
+  c.execute("INSERT INTO camera_detection VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET settings=excluded.settings",params![b.id,serde_json::to_string(&b.settings).map_err(internal)?]).map_err(internal)?;
+  c.execute("UPDATE camera_registry SET revision=?2 WHERE id=?1",params![b.id,revision]).map_err(internal)?;
+  Ok(Json(json!({"revision":revision,"pending":true})))
+ }).await
 }
 fn config(r:&Row,s:&Secret)->Value{
  let main=url(r,&r.main_path,s);
@@ -257,7 +287,7 @@ pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl 
  if !version.trim_matches(|c:char|c=='"'||c.is_whitespace()).starts_with("0.18.4"){return Err(upstream())}
  if !authorized()?{return Err(denied())}
  // Serialize only a fixed per-camera projection; never forward arbitrary YAML or URLs.
- let mut body=config(&row,&s);let encoded=zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(internal)?);
+ let mut body=config(&row,&s);if let Some(settings)=detection_settings(c,&row.id)?{settings.project(&mut body["config_data"]["cameras"][&row.id],&row.id)}let encoded=zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(internal)?);
  use zeroize::Zeroize;
  if let Some(inputs)=body["config_data"]["cameras"][&row.id]["ffmpeg"]["inputs"].as_array_mut(){for input in inputs{if let Value::String(mut p)=std::mem::take(&mut input["path"]){p.zeroize();}}}
  if let Some(streams)=body["config_data"]["go2rtc"]["streams"].as_object_mut(){for stream in streams.values_mut(){if let Some(items)=stream.as_array_mut(){for x in items{if let Value::String(mut p)=std::mem::take(x){p.zeroize();}}}}}
@@ -282,11 +312,16 @@ async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)-
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
 async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 static PTZ_CONTROL:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
-async fn web_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{
+async fn web_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{ptz_for(app,h,b,false).await}
+async fn mobile_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{ptz_for(app,h,b,true).await}
+fn ptz_admin(a:&App,c:&Connection,h:&HeaderMap,mobile:bool)->std::result::Result<bool,ApiError>{
+ if mobile{Ok(a.sessions.principal(c,&token(h)?).map_err(internal)?.ok_or_else(unauthorized)?.role=="admin")}else{Ok(principal(a,c,h)?.ok_or_else(unauth)?.role=="admin")}
+}
+async fn ptz_for(app:Shared,h:HeaderMap,b:streams::PtzMove,mobile:bool)->ApiResult{
  post_header(&h)?;
- let _=work(app.clone(),{let h=h.clone();move|a,db|{if !streams::ptz_enabled(a)||principal(a,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}}).await?;
+ let _=work(app.clone(),{let h=h.clone();move|a,db|{if !streams::ptz_enabled(a)||!ptz_admin(a,db.connection(),&h,mobile)?{return Err(denied())}Ok(Json(json!(true)))}}).await?;
  let permit=PTZ_CONTROL.try_acquire().map_err(|_|conflict())?;
- tokio::task::spawn_blocking(move||{let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();streams::ptz_move_in(&app,c,b,||Ok(principal(&app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await.map_err(internal)?
+ tokio::task::spawn_blocking(move||{let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();streams::ptz_move_in(&app,c,b,||ptz_admin(&app,c,&h,mobile))}).await.map_err(internal)?
 }
 async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 // Fixed vendor path hints; never discover credentials or initiate a connection.
@@ -310,7 +345,7 @@ async fn web_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Json<ve
  }).await.map_err(internal)?;
  drop(permit);result
 }
-pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/verify-streams",post(web_verify_streams)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras/ptz",post(web_ptz)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
+pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets",get(web_presets)).route("/api/cameras/verify",post(web_verify)).route("/api/cameras/verify-streams",post(web_verify_streams)).route("/api/cameras/probe",post(web_probe)).route("/api/cameras/ptz",post(web_ptz)).route("/api/v1/cameras/ptz",post(mobile_ptz)).route("/api/cameras/detection/{id}",get(web_detection)).route("/api/cameras/detection",post(web_detection_save)).route("/api/cameras",get(web_list).post(web_save)).route("/api/cameras/archive",post(web_archive)).route("/api/cameras/apply",post(web_apply)).route("/api/cameras/restart-frigate",post(web_restart))}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn discovery_marks_registry_matches_without_secrets_or_collapsing_channels(){

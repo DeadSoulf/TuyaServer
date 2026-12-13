@@ -161,7 +161,7 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки. 10bc52a: безопасная проекция enabled/detection_fps/process_fps/skipped_fps из Frigate. Не включает детекцию; CI и нагрузка/физическая приёмка не подтверждены. Web показывает состояние и доступные показатели; ноль отличается от отсутствующих данных. Включение/нагрузка не проверялись. 13.12 candidate 1.1.46: camera/window filtered Frigate object events API and Web/Android navigation to recordings. Synthetic PASS; actual motion/object accuracy and zones pending."
+      "evidence": "Настройка person/car добавлена, не включена без приёмки нагрузки. 10bc52a: безопасная проекция enabled/detection_fps/process_fps/skipped_fps из Frigate. Не включает детекцию; CI и нагрузка/физическая приёмка не подтверждены. Web показывает состояние и доступные показатели; ноль отличается от отсутствующих данных. Включение/нагрузка не проверялись. 13.12 candidate 1.1.46: camera/window filtered Frigate object events API and Web/Android navigation to recordings. Synthetic PASS; actual motion/object accuracy and zones pending. 13.12 candidate 1.1.47: bounded per-camera detection draft (motion threshold, contour area, object score, one rectangle), revision, migration and apply projection; synthetic API PASS. Real tuning and multiple polygons pending."
     },
     {
       "id": "TS-16",
@@ -172,7 +172,7 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены. 13.12 candidate 1.1.46: opt-in, explicit confirmed single RelativeMove for unique exact RTSP ONVIF profile, WS-Security; isolated synthetic PTZ API PASS. Default off; physical tests and other PTZ modes pending."
+      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены. 13.12 candidate 1.1.46: opt-in, explicit confirmed single RelativeMove for unique exact RTSP ONVIF profile, WS-Security; isolated synthetic PTZ API PASS. Default off; physical tests and other PTZ modes pending. 13.12 candidate 1.1.47 / Android 0.5.37 mobile PTZ, shared opt-in and exact-profile one-step control, both audiences fixture PASS. Physical acceptance pending."
     },
     {
       "id": "TS-17",
@@ -217,7 +217,7 @@
         "TS-06",
         "TS-07"
       ],
-      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты. 13.12: APK 0.5.35 опубликован, приёмка устройства открыта. 13.12 candidate Android 0.5.36/Core 1.1.46: HTTPS native fMP4 live endpoint and bounded MP4 archive through HTTPS/Noise, date/seek/next/events. Synthetic API and FFmpeg decode PASS. Android build/device and Noise live pending."
+      "evidence": "Проект контракта docs/android-video-contract.md на 9635160; полноценное видео и тесты реализации не готовы. 12.12: Android candidate 0.5.33 map binding and last-frame action. Live and archive streaming still not implemented; APK/physical acceptance pending. 13.12: 0.5.35 автообновление JPEG, Java-тест пройден. Эфир и архив открыты. 13.12: APK 0.5.35 опубликован, приёмка устройства открыта. 13.12 candidate Android 0.5.36/Core 1.1.46: HTTPS native fMP4 live endpoint and bounded MP4 archive through HTTPS/Noise, date/seek/next/events. Synthetic API and FFmpeg decode PASS. Android build/device and Noise live pending. 13.12 Android 0.5.36 compile fix 2c50bb897 CI success and APK published. 0.5.37 candidate bounded Noise live MP4 bursts (not continuous), main/sub synthetic decode PASS, Java binary Noise fixture added; real device and seamless stream pending."
     },
     {
       "id": "TS-21",

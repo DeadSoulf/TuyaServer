@@ -4,6 +4,25 @@ use rusqlite::{Connection,OpenFlags,TransactionBehavior,params};
 use std::{path::Path,os::unix::fs::MetadataExt};
 use crate::vault::Vault;
 pub(crate) const TABLE:&str="CREATE TABLE IF NOT EXISTS camera_registry (id TEXT PRIMARY KEY,revision INTEGER NOT NULL,name TEXT NOT NULL,address TEXT NOT NULL,port INTEGER NOT NULL,main_path TEXT NOT NULL,sub_path TEXT NOT NULL,secret BLOB NOT NULL,enabled INTEGER NOT NULL,mode TEXT NOT NULL,days INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,saved_revision INTEGER NOT NULL DEFAULT 0)";
+pub(crate) const DETECTION_TABLE:&str="CREATE TABLE IF NOT EXISTS camera_detection(id TEXT PRIMARY KEY REFERENCES camera_registry(id),settings TEXT NOT NULL)";
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DetectionSettings{
+ pub threshold:u8,pub contour_area:u16,pub object_score:f64,pub zone_enabled:bool,pub left:f64,pub top:f64,pub right:f64,pub bottom:f64
+}
+impl Default for DetectionSettings{fn default()->Self{Self{threshold:30,contour_area:10,object_score:0.7,zone_enabled:false,left:0.0,top:0.0,right:1.0,bottom:1.0}}}
+impl DetectionSettings{
+ pub(crate) fn valid(&self)->bool{
+  self.threshold>0&&(1..=1000).contains(&self.contour_area)&&self.object_score.is_finite()&&(0.5..=0.99).contains(&self.object_score)&&
+  [self.left,self.top,self.right,self.bottom].iter().all(|v|v.is_finite()&&(0.0..=1.0).contains(v))&&self.right-self.left>=0.01&&self.bottom-self.top>=0.01
+ }
+ pub(crate) fn project(&self,camera:&mut serde_json::Value,id:&str){
+  use serde_json::json;
+  camera["motion"]["threshold"]=json!(self.threshold);camera["motion"]["contour_area"]=json!(self.contour_area);
+  for label in ["person","car"]{camera["objects"]["filters"][label]["threshold"]=json!(self.object_score);}
+  camera["zones"][format!("tuya_{id}")]=json!({"enabled":self.zone_enabled,"coordinates":format!("{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",self.left,self.top,self.right,self.top,self.right,self.bottom,self.left,self.bottom),"objects":["person","car"]});
+ }
+}
 fn private(p:&Path)->Result<()>{
  let m=std::fs::symlink_metadata(p)?;
  if !m.is_file()||m.nlink()!=1||m.uid()!=rustix::process::getuid().as_raw()||m.mode()&0o077!=0{bail!("database must be a private regular file")}
@@ -76,6 +95,17 @@ pub fn migrate(source:&Path,target:&Path)->Result<usize>{
    tx.execute("INSERT INTO camera_identity VALUES(?1,?2)",params![id,mac])?;
   }
  }
+ let has_detection:bool=from.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_detection')",[],|r|r.get(0))?;
+ if has_detection{
+  tx.execute_batch(DETECTION_TABLE)?;
+  let mut q=from.prepare("SELECT id,settings FROM camera_detection LIMIT 129")?;let mut rows=q.query([])?;let mut n=0;
+  while let Some(r)=rows.next()?{n+=1;if n>128{bail!("detection limit")}let id:String=r.get(0)?;let raw:String=r.get(1)?;
+   if raw.len()>2048{bail!("invalid detection settings")}
+   let settings:DetectionSettings=serde_json::from_str(&raw)?;
+   if !settings.valid()||!tx.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1)",[&id],|r|r.get::<_,bool>(0))?{bail!("invalid detection settings")}
+   tx.execute("INSERT INTO camera_detection VALUES(?1,?2)",params![id,serde_json::to_string(&settings)?])?;
+  }
+ }
  tx.commit()?;Ok(count)
 }
 
@@ -91,6 +121,12 @@ mod tests{
   let db=dir.join("tuyaserver.sqlite3");
   fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&db).unwrap();
   let c=Connection::open(&db).unwrap();c.pragma_update(None,"user_version",crate::storage::SCHEMA_VERSION).unwrap();c.execute_batch(TABLE).unwrap();db
+ }
+ #[test]fn detection_settings_projection(){
+  let mut d=DetectionSettings::default();assert!(d.valid());d.zone_enabled=true;d.right=0.5;d.bottom=0.5;
+  let mut out=serde_json::json!({"objects":{"track":["person","car"]}});
+  d.project(&mut out,"cam_fixture");assert_eq!(out["zones"]["tuya_cam_fixture"]["enabled"],true);assert_eq!(out["motion"]["threshold"],30);assert_eq!(out["objects"]["filters"]["person"]["threshold"],0.7);assert_eq!(out["objects"]["track"],serde_json::json!(["person","car"]));
+  d.left=0.5;assert!(!d.valid());d.left=0.0;d.object_score=f64::NAN;assert!(!d.valid());
  }
  #[test]fn migration_seals_legacy_and_rekeys_new_format(){
   let base=std::env::temp_dir().join(format!("tuya-camera-path-migrate-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -125,8 +161,11 @@ mod tests{
   let sealed=format!("onvif:{}",String::from_utf8(src.encrypt_camera(path).unwrap()).unwrap());
   let id="cam_0123456789abcdef0123456789abcdef";
   Connection::open(&a).unwrap().execute("INSERT INTO camera_registry VALUES(?,1,'fixture','192.168.100.10',554,?,'',?,1,'continuous',30,0,1)",params![id,sealed,secret]).unwrap();
+  let source=Connection::open(&a).unwrap();source.execute_batch(DETECTION_TABLE).unwrap();let mut settings=DetectionSettings::default();settings.zone_enabled=true;settings.right=0.75;
+  let encoded=serde_json::to_string(&settings).unwrap();source.execute("INSERT INTO camera_detection VALUES(?1,?2)",params![id,encoded]).unwrap();drop(source);
   assert_eq!(migrate(&a,&b).unwrap(),1);
   let c=Connection::open(&b).unwrap();let (id2,new_path,new_secret):(String,String,Vec<u8>)=c.query_row("SELECT id,main_path,secret FROM camera_registry",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+  assert_eq!(c.query_row("SELECT settings FROM camera_detection WHERE id=?1",[id],|r|r.get::<_,String>(0)).unwrap(),encoded);
   assert_eq!(id,id2);assert_ne!(secret,new_secret);assert_eq!(dst.camera_secret(&new_secret).unwrap().as_slice(),clear);assert!(src.camera_secret(&new_secret).is_err());
   assert_eq!(dst.camera_secret(new_path.strip_prefix("onvif:").unwrap().as_bytes()).unwrap().as_slice(),path);
   assert!(migrate(&a,&b).is_err());assert_eq!(c.query_row("SELECT count(*) FROM camera_registry",[],|r|r.get::<_,i64>(0)).unwrap(),1);

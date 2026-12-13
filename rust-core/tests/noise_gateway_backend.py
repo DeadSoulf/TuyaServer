@@ -2,6 +2,7 @@
 """Loopback-only TLS stub to exercise the certificate-free mobile gateway in CI."""
 import http.server
 import json
+import struct
 import ssl
 import sys
 
@@ -10,6 +11,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/api/v1/video/fixture/live-clip?stream=main&hevc=false":
+            if self.headers.get("Authorization") != "Bearer " + "A"*43:
+                self.send_error(401)
+                return
+            def box(name,payload):return struct.pack("!I",8+len(payload))+name+payload
+            data=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",bytes(range(256))*512)
+            self.send_response(200)
+            self.send_header("Content-Type","video/mp4")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers();self.wfile.write(data);return
         if self.path != "/api/v1/health":
             self.send_error(404)
             return

@@ -65,6 +65,18 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
     body.update(revision=updated['revision'],sub_path='')
     updated=req('/api/v1/cameras',body,bearer=mobile)[0];assert updated['sub_path']=='' and not updated['has_substream']
     if transport=='rtsp_tcp':
+     route='/api/cameras/detection/'+cid
+     req(route,status=401);req(route,bearer=mobile,status=401)
+     draft=req(route,cookie=cookie)[0];assert not draft['configured']
+     settings=dict(draft['settings'],zone_enabled=True,left=0.1,top=0.2,right=0.8,bottom=0.9,threshold=40,contour_area=30,object_score=0.8)
+     body_detection={'id':cid,'revision':updated['revision'],'settings':settings}
+     req('/api/cameras/detection',dict(body_detection,settings=dict(settings,right=0.01)),cookie,400)
+     req('/api/cameras/detection',body_detection,status=401)
+     result=req('/api/cameras/detection',body_detection,cookie)[0]
+     assert result['pending'] and result['revision']==updated['revision']+1
+     assert req(route,cookie=cookie)[0]['settings']==settings
+     req('/api/cameras/detection',body_detection,cookie,409)
+     updated['revision']=result['revision']
      marker={'id':'marker','kind':'camera','name':'Synthetic camera','x':50,'y':60,'w':20,'h':20,'angle':30,'fov':90,'range':100,'device':'camera:'+cid,'room':''}
      plan={'id':None,'revision':0,'name':'Synthetic camera map','objects':[marker]}
      req('/api/site-plans/save',plan,status=401)

@@ -186,3 +186,7 @@ Production уже 1.1.41, health ok; краткая read-only диагности
 ## 13.12.2026 — видеопакет 1.1.46 / Android 0.5.36
 
 Base 000b27b6d. Подготовлены мобильные bearer video endpoints (live HTTPS fMP4, bounded archive MP4 HTTPS/Noise, events); Web prefetch original/compatible и bounded export, opt-in безопасный ONVIF RelativeMove PTZ, список событий объектов. 52 Rust Web unit PASS, debug build PASS, 15 Web PASS, camera_path/video_api/ptz_api PASS; Android/физическая приёмка не подтверждены. Noise live отсутствует, PTZ default off и только mock, лимит mobile MP4 4 MiB. Подробно management/VIDEO-PACKAGE-2026-12-13.md. Рабочий Core 1.1.45 и soak остаются без изменения.
+
+## 13.12.2026 — исправление Android и видеопакет 1.1.47 / 0.5.37
+
+0.5.36 не компилировался: имя параметра lambda конфликтовало с Calendar d в CameraVideo.java:144. Коммит 2c50bb897, Android CI 49078866810 success, APK 0.5.36 опубликован. Кандидат 1.1.47 / 0.5.37: Noise bounded MP4 bursts (не непрерывный поток), mobile PTZ с прежним opt-in и ACL, Web черновик одной прямоугольной зоны и чувствительности, сохранение revision и offline migration. 4 Rust migration tests, 15 Web, 3 combined API fixtures PASS; Core debug build PASS. Java Noise binary interop и APK candidate требуют CI. Реальные PTZ/детекция не включались. Отчёт management/VIDEO-FOLLOWUP-2026-12-13.md.

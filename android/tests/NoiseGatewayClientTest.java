@@ -58,7 +58,8 @@ public final class NoiseGatewayClientTest {
     n=read(in,frame);if(hs.readMessage(frame,0,n,plain,0)!=0)throw new AssertionError();
     n=hs.writeMessage(frame,0,empty,0,0);send(out,frame,n);
     transport=hs.split();
-    encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\"}");
+    boolean video=apiPath.contains("/live-clip?");
+    encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\""+(video?",\"token\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"":"")+"}");
     if(!expectSuccess){
      try{encryptedRead(in,transport);throw new AssertionError("Rejected request was answered");}
      catch(EOFException | java.net.SocketException expected){
@@ -69,10 +70,16 @@ public final class NoiseGatewayClientTest {
     String meta=new String(encryptedRead(in,transport),StandardCharsets.UTF_8);
     if(numeric(meta,"status")!=200)throw new AssertionError("Gateway status "+meta);
     int length=numeric(meta,"length");
-    if(length<1||length>4096)throw new AssertionError("Response size invalid");
+    if(length<1||length>(video?4*1024*1024:4096))throw new AssertionError("Response size invalid");
     ByteArrayOutputStream data=new ByteArrayOutputStream();
-    while(data.size()<length)data.write(encryptedRead(in,transport));
+    while(data.size()<length){byte[] chunk=encryptedRead(in,transport);if(chunk.length==0||chunk.length>16384||data.size()+chunk.length>length)throw new AssertionError("Invalid encrypted chunk");data.write(chunk);}
     if(data.size()!=length)throw new AssertionError("Response fragmented incorrectly");
+    if(video){
+     byte[] bytes=data.toByteArray();
+     if(!meta.contains("video/mp4")||bytes.length!=131105||bytes[4]!='f'||bytes[5]!='t'||bytes[6]!='y'||bytes[7]!='p')throw new AssertionError("Video metadata invalid");
+     for(int j=0;j<131072;j++)if((bytes[33+j]&255)!=(j&255))throw new AssertionError("Video bytes changed");
+     return;
+    }
     String body=data.toString("UTF-8");
     if(!body.contains("\"status\":\"ok\"")||!body.contains("\"api_version\":1"))
      throw new AssertionError("Unexpected API response "+body);
@@ -84,6 +91,7 @@ public final class NoiseGatewayClientTest {
    System.out.println(hex(serverPrivate));System.out.println(hex(pub(clientPrivate)));System.out.println(hex(pub(serverPrivate)));return;
   }
   check("/api/v1/health",true,clientPrivate);
+  check("/api/v1/video/fixture/live-clip?stream=main&hevc=false",true,clientPrivate);
   check("/not-a-real-api",false,clientPrivate);
   byte[] unknown=new byte[32];Arrays.fill(unknown,(byte)0x31);
   check("/api/v1/health",false,unknown);

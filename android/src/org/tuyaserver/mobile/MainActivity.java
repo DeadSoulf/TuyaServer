@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onPause(){closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -650,7 +650,7 @@ public final class MainActivity extends Activity {
  void renderCameras(){
   if(!admin())return;
   LinearLayout tools=card("Видеонаблюдение");
-  caption(tools,"Онлайн-видео HTTPS, архив MP4, кадры и диагностика. Через Noise v1 доступны архив и кадры.");
+  caption(tools,"Онлайн-видео, архив MP4, кадры и диагностика. Noise: видео короткими фрагментами с возможными паузами.");
   tools.addView(button("Найти камеры в сети",()->onvifDiscover()));
   tools.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));
   tools.addView(button("Диагностика Frigate",()->frigateCheck()));
@@ -667,12 +667,41 @@ public final class MainActivity extends Activity {
    if(state!=null){JSONObject detection=state.optJSONObject("detection");if(detection!=null)caption(c,"Детекция объектов: "+(detection.isNull("enabled")?"нет данных":detection.optBoolean("enabled")?"включена":"выключена")+" · FPS "+(detection.isNull("fps")?"—":detection.optString("fps"))); }
    caption(c,"Запись: "+("motion".equals(row.optString("mode"))?"по движению":"continuous".equals(row.optString("mode"))?"непрерывная":"отключена")+" · желаемая детекция объектов: "+(row.optBoolean("detect_objects")?"вкл.":"выкл."));
    if(enabled&&state!=null){c.addView(button("Последний кадр",()->cameraFrame(id,row.optString("name","Камера"))));
-    if(api!=null&&api.noise==null){c.addView(button("Онлайн · основной",()->openCameraVideo(id,row.optString("name","Камера"),true,false)));if(row.optBoolean("has_substream"))c.addView(button("Онлайн · дополнительный",()->openCameraVideo(id,row.optString("name","Камера"),true,true)));}
+    if(api!=null){c.addView(button("Онлайн · основной",()->openCameraVideo(id,row.optString("name","Камера"),true,false)));if(row.optBoolean("has_substream"))c.addView(button("Онлайн · дополнительный",()->openCameraVideo(id,row.optString("name","Камера"),true,true)));}
    }
    c.addView(button("Видеоархив",()->openCameraVideo(id,row.optString("name","Камера"),false,false)));
+   if(extra.optBoolean("ptz_control_enabled")&&enabled&&!row.optBoolean("pending")&&row.optString("transport").startsWith("rtsp_"))c.addView(button("PTZ · управление",()->cameraPtz(row)));
    c.addView(button("Проверить видеопотоки",()->cameraVerifySaved(row)));
   }
   if(shown==0)caption(card("Камеры"),"Нет активных записей в реестре. Воспользуйтесь поиском или добавьте камеру в Web.");
+ }
+ void cameraPtz(JSONObject row){
+  if(!admin()||token==null||!visible||busy||!cameraPage()||extra==null||!extra.optBoolean("ptz_control_enabled"))return;
+  closeCameraDialog();final int g=generation;final Api client=api;final String auth=token,id=row.optString("id");
+  LinearLayout panel=vertical();panel.setPadding(dp(16),dp(10),dp(16),dp(10));
+  EditText port=new EditText(this),login=new EditText(this),password=new EditText(this);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт ONVIF");login.setSingleLine(true);login.setHint("Логин ONVIF");password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль ONVIF");
+  panel.addView(port);panel.addView(login);panel.addView(password);TextView info=text("Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("PTZ · "+row.optString("name","Камера")).setView(panel).setNegativeButton("Закрыть",null).create();
+  java.util.ArrayList<Button> buttons=new java.util.ArrayList<>();boolean[] running={false};AlertDialog[] confirmation={null};
+  String[] directions={"left","right","up","down","zoom_in","zoom_out"},labels={"←","→","↑","↓","Зум +","Зум −"};
+  for(int i=0;i<directions.length;i++){
+   final String direction=directions[i],label=labels[i];
+   Button b=button(label,()->{
+    if(running[0]||confirmation[0]!=null||cameraDialog!=dialog||!visible||!admin()||generation!=g||!auth.equals(token))return;
+    final int pn;try{pn=Integer.parseInt(port.getText().toString());if(pn<1||pn>65535||login.length()==0||password.length()==0)throw new Exception();}catch(Exception e){info.setText("Укажите порт и действующие данные ONVIF.");return;}
+    AlertDialog ask=new AlertDialog.Builder(this).setTitle("Подтверждение PTZ").setMessage("Выполнить один шаг "+label+"?").setNegativeButton("Отмена",null).setPositiveButton("Выполнить",(ignored,w)->{
+     if(running[0]||cameraDialog!=dialog||!visible||!admin()||generation!=g||!auth.equals(token))return;
+     final JSONObject body;try{body=new JSONObject().put("id",id).put("revision",row.optLong("revision")).put("onvif_port",pn).put("username",login.getText().toString()).put("password",password.getText().toString()).put("direction",direction).put("confirmed",true);}catch(JSONException e){return;}
+     password.setText("");running[0]=true;for(Button x:buttons)x.setEnabled(false);info.setText("Проверка профиля и команда…");
+     executor.execute(()->{String message;try{JSONObject r=client.post("/cameras/ptz",auth,body);message=r.optBoolean("acknowledged")?"Запрос подтверждён. Проверьте положение камеры.":"Результат неизвестен — проверьте камеру.";}catch(Exception e){message="Команда не подтверждена. Проверьте положение перед повтором.";}finally{body.remove("password");}
+      final String result=message;handler.post(()->{if(cameraDialog==dialog&&visible&&admin()&&generation==g&&auth.equals(token)){running[0]=false;for(Button x:buttons)x.setEnabled(true);info.setText(result);}});
+     });
+    }).create();
+    confirmation[0]=ask;ask.setOnDismissListener(ignored->{if(confirmation[0]==ask)confirmation[0]=null;});ask.show();ask.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+   });buttons.add(b);panel.addView(b);
+  }
+  dialog.setOnDismissListener(ignored->{if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(cameraDialog==dialog)cameraDialog=null;});
+  cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}

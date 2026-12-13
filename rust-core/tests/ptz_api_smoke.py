@@ -54,9 +54,10 @@ try:
         env={"PATH":"/usr/bin:/bin","TUYA_RUST_PRODUCTION":"1","TUYA_RUST_COMBINED":"1","TUYA_RUST_COMBINED_WRITE":"1","TUYA_PREVIEW_ADMIN_WRITE":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_BIND_IPV4":"127.0.0.1","TUYA_RUST_HTTPS_HOSTS":"fixture.invalid","TUYA_NETWORKS":"192.168.100.0/24","TUYA_CAMERA_PTZ":"1"}
         with (p/"log").open("w") as log:
             proc=subprocess.Popen([str(binary),"serve-production",str(data/"tuyaserver.sqlite3"),str(port),str(cert),str(key),str(data/"master.key"),"--exclusive"],env=env,stdout=log,stderr=log)
-            def req(path,body=None,cookie=None,status=200):
+            def req(path,body=None,cookie=None,status=200,bearer=None):
                 headers={}
                 if cookie:headers["Cookie"]=cookie
+                if bearer:headers["Authorization"]="Bearer "+bearer
                 if body is not None:headers.update({"Content-Type":"application/json","Origin":url,"X-Tuya-Request":"1"})
                 q=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
                 try:r=urllib.request.urlopen(q,context=ctx,timeout=40)
@@ -73,13 +74,16 @@ try:
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:c.execute("UPDATE camera_registry SET saved_revision=revision WHERE id=?",(saved["id"],))
                 body={"id":saved["id"],"revision":saved["revision"],"onvif_port":fixture.server_port,"username":"synthetic","password":"fixture","direction":"left","confirmed":True}
                 req("/api/cameras/ptz",body,status=401)
+                mobile=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
+                req("/api/v1/cameras/ptz",body,cookie=cookie,status=401)
+                req("/api/cameras/ptz",body,bearer=mobile,status=401)
                 req("/api/cameras/ptz",dict(body,confirmed=False),cookie,400)
                 req("/api/cameras/ptz",dict(body,revision=0),cookie,409)
                 wrong_profile=True;req("/api/cameras/ptz",body,cookie,409);assert moves==[]
                 time.sleep(3.1);wrong_profile=False
                 result=req("/api/cameras/ptz",body,cookie)[0];assert result["acknowledged"] and not result["position_verified"];assert len(moves)==1
                 req("/api/cameras/ptz",body,cookie,409);assert len(moves)==1
-                time.sleep(3.1);fail_move=True;req("/api/cameras/ptz",body,cookie,502);assert len(moves)==2
+                time.sleep(3.1);fail_move=True;req("/api/v1/cameras/ptz",body,status=502,bearer=mobile);assert len(moves)==2
                 print("PTZ API PASS: isolated exact profile, opt-in, confirmation, revision, one finite step, cooldown, uncertain response not retried")
             finally:
                 proc.terminate()

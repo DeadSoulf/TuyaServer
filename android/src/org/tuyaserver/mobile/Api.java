@@ -69,6 +69,14 @@ final class Api {
   if(data.length<16||data.length>max||data[4]!='f'||data[5]!='t'||data[6]!='y'||data[7]!='p')throw new IOException("Invalid MP4");
   return data;
  }
+ byte[] liveClip(String id,boolean sub,String token)throws Exception{
+  if(noise==null||!id.matches("cam_[0-9a-f]{32}")||token==null)throw new IllegalArgumentException("Invalid live request");
+  NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1/video/"+id+"/live-clip?stream="+(sub?"sub":"main")+"&hevc=false",token,null,4*1024*1024);
+  if(r.status!=200)throw new Failure(r.status);
+  byte[] b=r.body;
+  if(!r.type.split(";")[0].trim().equalsIgnoreCase("video/mp4")||b.length<16||b.length>4*1024*1024||b[4]!='f'||b[5]!='t'||b[6]!='y'||b[7]!='p')throw new IOException("Invalid live MP4");
+  return b;
+ }
  private JSONObject request(String path,String token,JSONObject body)throws Exception {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   if(noise!=null){
@@ -80,7 +88,7 @@ final class Api {
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
    
-   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/")||path.equals("/cameras/verify-streams"))?45000:12000);c.setUseCaches(false);
+   c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout((path.equals("/devices/switch")||path.startsWith("/yandex/")||path.equals("/cameras/verify-streams")||path.equals("/cameras/ptz"))?45000:12000);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);
    if(body!=null){

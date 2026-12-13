@@ -2441,6 +2441,33 @@ function openCameraPtz(c,who){
  const close=el('button','Закрыть');close.type='button';close.onclick=()=>dialog.close();form.append(close);
  dialog.addEventListener('close',()=>{user.value='';password.value='';dialog.remove()},{once:true});document.body.append(dialog);dialog.showModal();
 }
+async function openCameraDetection(c,who){
+ if(who!==activeUser||!isAdmin()||c.archived)return;
+ const d=await api('cameras/detection/'+encodeURIComponent(c.id));
+ if(who!==activeUser||!isAdmin())return;
+ const dialog=el('dialog'),status=el('p','Настройки сохраняются как черновик. Для применения требуется отдельно передать конфигурацию Frigate и перезапустить его.');
+ dialog.append(el('h2','Детекция · '+c.name),status);
+ const fields={};
+ const spec=[['threshold','Порог изменения яркости (1–255)',1,255,1],['contour_area','Минимальная область движения (1–1000)',1,1000,1],['object_score','Порог уверенности объекта (0.50–0.99)',0.5,0.99,0.01],['left','Левая граница зоны',0,1,0.01],['top','Верхняя граница зоны',0,1,0.01],['right','Правая граница зоны',0,1,0.01],['bottom','Нижняя граница зоны',0,1,0.01]];
+ const zone=el('input');zone.type='checkbox';zone.checked=d.settings.zone_enabled===true;
+ const label=el('label','Отслеживать зону person/car ');label.append(zone);dialog.append(label);
+ const preview=el('div');preview.style.cssText='position:relative;width:100%;max-width:420px;aspect-ratio:16/9;background:#222;overflow:hidden;border:1px solid #888';
+ const image=el('img');image.alt='Последний кадр';image.style.cssText='display:block;width:100%;height:100%;object-fit:fill';const rect=el('div');rect.style.cssText='position:absolute;border:2px solid #ffd54a;box-sizing:border-box;background:rgba(255,213,74,.14);pointer-events:none';preview.append(image,rect);dialog.append(preview);
+ // Fixed authenticated same-origin camera frame. No external image URLs.
+ image.src='/api/frigate/cameras/'+encodeURIComponent(c.id)+'/frame?t='+Date.now();
+ const draw=()=>{const v=Object.fromEntries(Object.entries(fields).map(([k,x])=>[k,x.valueAsNumber]));rect.hidden=!zone.checked||![v.left,v.top,v.right,v.bottom].every(Number.isFinite)||v.right<=v.left||v.bottom<=v.top;rect.style.left=(100*v.left)+'%';rect.style.top=(100*v.top)+'%';rect.style.width=(100*(v.right-v.left))+'%';rect.style.height=(100*(v.bottom-v.top))+'%'};
+ for(const [key,title,min,max,step] of spec){const l=el('label',title),input=el('input');input.type='number';input.min=min;input.max=max;input.step=step;input.value=String(d.settings[key]);input.addEventListener('input',draw);fields[key]=input;l.append(input);dialog.append(l)}
+ zone.addEventListener('change',draw);draw();
+ dialog.append(el('p','Зона отмечает присутствие объектов, но сама по себе не ограничивает все события и не является маской приватности. Чем выше порог и минимальная область, тем меньше чувствительность к движению.'));
+ const save=el('button','Сохранить черновик'),close=el('button','Закрыть');save.type=close.type='button';dialog.append(save,close);
+ close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{image.removeAttribute('src');dialog.remove()},{once:true});
+ save.onclick=async()=>{if(save.disabled||!dialog.open||who!==activeUser||!isAdmin())return;
+  const settings={zone_enabled:zone.checked};for(const [k,x] of Object.entries(fields)){if(!x.checkValidity()||!Number.isFinite(x.valueAsNumber)){status.textContent='Проверьте диапазоны значений.';return}settings[k]=x.valueAsNumber}
+  if(settings.right-settings.left<0.01||settings.bottom-settings.top<0.01){status.textContent='Зона должна иметь ненулевую ширину и высоту.';return}
+  save.disabled=true;try{await api('cameras/detection',{id:c.id,revision:d.revision,settings});if(who===activeUser&&isAdmin()){dialog.close();await cameraList();$('cameraManagerStatus').textContent='Черновик детекции сохранён. Передайте настройки Frigate отдельно.'}}catch(e){if(dialog.open&&who===activeUser)status.textContent=e.message}finally{save.disabled=false}
+ };
+ document.body.append(dialog);dialog.showModal();
+}
 function cameraRegistryCard(c,who,ptzEnabled=false){
  const tile=el('div',undefined,'tile camera-compact-card');
  const state=c.archived?'В архиве':c.enabled?'Включена':'Отключена';
@@ -2449,6 +2476,7 @@ function cameraRegistryCard(c,who,ptzEnabled=false){
  const edit=el('button',c.archived?'Восстановить / изменить':'Настройки');edit.type='button';edit.onclick=()=>{if(current())cameraEdit(c)};tile.append(edit);
  if(ptzEnabled&&c.enabled&&!c.archived&&!c.pending&&String(c.transport).startsWith('rtsp_')){const ptz=el('button','PTZ · управление');ptz.type='button';ptz.onclick=()=>{if(current())openCameraPtz(c,who)};tile.append(ptz)}
  const details=cameraDetails('Дополнительно');details.append(el('small',c.address+':'+c.port),el('p',c.pending?'Изменения не переданы Frigate':'Конфигурация передана Frigate; наличие видео проверяется отдельно','subtle'));
+ if(!c.archived){const detect=el('button','Зона и чувствительность');detect.type='button';detect.onclick=()=>run(async()=>{if(current())await openCameraDetection(c,who)});details.append(detect)}
  if(!c.archived){const archive=el('button','Убрать из активных');archive.type='button';archive.onclick=()=>run(async()=>{if(!current()||!confirm('Отключить камеру? Записи не удаляются этой командой. Затем передайте изменения Frigate.'))return;await api('cameras/archive',{id:c.id,revision:c.revision});if(current())await cameraList()});details.append(archive)}
  const apply=el('button','Передать настройки Frigate');apply.type='button';apply.onclick=()=>run(async()=>{if(!current()||!confirm('Передать конфигурацию камеры? Для применения потребуется отдельный перезапуск Frigate.'))return;apply.disabled=true;try{await api('cameras/apply',{id:c.id,revision:c.revision});if(current()){await cameraList();if(current())$('cameraManagerStatus').textContent='Настройки сохранены Frigate. Требуется перезапуск.'}}finally{apply.disabled=false}});
  if(c.pending)tile.append(apply);else details.append(apply);

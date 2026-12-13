@@ -124,6 +124,12 @@ try:
                 raw,h=req(f"/api/v1/video/{camera}/live?stream=main",extra=bearer);assert raw==segment and h["Content-Type"]=="video/mp4"
                 subprocess.run(["ffmpeg","-nostdin","-v","error","-i","pipe:0","-f","null","-"],input=raw,check=True,timeout=10)
                 req(f"/api/v1/video/{camera}/live?stream=main",extra={**bearer,"Range":"bytes=10-"},code=416)
+                live_clip=f"/api/v1/video/{camera}/live-clip?stream="
+                req(live_clip+"main",cookie=cookie,code=401);req(live_clip+"main",extra=vh,code=403)
+                for stream,expected in [("main",segment),("sub",sub_segment)]:
+                    raw,h=req(live_clip+stream,extra=bearer);assert raw==expected and len(raw)<=4*1024*1024 and h["Content-Type"]=="video/mp4"
+                    subprocess.run(["ffmpeg","-nostdin","-v","error","-i","pipe:0","-f","null","-"],input=raw,check=True,timeout=10)
+
                 for path,kwargs in [(q.replace("/recordings?","/events?"),{"cookie":cookie}),(mq.replace("/recordings?","/events?"),{"extra":bearer})]:
                     events=json.loads(req(path,**kwargs)[0]);assert len(events["events"])==1 and events["events"][0]["label"]=="person";assert "private" not in str(events)
                 req("/api/cameras/ptz",{"id":camera,"revision":1,"onvif_port":80,"username":"fixture","password":"fixture","direction":"left","confirmed":True},cookie=cookie,code=403)

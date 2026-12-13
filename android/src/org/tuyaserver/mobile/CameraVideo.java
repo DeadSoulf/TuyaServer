@@ -15,7 +15,7 @@ import java.util.concurrent.Future;
 import org.json.*;
 
 /** Admin-only video dialog. HTTPS live uses the native fragmented MP4 player;
- *  Noise v1 supports bounded archive files only, never an insecure fallback.
+ *  Noise v1 supports bounded MP4 live bursts and archive files, never an insecure fallback.
  *  Archive bytes live only in a bounded in-memory MediaDataSource. */
 final class CameraVideo {
  private final MainActivity a;
@@ -112,8 +112,8 @@ final class CameraVideo {
  private MediaPlayer prepare(int request){
   MediaPlayer p=new MediaPlayer();player=p;ready=false;toggle.setEnabled(false);
   p.setDisplay(surface.getHolder());p.setVolume(0,0);
-  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;toggle.setEnabled(true);info.setText(live?"Онлайн · HTTPS":"Архив · "+label(clips.get(index)));if(!live&&seek!=null){int duration=Math.max(0,m.getDuration());seek.setMax(duration);seek.setEnabled(duration>0);if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested)m.start();});
-  p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(!live&&index+1<clips.size()&&playingRequested)openClip(index+1,false);else{info.setText(live?"Сеанс потока завершён. Переподключите.":"Конец доступных записей");}});
+  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live&&seek!=null){int duration=Math.max(0,m.getDuration());seek.setMax(duration);seek.setEnabled(duration>0);if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested)m.start();});
+  p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(live&&client.noise!=null&&playingRequested)openLive();else if(!live&&index+1<clips.size()&&playingRequested)openClip(index+1,false);else{info.setText(live?"Сеанс потока завершён. Переподключите.":"Конец доступных записей");}});
   p.setOnErrorListener((m,what,extra)->{if(current()&&epoch==request&&player==m){cancelMedia();info.setText(live?"Прямой поток не воспроизводится этим устройством. Выберите другой поток или кадры.":"Не удалось воспроизвести MP4. Проверьте кодек или выберите другой фрагмент.");}return true;});
   return p;
  }
@@ -124,7 +124,15 @@ final class CameraVideo {
  }
  private void openLive(){
   if(!current()||!surfaceReady)return;
-  cancelMedia();if(client.noise!=null){info.setText("Прямой эфир через Noise v1 пока не поддерживается. Используйте кадры или доверенный HTTPS.");return;}
+  cancelMedia();if(client.noise!=null){
+   final int request=epoch;playingRequested=true;info.setText("Получение живого MP4 через Noise…");
+   pending=a.executor.submit(()->{try{
+    byte[] bytes=client.liveClip(id,sub,auth);
+    if(Thread.currentThread().isInterrupted()){java.util.Arrays.fill(bytes,(byte)0);return;}
+    a.handler.post(()->{if(!current()||epoch!=request){java.util.Arrays.fill(bytes,(byte)0);return;}pending=null;try{source=new BytesSource(bytes);MediaPlayer p=prepare(request);p.setDataSource(source);p.prepareAsync();}catch(Exception e){cancelMedia();info.setText("MP4 не поддерживается проигрывателем.");}});
+   }catch(Exception e){a.handler.post(()->fail(e,request));}});
+   return;
+  }
   final int request=epoch;playingRequested=true;info.setText("Подключение к H.264 / fMP4…");
   // Exact server endpoint; bearer remains in a header. No token in URL.
   try{MediaPlayer p=prepare(request);java.util.Map<String,String> headers=new java.util.HashMap<>();headers.put("Authorization","Bearer "+auth);headers.put("android-allow-cross-domain-redirect","0");
