@@ -14,7 +14,7 @@ async fn web_command(app:Shared,h:HeaderMap,source:String,dp:String,expected:boo
         if !fresh(app,db.connection(),&json!({"source_key":source}),source.starts_with("zigbee:"))?{return Err(ApiError(StatusCode::CONFLICT,"Нет свежего состояния"))}
         let cmd=crate::control::Command{source,expected,value};
         let token=cookie(&h).ok_or_else(unauth)?;
-        let valid=||Ok(app.sessions.principal_for(db.connection(),&token,Audience::Web)?.is_some_and(|p|p==u));
+        let valid=||Ok(app.sessions.principal_from(db.connection(),&token,Audience::Web,home_peer(&h))?.is_some_and(|p|p==u));
         use crate::control::Failure;
         match pilot.switch(db,&app.db,&u.username,&cmd,Some(&dp),valid).map_err(internal)?{
             Ok(v)=>Ok(Json(json!({"dps":{dp:v}}))),
@@ -95,7 +95,7 @@ pub(super) async fn bulk_switch(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
             return Err(ApiError(StatusCode::CONFLICT,"Состояние или разрешение реле изменилось"))
         }
         let rows=bulk_run(&b.items,|i|{
-            let valid=||Ok(app.sessions.principal_for(db.connection(),&token,Audience::Web)?.is_some_and(|p|p==u));
+            let valid=||Ok(app.sessions.principal_from(db.connection(),&token,Audience::Web,home_peer(&h))?.is_some_and(|p|p==u));
             if !valid().unwrap_or(false){return "denied"}
             if !fresh(app,db.connection(),&json!({"source_key":i.source}),true).unwrap_or(false){return "stale"}
             let cmd=crate::control::Command{source:i.source.clone(),expected:i.expected,value:b.value};

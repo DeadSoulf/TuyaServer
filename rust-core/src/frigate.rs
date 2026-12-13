@@ -131,3 +131,19 @@ pub(crate) fn alert_stats(db:&rusqlite::Connection)->Option<Vec<Value>> {
     let raw=read(&client,port,"stats",MAX_STATS).ok()?;
     camera_rows(&serde_json::from_slice(&raw).ok()?)
 }
+
+pub(crate) fn live_registered(c:&rusqlite::Connection,id:&str)->rusqlite::Result<bool>{
+    if !camera_id(id) || !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get::<_,bool>(0))?{return Ok(false)}
+    c.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND enabled=1 AND archived=0)",[id],|r|r.get(0))
+}
+
+#[test]
+fn frame_requires_live_registry_entry(){
+    let c=rusqlite::Connection::open_in_memory().unwrap();
+    assert!(!live_registered(&c,"front").unwrap());
+    c.execute_batch("CREATE TABLE camera_registry(id,enabled,archived); INSERT INTO camera_registry VALUES('front',1,0),('old',1,1),('off',0,0)").unwrap();
+    for id in ["missing","old","off","../front"]{assert!(!live_registered(&c,id).unwrap());}
+    assert!(live_registered(&c,"front").unwrap());
+    c.execute("UPDATE camera_registry SET enabled=0 WHERE id='front'",[]).unwrap();
+    assert!(!live_registered(&c,"front").unwrap());
+}

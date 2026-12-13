@@ -40,6 +40,26 @@ impl Web{
         Ok(Self{html,csp,port})
     }
 }
+// Populated only from the TLS socket after stripping incoming values.
+const DIRECT_PEER:&str="x-tuya-verified-peer";
+fn home_peer(h:&HeaderMap)->Option<Ipv4Addr>{
+    h.get(DIRECT_PEER)?.to_str().ok()?.parse().ok()
+}
+fn mark_peer(req:&mut Request,production:bool){
+    req.headers_mut().remove(DIRECT_PEER);
+    if !production || ["forwarded","x-forwarded-for","x-real-ip","x-tuya-ingress"].iter().any(|k|req.headers().contains_key(*k)){return}
+    let Some(peer)=req.extensions().get::<axum::extract::ConnectInfo<SocketAddr>>() else{return};
+    let std::net::IpAddr::V4(ip)=peer.0.ip() else{return};
+    if ip.is_private() && registry::networks().is_ok_and(|nets|nets.iter().any(|n|n.contains(ip))){
+        if let Ok(v)=HeaderValue::from_str(&ip.to_string()){req.headers_mut().insert(DIRECT_PEER,v);}
+    }
+}
+#[test]
+fn remember_rejects_spoofed_headers(){
+    let mut req=Request::builder().header(DIRECT_PEER,"192.168.1.2").header("x-forwarded-for","192.168.1.2").body(axum::body::Body::empty()).unwrap();
+    mark_peer(&mut req,true);
+    assert!(home_peer(req.headers()).is_none());
+}
 const COOKIE:&str="tuya_session";
 fn cookie(h:&HeaderMap)->Option<String>{
     let mut token=None;
@@ -60,7 +80,7 @@ fn unauth()->ApiError{ApiError(StatusCode::UNAUTHORIZED,"Требуется вх
 fn configured(app:&App)->std::result::Result<&Web,ApiError>{app.web.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND,"Not found"))}
 fn principal(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<Option<crate::auth::PublicAccount>,ApiError>{
     configured(app)?;
-    match cookie(h){Some(t)=>app.sessions.principal_for(db,&t,Audience::Web).map_err(internal),None=>Ok(None)}
+    match cookie(h){Some(t)=>app.sessions.principal_from(db,&t,Audience::Web,home_peer(h)).map_err(internal),None=>Ok(None)}
 }
 pub(super) fn allowed_hosts(port:u16,production:bool)->Result<std::collections::BTreeSet<String>>{
     let mut hosts=std::collections::BTreeSet::from([format!("127.0.0.1:{port}"),format!("localhost:{port}")]);
@@ -75,7 +95,8 @@ pub(super) fn allowed_hosts(port:u16,production:bool)->Result<std::collections::
     Ok(hosts)
 }
 fn h_host_count(h:&HeaderMap)->usize{h.get_all(header::HOST).iter().count()}
-pub(super) async fn guard(State(app):State<Shared>,req:Request,next:middleware::Next)->Response{
+pub(super) async fn guard(State(app):State<Shared>,mut req:Request,next:middleware::Next)->Response{
+    mark_peer(&mut req,app.production);
     if req.uri().path().starts_with("/api/v1/"){return next.run(req).await}
     let Some(web)=&app.web else{return ApiError(StatusCode::NOT_FOUND,"Not found").into_response()};
     // HTTP/2 uses :authority rather than a separate Host header.
@@ -105,11 +126,12 @@ async fn manifest()->Response{
 }
 async fn icon192()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(192).expect("embedded icon")).into_response()}
 async fn icon512()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(512).expect("embedded icon")).into_response()}
-async fn health(State(app):State<Shared>)->ApiResult{
-    work(app,|app,db|{
+async fn health(State(app):State<Shared>,h:HeaderMap)->ApiResult{
+    let remember=home_peer(&h).is_some();
+    work(app,move|app,db|{
         configured(app)?;
         let setup:bool=db.connection().query_row("SELECT NOT EXISTS(SELECT 1 FROM admin WHERE id=1)",[],|r|r.get(0)).map_err(internal)?;
-        Ok(Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":app.pilot.as_ref().is_some_and(|p|p.wifi_enabled()),"zigbee_control_enabled":app.pilot.as_ref().is_some_and(|p|p.zigbee_enabled()),"migration_preview":true,"runtime":"rust","production":app.production})))
+        Ok(Json(json!({"status":"ok","remember_lan":remember,"version":env!("CARGO_PKG_VERSION"),"setup_required":setup,"control_enabled":app.pilot.as_ref().is_some_and(|p|p.wifi_enabled()),"zigbee_control_enabled":app.pilot.as_ref().is_some_and(|p|p.zigbee_enabled()),"migration_preview":true,"runtime":"rust","production":app.production})))
     }).await
 }
 async fn session(State(app):State<Shared>,h:HeaderMap)->ApiResult{
@@ -120,24 +142,26 @@ async fn session(State(app):State<Shared>,h:HeaderMap)->ApiResult{
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WebLogin{#[serde(default="admin")]username:String,password:String}
+struct WebLogin{#[serde(default="admin")]username:String,password:String,#[serde(default)]remember_lan:bool}
 fn admin()->String{"admin".into()}
 async fn login(State(app):State<Shared>,h:HeaderMap,Json(body):Json<WebLogin>)->std::result::Result<Response,ApiError>{
     if !(1..=40).contains(&body.username.chars().count())||!(1..=256).contains(&body.password.chars().count()){return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Некорректные поля запроса"))}
     let data=work(app,move|app,db|{
         configured(app)?;
-        match app.sessions.login_for(db.connection(),&body.username,&body.password,Audience::Web).map_err(internal)?{
+        let peer=if body.remember_lan{Some(home_peer(&h).ok_or_else(denied)?)}else{None};
+        match app.sessions.login_from(db.connection(),&body.username,&body.password,Audience::Web,peer).map_err(internal)?{
             LoginResult::Accepted(r)=>{
                 if let Some(old)=cookie(&h){app.sessions.revoke_for(&old,Audience::Web).map_err(internal)?;}
-                Ok(Json(json!({"token":r.access_token,"user":r.user})))
+                Ok(Json(json!({"token":r.access_token,"user":r.user,"ttl":r.expires_in})))
             }
             LoginResult::Invalid=>Err(unauth()),
             LoginResult::Limited=>Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Подождите минуту")),
         }
     }).await?.0;
+    let ttl=data["ttl"].as_u64().ok_or_else(||internal("missing ttl"))?;
     let token=data["token"].as_str().ok_or_else(||internal("missing token"))?;
     let mut r=Json(json!({"ok":true,"user":data["user"],"secure_transport":true,"secret_transport":true})).into_response();
-    r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict")).map_err(internal)?);
+    r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; Max-Age={ttl}; Secure; HttpOnly; SameSite=Strict")).map_err(internal)?);
     Ok(r)
 }
 async fn logout(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->std::result::Result<Response,ApiError>{
@@ -196,14 +220,19 @@ async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(result))}).await
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
-    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}Ok(Json(json!(true)))}).await?;
+    let check=|app:Shared,h:HeaderMap,id:String|async move{
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&h)?.ok_or_else(unauth)?.role!="admin"{return Err(denied())}if !crate::frigate::live_registered(db.connection(),&id).map_err(internal)?{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}Ok(Json(json!(true)))}).await?;
+    Ok::<(),ApiError>(())};
+    check(app.clone(),h.clone(),id.clone()).await?;
+    let fetch_id=id.clone();
     let production=app.production;
-    let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&id)).await.map_err(internal)?.map_err(|e|match e{
+    let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&fetch_id)).await.map_err(internal)?.map_err(|e|match e{
         crate::frigate::FrameError::Invalid=>ApiError(StatusCode::BAD_REQUEST,"Некорректное имя камеры"),
         crate::frigate::FrameError::Disabled=>ApiError(StatusCode::SERVICE_UNAVAILABLE,"Камеры не подключены"),
         crate::frigate::FrameError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Подождите"),
         crate::frigate::FrameError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"Кадр недоступен")
     })?;
+    check(app,h,id).await?;
     Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
 }
 pub(super) fn routes()->Router<Shared>{

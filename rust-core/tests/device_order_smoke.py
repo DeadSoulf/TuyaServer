@@ -50,7 +50,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
                 time.sleep(.1)
         else:
             raise RuntimeError("preview not ready")
+        spoof={"X-Tuya-Verified-Peer":"192.168.1.7","X-Forwarded-For":"192.168.1.7"}
+        assert req("/api/health",headers=spoof)[0]["remember_lan"] is False
+        req("/api/login",{"username":"admin","password":password,"remember_lan":True},headers=spoof,status=403)
         _,h=req("/api/login",{"username":"admin","password":password})
+        assert "Max-Age=43200;" in h["Set-Cookie"]
         wh={"Cookie":h["Set-Cookie"].split(";",1)[0]}
         m,_=req("/api/v1/auth/login",{"username":"admin","password":password})
         mh={"Authorization":"Bearer "+m["access_token"]}

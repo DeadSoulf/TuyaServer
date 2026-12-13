@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onPause(){if(snapshotPreview!=null)snapshotPreview.close();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -650,7 +650,7 @@ public final class MainActivity extends Activity {
  void renderCameras(){
   if(!admin())return;
   LinearLayout tools=card("Видеонаблюдение");
-  caption(tools,"Просмотр последних кадров и проверка потоков. Прямой эфир и архив пока недоступны.");
+  caption(tools,"Кадры с ручным или автоматическим обновлением и проверка потоков. Прямой эфир и архив пока недоступны.");
   tools.addView(button("Найти камеры в сети",()->onvifDiscover()));
   tools.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));
   tools.addView(button("Диагностика Frigate",()->frigateCheck()));
@@ -670,7 +670,7 @@ public final class MainActivity extends Activity {
   if(shown==0)caption(card("Камеры"),"Нет активных записей в реестре. Воспользуйтесь поиском или добавьте камеру в Web.");
  }
  AlertDialog cameraDialog;
- void closeCameraDialog(){if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
+ void closeCameraDialog(){if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
  String cameraDiscoveryLabel(JSONObject item){
   ArrayList<String> ways=new ArrayList<>();String protocol=item.optString("protocol");
   if(item.optBoolean("sadp")||"sadp".equals(protocol)){String kind=item.optString("device_kind");ways.add("SADP "+item.optString("model")+" · "+("ipc".equals(kind)?"IP-камера":"recorder".equals(kind)?"Регистратор":"intercom_or_access".equals(kind)?"Домофон / СКУД":"Тип не определён"));if(item.optInt("sdk_port")>0)ways.add("SDK "+item.optInt("sdk_port"));}
@@ -808,15 +808,11 @@ public final class MainActivity extends Activity {
  void cameraFrame(String id){cameraFrame(id,"Камера");}
  void cameraFrame(String id,String name){
   if(!admin()||token==null||!visible||!(cameraPage()||tab==MAP)||!id.matches("[a-zA-Z0-9_-]{1,128}"))return;
-  closeCameraDialog();int g=generation;Api client=api;String auth=token;LinearLayout panel=vertical();panel.setPadding(dp(16),dp(12),dp(16),dp(12));
-  TextView info=text("Получение кадра…",14,MUTED);panel.addView(info);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,dp(240)));
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;
-  final Button[] refresh={null};Runnable load=()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin())return;refresh[0].setEnabled(false);image.setImageDrawable(null);info.setText("Получение кадра…");
-   executor.execute(()->{try{byte[] bytes=client.cameraFrame(id,auth);android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>4096||bounds.outHeight>2160)throw new java.io.IOException("Image size");android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap==null)throw new java.io.IOException("Image decode");
-    handler.post(()->{if(cameraDialog!=dialog||g!=generation||!visible||!admin()){bitmap.recycle();return;}image.setImageBitmap(bitmap);info.setText("Последний доступный кадр · не прямой эфир");refresh[0].setEnabled(true);});}
-    catch(Exception ex){handler.post(()->{if(cameraDialog==dialog&&g==generation&&visible&&admin()){if(ex instanceof Api.Failure&&((Api.Failure)ex).status==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}info.setText("Кадр недоступен. Проверьте связь.");refresh[0].setEnabled(true);}});}});};
-  refresh[0]=button("Обновить кадр",load);panel.addView(refresh[0]);dialog.setOnDismissListener(x->{image.setImageDrawable(null);if(cameraDialog==dialog)cameraDialog=null;});dialog.show();load.run();
+  closeCameraDialog();
+  snapshotPreview=new CameraPreview(this,id,name);
+  snapshotPreview.show();
  }
+ CameraPreview snapshotPreview;
  String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}
  void renderYandex(){
   LinearLayout c=card("Дом с Алисой");

@@ -96,6 +96,7 @@ fn fingerprint(s: &str) -> Fingerprint { Sha256::digest(s.as_bytes()).into() }
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(crate) enum Audience { Mobile, Web }
 struct Session {
+    peer:Option<std::net::Ipv4Addr>,
     audience:Audience,
     user: PublicAccount,
     revision: i64,
@@ -137,6 +138,11 @@ impl Sessions {
         self.login_for(db,username,password,Audience::Mobile)
     }
     pub(crate) fn login_for(&self,db:&Connection,username:&str,password:&str,audience:Audience)->Result<LoginResult>{
+        self.login_from(db,username,password,audience,None)
+    }
+    pub(crate) fn login_from(&self,db:&Connection,username:&str,password:&str,audience:Audience,peer:Option<std::net::Ipv4Addr>)->Result<LoginResult>{
+        if peer.is_some() && audience!=Audience::Web {anyhow::bail!("invalid audience")}
+        let ttl=if peer.is_some(){30*86400}else{SESSION_TTL};
         if !self.permit_login()? { return Ok(LoginResult::Limited); }
         let Some(record) = verify_record(db, username, password)? else { return Ok(LoginResult::Invalid); };
         let mut random = [0u8; 32];
@@ -154,23 +160,26 @@ impl Sessions {
         }
         let user = record.public;
         state.sessions.insert(digest, Session {
-            audience,
+            audience,peer,
             user: user.clone(), revision: record.revision, password: fingerprint(&record.password),
-            expires: now + Duration::from_secs(SESSION_TTL),
+            expires: now + Duration::from_secs(ttl),
         });
-        Ok(LoginResult::Accepted(LoginReply { access_token: token, token_type: "Bearer", expires_in: SESSION_TTL, user }))
+        Ok(LoginResult::Accepted(LoginReply { access_token: token, token_type: "Bearer", expires_in: ttl, user }))
     }
     pub(crate) fn principal(&self, db: &Connection, token: &str) -> Result<Option<PublicAccount>> {
         self.principal_for(db,token,Audience::Mobile)
     }
     pub(crate) fn principal_for(&self,db:&Connection,token:&str,audience:Audience)->Result<Option<PublicAccount>>{
+        self.principal_from(db,token,audience,None)
+    }
+    pub(crate) fn principal_from(&self,db:&Connection,token:&str,audience:Audience,peer:Option<std::net::Ipv4Addr>)->Result<Option<PublicAccount>>{
         if token.len() != SESSION_TOKEN_LEN || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Ok(None);
         }
         let key = fingerprint(token);
         let mut state = self.state()?;
         let Some(s) = state.sessions.get(&key) else { return Ok(None); };
-        if s.audience!=audience{return Ok(None)}
+        if s.audience!=audience || (s.peer.is_some() && s.peer!=peer){return Ok(None)}
         let valid = s.expires > Instant::now() && account(db, &s.user.username)?.is_some_and(|r|
             r.public.enabled && r.public == s.user && r.revision == s.revision &&
             bool::from(fingerprint(&r.password).ct_eq(&s.password))
@@ -310,4 +319,21 @@ mod tests {
         }
         assert!(!verify_password(&"x".repeat(257), CURRENT));
     }
+}
+
+#[test]
+fn remembered_web_session_is_peer_bound(){
+    let db=Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE admin(id INTEGER PRIMARY KEY,password TEXT);INSERT INTO admin VALUES(1,'fixture')").unwrap();
+    let sessions=Sessions::default();
+    let peer=Some(std::net::Ipv4Addr::new(192,168,1,7));
+    let token="a".repeat(SESSION_TOKEN_LEN);
+    sessions.state().unwrap().sessions.insert(fingerprint(&token),Session{peer,audience:Audience::Web,user:account(&db,"admin").unwrap().unwrap().public,revision:0,password:fingerprint("fixture"),expires:Instant::now()+Duration::from_secs(100)});
+    let valid=|addr|sessions.principal_from(&db,&token,Audience::Web,addr).unwrap().is_some();
+    assert!(!valid(None));
+    assert!(!valid(Some(std::net::Ipv4Addr::new(192,168,1,8))));
+    assert!(sessions.principal(&db,&token).unwrap().is_none());
+    assert!(valid(peer));
+    sessions.revoke_for(&token,Audience::Web).unwrap();
+    assert!(!valid(peer));
 }

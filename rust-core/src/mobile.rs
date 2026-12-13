@@ -325,15 +325,20 @@ async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(result))}).await
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
+    let check=|app:Shared,h:HeaderMap,id:String|async move{
     let t=token(&h)?;
-    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}if !crate::frigate::live_registered(db.connection(),&id).map_err(internal)?{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}Ok(Json(json!(true)))}).await?;
+    Ok::<(),ApiError>(())};
+    check(app.clone(),h.clone(),id.clone()).await?;
+    let fetch_id=id.clone();
     let production=app.production;
-    let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&id)).await.map_err(internal)?.map_err(|e|match e{
+    let bytes=tokio::task::spawn_blocking(move||crate::frigate::frame(production,&fetch_id)).await.map_err(internal)?.map_err(|e|match e{
         crate::frigate::FrameError::Invalid=>ApiError(StatusCode::BAD_REQUEST,"Некорректное имя камеры"),
         crate::frigate::FrameError::Disabled=>ApiError(StatusCode::SERVICE_UNAVAILABLE,"Камеры не подключены"),
         crate::frigate::FrameError::Busy=>ApiError(StatusCode::TOO_MANY_REQUESTS,"Подождите"),
         crate::frigate::FrameError::Unavailable=>ApiError(StatusCode::BAD_GATEWAY,"Кадр недоступен")
     })?;
+    check(app,h,id).await?;
     Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
 }
 pub(super) fn routes()->Router<Shared>{

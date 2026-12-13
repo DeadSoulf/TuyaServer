@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-12",
+  "observed_date": "2026-12-13",
   "source_base": "7603338f581a78483c9d09ea8a64e47edfc81d24",
   "production": {
     "core": "1.1.41",
@@ -9,11 +9,11 @@
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
-    "cameras_receiving": 2,
+    "cameras_receiving": 5,
     "soak": "not_running_at_check"
   },
   "android": {
-    "published": "0.5.29",
+    "published": "0.5.34",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
     "installed_version": "not_directly_verified"
@@ -50,7 +50,8 @@
     "12.12: Core 1.1.37 installed/active; 1.1.38 candidate mobile verify-streams + Android 0.5.32 draft and saved diagnostics; Rust/relay/HTTPS fixture incl mobile auth + shared cooldown PASS, Web JS PASS. APK/phone and signed release pending. No production changes.",
     "12.12: read-only production: 5 активных камер в реестре, 4 в Frigate; 1 с кадрами и записью, 3 возвращают 401, 1 конфигурация pending. Подпись и репетиция на временной копии SQLite/vault для 1.1.42 PASS. Web не игнорирует введённые данные при снятом флаге. Production не изменён.",
     "13.12: Core 1.1.41 health ok, Noise active, кадры у 1 из 4 камер Frigate. Кандидат 1.1.43 не установлен. Подписанный 1.1.42 не включает правку 4d4dcf8.",
-    "13.12: Frigate 0.18.4, пять конфигураций применены, две камеры дают около 5 FPS. Две отклоняют прямой вход, ещё одна прошла прямой тест, но не подключилась через ретранслятор."
+    "13.12: Frigate 0.18.4, пять конфигураций применены, две камеры дают около 5 FPS. Две отклоняют прямой вход, ещё одна прошла прямой тест, но не подключилась через ретранслятор.",
+    "13.12: пять камер с кадрами и записью, Core 1.1.41 и Noise 1.1.32 активны. Пробное восстановление 38 файлов с подписанным Core 1.1.44 проверено. Кандидаты 1.1.45 и 0.5.35 ожидают приёмки."
   ],
-  "development_base": "4d4dcf886ab607cf6c4a5420928bfdf9de0c02e7"
+  "development_base": "c19b3ebfc6cbeb181b3b31b420e39bab0c78cb69"
 }

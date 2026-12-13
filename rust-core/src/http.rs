@@ -357,9 +357,9 @@ async fn serve(db:PathBuf,port:u16,cert:PathBuf,key:PathBuf,pilot:Option<crate::
     println!("Rust migration TLS preview on loopback port {port}");
     if production{
         let acceptor=axum_server::tls_rustls::RustlsAcceptor::new(tls).acceptor(http_upgrade::HttpsOnly::new(web::allowed_hosts(port,true)?));
-        axum_server::bind(addr).acceptor(acceptor).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
+        axum_server::bind(addr).acceptor(acceptor).handle(handle.unwrap_or_default()).serve(router.into_make_service_with_connect_info::<SocketAddr>()).await?;
     }else{
-        axum_server::bind_rustls(addr, tls).handle(handle.unwrap_or_default()).serve(router.into_make_service()).await?;
+        axum_server::bind_rustls(addr, tls).handle(handle.unwrap_or_default()).serve(router.into_make_service_with_connect_info::<SocketAddr>()).await?;
     }
     Ok(())
 }
