@@ -141,7 +141,7 @@ final class CameraVideo {
    if(!current())return;
    java.util.Calendar date=java.util.Calendar.getInstance();date.clear();date.set(y,m,day,0,0,0);dayStart=date.getTimeInMillis()/1000L;date.add(java.util.Calendar.DAY_OF_MONTH,1);dayEnd=date.getTimeInMillis()/1000L;loadArchive();
   },d.get(java.util.Calendar.YEAR),d.get(java.util.Calendar.MONTH),d.get(java.util.Calendar.DAY_OF_MONTH));
-  secondary=picker;picker.setOnDismissListener(d->{if(secondary==picker)secondary=null;});picker.getDatePicker().setMaxDate(System.currentTimeMillis());picker.show();
+  secondary=picker;picker.setOnDismissListener(ignored->{if(secondary==picker)secondary=null;});picker.getDatePicker().setMaxDate(System.currentTimeMillis());picker.show();
  }
  private long endTime(){return dayEnd>0?Math.min(dayEnd,System.currentTimeMillis()/1000L):System.currentTimeMillis()/1000L;}
  private long startTime(long end){return dayStart>0?dayStart:end-windowHours*3600L;}
