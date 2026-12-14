@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+echo '=== Android regression checks ==='
+bash tests/gradle_retry_test.sh
 python3 tests/map_viewer_smoke.py
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 bt="$sdk/build-tools/35.0.0"
@@ -43,11 +45,13 @@ kill "$pid";wait "$pid" || true;pid=""
 rm -rf "$fixture";trap - EXIT
 # AndroidX Media3 requires the standard Android dependency/resource build.
 # Use Gradle 8.9 with AGP 8.7.3; CI verifies the distribution checksum.
-gradle --no-daemon assembleRelease
+echo '=== Gradle dependency resolution and compilation ==='
+bash ci/gradle-with-retry.sh --no-daemon assembleRelease
 mapfile -t apks < <(find build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' -type f)
 test "${#apks[@]}" -eq 1
 "$bt/zipalign" -f 4 "${apks[0]}" build/TuyaServer-unsigned.apk
 # Use a separate, stable Android signing key for production builds.
+echo '=== APK signing and verification ==='
 if [[ -n "${TUYA_ANDROID_KEYSTORE:-}" ]]; then
  "$bt/apksigner" sign --ks "$TUYA_ANDROID_KEYSTORE" --ks-key-alias tuya --ks-pass env:TUYA_ANDROID_STOREPASS --key-pass env:TUYA_ANDROID_KEYPASS --out build/TuyaServer.apk build/TuyaServer-unsigned.apk
 else
