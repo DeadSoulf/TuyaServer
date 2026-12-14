@@ -142,10 +142,11 @@ jobs:
           openssl pkeyutl -sign -rawin -inkey "$key" -in "$f.manifest.json" -out "$f.manifest.sig"
           test "$(stat -c %s "$f.manifest.sig")" = 64
           gh release upload "$TAG" "$f" "$f.sig" "$f.sha256" "$f.manifest.json" "$f.manifest.sig" --clobber --repo "$GITHUB_REPOSITORY"
-          # Noise gateway is independently signed and installed only by an owner.
+          # Also publish the separately signed gateway for legacy/manual installs.
           gateway="rust-core/target/${{ matrix.target }}/release/tuyaserver_noise"
           test -x "$gateway"
           test "$("$gateway" --version)" = "${TAG#v}"
+          tar -xOzf "$f" tuyaserver-noise | cmp - "$gateway"
           gw="dist/tuyaserver-noise-linux-$ARCH"
           install -m755 "$gateway" "$gw"
           (cd dist; sha256sum "tuyaserver-noise-linux-$ARCH" > "tuyaserver-noise-linux-$ARCH.sha256")

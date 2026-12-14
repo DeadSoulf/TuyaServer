@@ -46,6 +46,7 @@ def catalogue(binary):
         Test("ptz_api", (py, TESTS+"ptz_api_smoke.py", core, UI), 150, True, True),
         Test("device_order", (py, TESTS+"device_order_smoke.py", core, UI), 300, True),
         Test("github_update", (py, TESTS+"github_update_smoke.py", core), 120),
+        Test("unified_update", (py, "deploy/test-unified-update.py"), 60),
         Test("backup_control", ("bash", "deploy/test-backup.sh")),
         Test("backup_daily", (py, "deploy/test-daily-backup.py")),
         Test("backup_encrypted", (py, "deploy/test-encrypted-backup.py"), 120),

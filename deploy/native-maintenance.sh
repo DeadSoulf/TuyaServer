@@ -79,6 +79,7 @@ case "${1:-}" in
  backup) backup ;;
  update)
   [[ $# == 2 ]] || die 'Usage: tuyaserver update SIGNED_BUNDLE.tar.gz'
+  [[ $(systemctl show tuyaserver-noise.service -p LoadState --value) == not-found ]] || die "Custom system Noise service requires explicit migration"
   stopped
   old=$(release_link "$root/current")
   input=$(realpath "$2")
@@ -88,7 +89,9 @@ case "${1:-}" in
   install -m600 "$input.sig" "$work/bundle.sig"
   openssl pkeyutl -verify -pubin -inkey "$config/release-public.pem" -rawin -in "$work/bundle.tar.gz" -sigfile "$work/bundle.sig" >/dev/null || die 'Invalid release signature'
   expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service | sort)
-  [[ $(tar -tzf "$work/bundle.tar.gz" | sort) == "$expected" ]] || die 'Unexpected archive layout'
+entries=$(tar -tzf "$work/bundle.tar.gz" | sort)
+full=$(printf '%s\n' "$expected" tuyaserver-noise | sort)
+  [[ $entries == "$expected" || $entries == "$full" ]] || die 'Unexpected archive layout'
   mkdir "$work/payload"
   tar -xzf "$work/bundle.tar.gz" -C "$work/payload" --no-same-owner --no-same-permissions
   p=$work/payload
@@ -104,6 +107,11 @@ case "${1:-}" in
   saved=$(backup);echo "Backup: $saved"
   install -d -m755 "$root/releases/$v"
   install -m755 "$p/tuyaserver-core" "$p/tuyaserver" "$p/tuyaserver-maintenance" "$root/releases/$v/"
+  if [[ $entries == "$full" ]];then
+   [[ -f $p/tuyaserver-noise && ! -L $p/tuyaserver-noise ]]
+   chmod 700 "$p/tuyaserver-noise"; [[ $("$p/tuyaserver-noise" --version) == "$v" ]]
+   install -m755 "$p/tuyaserver-noise" "$root/releases/$v/"
+  fi
   install -m644 "$p/index.html" "$root/releases/$v/"
   # Only schema-compatible updates, with no data transformation.
   runuser -u tuyaserver -- "$root/releases/$v/tuyaserver-core" check "$data/tuyaserver.sqlite3" >/dev/null
@@ -111,6 +119,7 @@ case "${1:-}" in
   activate "$old" "releases/$v"
   ;;
  rollback)
+  [[ $(systemctl show tuyaserver-noise.service -p LoadState --value) == not-found ]] || die "Custom system Noise service requires explicit migration"
   stopped
   old=$(release_link "$root/current");next=$(release_link "$root/previous")
   [[ $old != "$next" ]] || die 'No previous distinct release'

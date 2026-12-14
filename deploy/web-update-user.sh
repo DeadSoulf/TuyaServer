@@ -1,6 +1,5 @@
 #!/bin/bash
-# Only the existing user-systemd deployment; no root, shell commands from HTTP,
-# or URLs provided by the browser.
+# Owner-confirmed, signed, coordinated Core/Web/Noise update for user systemd.
 set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin
@@ -13,13 +12,16 @@ request="$data/web-update.request"
 bin="$root/tuyaserver-core"
 ui="$HOME/tuyaserver/app/index.html"
 unit=tuyaserver.service
+noise_unit=tuyaserver-noise.service
+noise_bin="$HOME/.local/share/tuyaserver-noise/tuyaserver-noise"
 [[ -f $request && ! -L $request ]] || exit 0
 exec 9>"$root/web-update.lock";flock -n 9 || exit 1
 work=$(mktemp -d "$root/.web-update.XXXXXXXX")
 old=$("$bin" --version)
-verified=0
-switched=0
+switching=0
 success=0
+noise_installed=0
+noise_active=0
 status(){
  local tmp
  tmp=$(mktemp "$base/.status.XXXXXXXX")
@@ -34,24 +36,58 @@ health(){
  done
  return 1
 }
+noise_health(){
+ local v=$1 pid i sockets
+ [[ $("$noise_bin" --version) == "$v" ]] || return 1
+ if (( ! noise_active ));then return 0;fi
+ for ((i=0;i<25;i++));do
+  if systemctl --user is-active --quiet "$noise_unit";then
+   pid=$(systemctl --user show "$noise_unit" -p MainPID --value)
+   if [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/exe") == "$noise_bin" ]];then
+    sockets=$(ss -H -ltnp 'sport = :8181')
+    [[ $sockets == *"pid=$pid,"* ]] && return 0
+   fi
+  fi
+  sleep 1
+ done
+ return 1
+}
+stop_unit(){
+ systemctl --user stop "$1" && [[ $(systemctl --user show "$1" -p MainPID --value) == 0 ]]
+}
+replace(){
+ local mode=$1 source=$2 target=$3
+ install -m"$mode" "$source" "$target.next"
+ mv -Tf "$target.next" "$target"
+}
+rollback(){
+ status rollback
+ # Do not overwrite files beneath an unconfirmed running process.
+ if ((noise_active));then stop_unit "$noise_unit" || { status failed_service_not_stopped;return 1; };fi
+ stop_unit "$unit" || { status failed_service_not_stopped;return 1; }
+ replace 700 "$backup/tuyaserver-core" "$bin" || return 1
+ replace 600 "$backup/index.html" "$ui" || return 1
+ if ((noise_installed));then replace 700 "$backup/tuyaserver-noise" "$noise_bin" || return 1;fi
+ systemctl --user reset-failed "$unit" || true
+ systemctl --user start "$unit" && health "$old" || return 1
+ if ((noise_active));then
+  systemctl --user reset-failed "$noise_unit" || true
+  systemctl --user start "$noise_unit" || return 1
+ fi
+ if ((noise_installed));then noise_health "$old_noise" || return 1;fi
+ status failed_previous_restored
+}
 finish(){
  local code=$?
  trap - EXIT
  if (( ! success ));then
-  if ((verified));then
-   status rollback
-   systemctl --user stop "$unit" || true
-   if [[ $(systemctl --user show "$unit" -p MainPID --value) == 0 ]];then
-    if ((switched));then
-     install -m700 "$backup/tuyaserver-core" "$root/tuyaserver-core.restore"
-     mv -Tf "$root/tuyaserver-core.restore" "$bin"
-     install -m600 "$backup/index.html" "$ui.restore"
-     mv -Tf "$ui.restore" "$ui"
-    fi
-    systemctl --user reset-failed "$unit" || true
-    if systemctl --user start "$unit" && health "$old";then status failed_previous_restored;else status failed_service_unhealthy;fi
-   else status failed_service_not_stopped;fi
-  else status failed_verification_manual_restart_required;fi
+  if ((switching));then
+   if ! rollback;then
+    [[ $(cat "$base/status") == failed_service_not_stopped ]] || status failed_service_unhealthy
+   fi
+  else
+   status failed_verification_manual_restart_required
+  fi
  fi
  rm -f "$request";rm -rf -- "$work"
  exit "$code"
@@ -64,17 +100,17 @@ for f in ready.json ready.sig package.tar.gz;do [[ -f $base/stage/$f && ! -L $ba
 install -m600 "$base/stage/ready.json" "$base/stage/ready.sig" "$base/stage/package.tar.gz" "$work/"
 token=$("$bin" verify-web-release "$work" "$base/trusted.key")
 [[ $(stat -c %s "$request") -le 256 && $(cat "$request") == "$token" ]]
-verified=1
 status verified
 read -r next commit digest <<<"$token"
 [[ $next =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-# Reject links, duplicate entries and oversized payloads before extraction.
+# Both supported layouts are exact. A deployed gateway requires the full layout.
 python3 - "$work/package.tar.gz" <<'PY_ARCHIVE'
 import tarfile,sys
 expected={'ARCH','VERSION','index.html','tuyaserver','tuyaserver-core','tuyaserver-maintenance','tuyaserver.service'}
 with tarfile.open(sys.argv[1],'r:gz') as archive:
  members=archive.getmembers()
- assert len(members)==len(expected) and {m.name for m in members}==expected
+ names={m.name for m in members}
+ assert len(members)==len(names) and names in (expected,expected|{'tuyaserver-noise'})
  assert all(m.isfile() and 0<m.size<=128*1024*1024 for m in members)
  assert sum(m.size for m in members)<=150*1024*1024
 PY_ARCHIVE
@@ -85,26 +121,42 @@ for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenan
 [[ $(cat "$p/ARCH") == "$(uname -m)" && $(cat "$p/VERSION") == "$next" ]]
 chmod 700 "$p/tuyaserver-core"
 [[ $("$p/tuyaserver-core" --version) == "$next" ]]
+# Never enroll a new client, generate keys, enable an inactive service or
+# change its network settings as a side effect of an update.
+noise_load=$(systemctl --user show "$noise_unit" -p LoadState --value)
+if [[ -e $noise_bin || -L $noise_bin || $noise_load != not-found ]];then
+ [[ -f $noise_bin && ! -L $noise_bin && -x $noise_bin ]]
+ [[ -f $p/tuyaserver-noise && ! -L $p/tuyaserver-noise ]]
+ noise_installed=1
+ old_noise=$("$noise_bin" --version)
+ [[ $old_noise =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+ chmod 700 "$p/tuyaserver-noise"
+ [[ $("$p/tuyaserver-noise" --version) == "$next" ]]
+ if systemctl --user is-active --quiet "$noise_unit";then noise_active=1;fi
+ if ((noise_active));then noise_health "$old_noise";fi
+fi
 "$p/tuyaserver-core" check "$db" >/dev/null
 "$p/tuyaserver-core" check-vault "$db" "$data/master.key" >/dev/null
 status backup
 backup=$(mktemp -d "$root/before-web-update.XXXXXXXX")
 cp -p "$bin" "$backup/tuyaserver-core"
 cp -p "$ui" "$backup/index.html"
+if ((noise_installed));then cp -p "$noise_bin" "$backup/tuyaserver-noise";fi
 "$bin" backup "$db" "$backup/tuyaserver.sqlite3" >/dev/null
 status switching
 sleep 2
-systemctl --user stop "$unit"
-[[ $(systemctl --user show "$unit" -p MainPID --value) == 0 ]]
-switched=1
-install -m700 "$p/tuyaserver-core" "$root/tuyaserver-core.new"
-install -m600 "$p/index.html" "$ui.new"
-mv -Tf "$root/tuyaserver-core.new" "$bin"
-mv -Tf "$ui.new" "$ui"
+switching=1
+if ((noise_active));then stop_unit "$noise_unit";fi
+stop_unit "$unit"
+replace 700 "$p/tuyaserver-core" "$bin"
+replace 600 "$p/index.html" "$ui"
+if ((noise_installed));then replace 700 "$p/tuyaserver-noise" "$noise_bin";fi
 status restarting
 systemctl --user start "$unit"
 status healthcheck
 health "$next"
+if ((noise_active));then systemctl --user start "$noise_unit";fi
+if ((noise_installed));then noise_health "$next";fi
 status installed "$next" "$commit"
 success=1
-echo "Installed $next; previous binary, UI and SQLite snapshot retained."
+echo "Installed $next; Core/Web and configured Noise updated together. Previous binaries, UI and SQLite snapshot retained."

@@ -44,6 +44,7 @@ point(){
 discard(){ runuser -u tuyaserver -- rm -f -- "$request"; }
 reject(){ status failed_verification_manual_restart_required; discard || true; echo 'Update rejected; inspect service before restarting.' >&2; exit 1; }
 status checking
+[[ $(systemctl show tuyaserver-noise.service -p LoadState --value) == not-found ]] || reject
 # Request is untrusted. Read as service user, not root; no symlinks, FIFO or
 # unrestricted length. It can authorize only the fixed, preapproved package.
 token=$(timeout 5 runuser -u tuyaserver -- python3 - "$request" <<'PY'
@@ -98,7 +99,8 @@ import tarfile,sys
 expected={'ARCH','VERSION','index.html','tuyaserver','tuyaserver-core','tuyaserver-maintenance','tuyaserver.service'}
 with tarfile.open(sys.argv[1],'r:gz') as t:
  m=t.getmembers()
- assert len(m)==len(expected) and {x.name for x in m}==expected
+ names={x.name for x in m}
+ assert len(m)==len(names) and names in (expected,expected|{"tuyaserver-noise"})
  assert all(x.isfile() and 0<x.size<=128*1024*1024 for x in m)
  assert sum(x.size for x in m)<=150*1024*1024
 PY
@@ -115,6 +117,11 @@ flock -w 30 9
 [[ $(readlink "$root/current") == "$old" && ! -e "$root/$next" && ! -L "$root/$next" ]]
 install -d -m755 "$root/$next"
 install -m755 "$p/tuyaserver-core" "$p/tuyaserver" "$p/tuyaserver-maintenance" "$root/$next/"
+if [[ -f $p/tuyaserver-noise ]];then
+ chmod 755 "$p/tuyaserver-noise"
+ install -m755 "$p/tuyaserver-noise" "$root/$next/"
+ [[ $(runuser -u tuyaserver -- "$root/$next/tuyaserver-noise" --version) == "$next_version" ]]
+fi
 install -m644 "$p/index.html" "$root/$next/"
 [[ $(runuser -u tuyaserver -- "$root/$next/tuyaserver-core" --version) == "$next_version" ]]
 runuser -u tuyaserver -- "$root/$next/tuyaserver-core" check "$data/tuyaserver.sqlite3" >/dev/null

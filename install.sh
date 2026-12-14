@@ -65,7 +65,9 @@ install -m600 "$bundle.sig" "$tmp/bundle.sig"
 install -m600 "$pubkey" "$tmp/trusted.pem"
 openssl pkeyutl -verify -pubin -inkey "$tmp/trusted.pem" -rawin -in "$tmp/bundle.tar.gz" -sigfile "$tmp/bundle.sig" >/dev/null
 expected=$(printf '%s\n' ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service | sort)
-[[ $(tar -tzf "$tmp/bundle.tar.gz" | sort) == "$expected" ]] || die 'Unexpected package entries'
+entries=$(tar -tzf "$tmp/bundle.tar.gz" | sort)
+full=$(printf '%s\n' "$expected" tuyaserver-noise | sort)
+[[ $entries == "$expected" || $entries == "$full" ]] || die 'Unexpected package entries'
 mkdir "$tmp/payload"
 tar --extract --gzip --file "$tmp/bundle.tar.gz" --directory "$tmp/payload" --no-same-owner --no-same-permissions
 for f in ARCH VERSION index.html tuyaserver tuyaserver-core tuyaserver-maintenance tuyaserver.service; do [[ -f $tmp/payload/$f && ! -L $tmp/payload/$f ]] || die 'Invalid package file'; done
@@ -77,6 +79,10 @@ v=$(cat "$p/VERSION")
 chmod 700 "$p/tuyaserver-core"
 [[ $("$p/tuyaserver-core" --version) == "$v" ]] || die 'Executable version mismatch'
 "$p/tuyaserver-core" check-networks "$network" >/dev/null
+if [[ $entries == "$full" ]];then
+ [[ -f $p/tuyaserver-noise && ! -L $p/tuyaserver-noise ]]
+ chmod 700 "$p/tuyaserver-noise"; [[ $("$p/tuyaserver-noise" --version) == "$v" ]]
+fi
 useradd --system --user-group --home-dir /var/lib/tuyaserver --shell /usr/sbin/nologin tuyaserver
 install -d -m755 /opt/tuyaserver/releases "/opt/tuyaserver/releases/$v"
 install -d -m750 -o root -g tuyaserver /etc/tuyaserver /etc/tuyaserver/tls
@@ -84,6 +90,7 @@ install -d -m750 -o root -g tuyaserver /var/lib/tuyaserver
 install -d -m700 -o tuyaserver -g tuyaserver /var/lib/tuyaserver/data
 install -d -m700 /var/backups/tuyaserver
 install -m755 "$p/tuyaserver-core" "$p/tuyaserver" "$p/tuyaserver-maintenance" "/opt/tuyaserver/releases/$v/"
+if [[ $entries == "$full" ]];then install -m755 "$p/tuyaserver-noise" "/opt/tuyaserver/releases/$v/";fi
 install -m644 "$p/index.html" "/opt/tuyaserver/releases/$v/"
 ln -s "releases/$v" /opt/tuyaserver/current
 install -m644 "$tmp/trusted.pem" /etc/tuyaserver/release-public.pem
