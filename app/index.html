@@ -1832,7 +1832,7 @@ function siteFitBounds(objects){
 }
 const site=(()=>{
  const key='tuyaserver.site.v1',names={building:'Строение',room:'Помещение',device:'Устройство',camera:'Камера'};
- let objects=[],selected=null,edit=false,scale=1,ox=0,oy=0,drag=null,inventoryValid=false,plans=[],planId=null,revision=0,planName='Новый план',dirty=false,writable=false,busy=false,loaded=false,seq=0,account=null;const layers=new Set(Object.keys(names));let mapCameras=new Map(),cameraStatusAt=0,mapReadings=new Map(),mapReadBusy=false,mapReadGeneration=0;
+ let objects=[],selected=null,edit=false,scale=1,ox=0,oy=0,drag=null,inventoryValid=false,plans=[],planId=null,revision=0,planName='Новый план',dirty=false,writable=false,busy=false,loaded=false,seq=0,account=null;const layers=new Set(Object.keys(names));let mapCameras=new Map(),cameraStatusAt=0,mapReadings=new Map(),mapReadBusy=false,mapReadGeneration=0,mapReadAt=0;
  const bound=(v,lo,hi,fallback)=>Number.isFinite(Number(v))?Math.min(hi,Math.max(lo,Number(v))):fallback;
  const currentCamera=k=>{const d=mapCameras.get(k);return d&&Date.now()-cameraStatusAt>60000?{...d,online:false,status:d.raw.enabled?'Данные устарели — обновите карту':'Отключена'}:d};
  const lookup=()=>new Map([...combinedInventory().map(d=>[orderKey(d),d]),...espMapEntries(),...Array.from(mapCameras.keys(),k=>[k,currentCamera(k)])]);
@@ -1915,7 +1915,7 @@ const site=(()=>{
   const who=activeUser,generation=mapReadGeneration;mapReadBusy=true;
   try{const data=await api('cards/live');if(who!==activeUser||generation!==mapReadGeneration)return;
    if(!Array.isArray(data.wifi)||!Array.isArray(data.zigbee?.nodes))throw Error('Некорректные показания');
-   mapReadings=new Map([...data.wifi,...data.zigbee.nodes].filter(d=>typeof d.source_key==='string').map(d=>[d.source_key,d]));
+   mapReadings=new Map([...data.wifi,...data.zigbee.nodes].filter(d=>typeof d.source_key==='string').map(d=>[d.source_key,d]));mapReadAt=performance.now();
   }catch(e){if(who===activeUser&&generation===mapReadGeneration)mapReadings.clear()}
   finally{mapReadBusy=false;if(who===activeUser&&generation===mapReadGeneration&&!$('sitemap').hidden&&!drag){draw();if(!edit&&!busy)panel()}}
  }
@@ -1934,7 +1934,7 @@ const site=(()=>{
    }
    g.append(node('text',{x:o.x+(kind==='building'||kind==='room'?8:16),y:o.y+(kind==='building'||kind==='room'?20:4),fill:'#edf4ff','font-size':13,'pointer-events':'none'},o.name));
    if(kind==='device'&&o.device){
-    const reading=siteMapReading(inventoryValid?list.get(o.device):null,mapReadings.get(o.device));
+    const reading=siteMapReading(inventoryValid?list.get(o.device):null,performance.now()-mapReadAt<=45000?mapReadings.get(o.device):undefined);
     if(reading)g.append(node('text',{x:o.x+16,y:o.y+20,fill:'#edf4ff',stroke:'#28241d','stroke-width':3,'paint-order':'stroke','stroke-linejoin':'round','font-size':14,'font-weight':700,'pointer-events':'none'},reading));
    }
    world.append(g);
@@ -1986,7 +1986,7 @@ const site=(()=>{
  async function open(){if(!isAdmin())return;if(account!==activeUser){mapReadGeneration++;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;account=activeUser;seq++;busy=false;loaded=false;dirty=false;plans=[];objects=[];planId=null;revision=0;writable=false;selectPlan();resetView()}
  inventoryValid=false;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty&&!edit)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel();await refreshMapReadings()}
  $('siteRefresh').onclick=()=>run(open);
- setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!edit&&!busy&&!drag){void refreshMapReadings()}},30000);
+ setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},30000);
  return {open,updateEsp(){if(!edit&&!busy&&!drag){draw();panel()}}};
 })();
 let uiEvents=[];
