@@ -33,6 +33,9 @@ assert.match(s,/api\('cards\/live'\)/);
 assert.match(s,/performance\.now\(\)-mapReadAt<=45000/);
 console.log('MAP READINGS PASS: fresh, stale, missing, zero, negative, cloud cache and case temperature');
 
+assert(s.indexOf('id="overviewPlanMount"')<s.indexOf('class="overview-stats"'));
+assert(s.includes("await page('overview')"));
+assert(s.includes("const showPlan=site.mount(id)"));
 const rotated={id:'r',kind:'room',name:'Room',x:200,y:100,w:100,h:80,angle:90};
 const roomAt=Function(s.slice(s.indexOf('function siteRoomAt('),s.indexOf('function siteFitBounds('))+';return siteRoomAt')();
 assert.equal(roomAt([rotated],160,150),'r');
@@ -45,7 +48,7 @@ for(const [x,y] of [[200,100],[200,200],[120,100],[120,200]]){
 async function editorSmoke(){
  class E{
   constructor(tag='div',text=''){this.tag=tag;this.textContent=text;this.children=[];this.attrs={};this.hidden=false;this.disabled=false;this.value='';this.checked=true;this.dataset={};this.classList={toggle(){}};this.handlers={}}
-  append(...items){this.children.push(...items)}
+  append(...items){for(const item of items){if(item instanceof E){if(item.parentNode)item.parentNode.children=item.parentNode.children.filter(x=>x!==item);item.parentNode=this;}this.children.push(item)}}
   replaceChildren(...items){this.children=items}
   setAttribute(k,v){this.attrs[k]=String(v)}
   addEventListener(k,v){this.handlers[k]=v}
@@ -68,24 +71,26 @@ async function editorSmoke(){
   if(path==='cards/live')return {wifi:[],zigbee:{nodes:[raw]}};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:()=>0,activeUser:{role:'admin'},isAdmin:()=>true,canOperate:()=>true,api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:()=>0,activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
- site.mode(false);await site.open();
+ assert(site.mount('overview'));assert.equal($('sitemap').parentNode,$('overviewPlanMount'));assert(!$('overviewPlanMount').hidden&&!$('sitemap').hidden);await site.open();
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(hasText($('siteWorld'),'23,5 °C · 48 %'));
  assert.equal(writes,0);
- site.mode(true);await site.open();
+ assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert($('overviewPlanMount').hidden);await site.open();
  assert(!$('siteNew').hidden&&!$('siteAdd').hidden);
  $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
  assert(hasText($('siteWorld'),'Стена'));
  $('siteUndo').onclick();assert(!hasText($('siteWorld'),'Стена'));
  $('siteRedo').onclick();assert(hasText($('siteWorld'),'Стена'));
  await $('siteCommit').onclick();assert.equal(writes,1);assert(stored.objects.some(o=>o.kind==='wall'));
- assert(site.allowNavigation('sitemap'));site.mode(false);await site.open();
+ assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert.equal($('sitemap').parentNode,$('overviewPlanMount'));
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(stored.objects.some(o=>o.kind==='wall'));assert.equal(writes,1);
+ assert(!site.mount('energy'));assert($('sitemap').hidden&&$('overviewPlanMount').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
+ deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('overviewPlanMount').hidden&&$('sitemap').hidden);
  console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');
 }
 editorSmoke().catch(e=>{console.error(e);process.exitCode=1});
