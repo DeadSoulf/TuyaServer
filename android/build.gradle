@@ -1,7 +1,7 @@
 plugins {
     id 'com.android.application' version '8.7.3'
 }
-def manifest = file('AndroidManifest.xml').text
+def manifestText = file('AndroidManifest.xml').text
 android {
     namespace 'org.tuyaserver.mobile'
     compileSdk 35
@@ -10,8 +10,8 @@ android {
         applicationId 'org.tuyaserver.mobile'
         minSdk 24
         targetSdk 35
-        versionCode = (manifest =~ /android:versionCode="([0-9]+)"/)[0][1].toInteger()
-        versionName = (manifest =~ /android:versionName="([0-9.]+)"/)[0][1]
+        versionCode = (manifestText =~ /android:versionCode="([0-9]+)"/)[0][1].toInteger()
+        versionName = (manifestText =~ /android:versionName="([0-9.]+)"/)[0][1]
     }
     sourceSets {
         main {
