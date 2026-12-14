@@ -212,17 +212,47 @@ public final class MainActivity extends Activity {
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
+   int phase=AuthAttempt.HEALTH;
    try{
-    JSONObject health=candidate.get("/health",null);if(health.optInt("api_version")!=1)throw new Exception();
+    JSONObject health;
+    try{health=candidate.get("/health",null);}
+    catch(Exception first){
+     if(!AuthAttempt.retryHealth(first))throw first;
+     Thread.sleep(500);
+     health=candidate.get("/health",null);
+    }
+    if(health.optInt("api_version")!=1)throw new java.io.IOException("Incompatible API");
+    phase=AuthAttempt.LOGIN;
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
+    if(!t.matches("[A-Za-z0-9_-]{43}"))throw new java.io.IOException("Invalid session token");
+    phase=AuthAttempt.SESSION;
     JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean accountOwner=account.optBoolean("owner");boolean control=session.optBoolean("control_enabled");
-    if(!t.matches("[A-Za-z0-9_-]{43}"))throw new Exception();
     JSONObject enrollment=remember?new JSONObject().put("address",candidate.base).put("username",login).put("password",data.getString("password")):null;
     handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();if(enrollment!=null)authScreens.setupPin(enrollment,false);else load();});
-   }catch(Exception e){handler.post(()->{if(g==generation){busy=false;if(saved&&e instanceof Api.Failure&&((Api.Failure)e).status==401){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}else status.setText(e instanceof Api.Failure&&((Api.Failure)e).status==401?"Неверный логин или пароль":error(e));}});}
+   }catch(Exception e){
+    final int failedPhase=phase;final int code=e instanceof Api.Failure?((Api.Failure)e).status:0;
+    handler.post(()->{if(g==generation){
+     busy=false;
+     if(AuthAttempt.discardSaved(saved,failedPhase,code)){vault.clear();loginScreen("Сохранённый пароль больше не подходит. Войдите заново.");}
+     else if(failedPhase==AuthAttempt.LOGIN&&code==401)status.setText("Неверный логин или пароль");
+     else if(failedPhase==AuthAttempt.SESSION&&code==401)status.setText("Сервер сбросил сессию. Повторите вход. PIN сохранён.");
+     else status.setText(AuthAttempt.label(failedPhase)+": "+error(e));
+    }});
+   }
   });
  }
- String error(Exception e){if(e instanceof SecurityException)return "Не удалось подтвердить ключ зашифрованного подключения: "+e.getMessage();if(e instanceof Api.Failure)return e.getMessage();if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к его сертификату. Для локального сервера установите доверенный CA в Android.";return "Нет связи или несовместимый ответ сервера.";}
+ String error(Exception e){
+  if(e instanceof SecurityException)return "Не удалось подтвердить ключ зашифрованного подключения.";
+  if(e instanceof Api.Failure)return e.getMessage();
+  if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к сертификату.";
+  if(e instanceof java.net.UnknownHostException)return "Имя сервера не найдено (DNS). Проверьте адрес.";
+  if(e instanceof java.net.ConnectException)return "Порт сервера недоступен. Проверьте адрес и сеть.";
+  if(e instanceof java.net.NoRouteToHostException)return "Нет маршрута к серверу.";
+  if(e instanceof java.net.SocketTimeoutException)return "Сервер не ответил вовремя. Повторите вход.";
+  if(e instanceof java.io.EOFException||e instanceof java.net.SocketException)return "Соединение прервано. Повторите вход.";
+  if(e instanceof org.json.JSONException)return "Сервер вернул несовместимый JSON.";
+  return "Нет связи или несовместимый ответ сервера.";
+ }
  GradientDrawable surface(boolean inset){
   GradientDrawable g=new GradientDrawable();g.setColor(inset?BG:CARD);
   g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
