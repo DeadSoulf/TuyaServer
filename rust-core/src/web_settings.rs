@@ -96,6 +96,10 @@ async fn favorite(State(app):State<Shared>,h:HeaderMap,Json(b):Json<mobile::Favo
     mutate(app,h,false,move|app,c,u|mobile::favorite_in(app,c,u,b)).await
 }
 fn username(s:&str)->bool{(3..=40).contains(&s.len())&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'_'|b'.'|b'-'))}
+fn valid_account_password(role:&str,password:&str)->bool{
+    let min=if role=="admin"{15}else{6};
+    (min..=256).contains(&password.chars().count())&&!password.chars().any(char::is_control)
+}
 async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)->ApiResult{
     // Scrypt runs within bounded blocking worker before acquiring SQLite writer.
     work(app,move|app,db|{
@@ -103,7 +107,7 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
         b.username=b.username.trim().to_ascii_lowercase();
         if !username(&b.username)||b.username=="admin"||b.username==u.username||!matches!(b.role.as_str(),"admin"|"operator"|"viewer")||
-            (b.create||!b.password.is_empty())&&!(15..=256).contains(&b.password.chars().count()){return Err(bad())}
+            (b.create||!b.password.is_empty())&&(!valid_account_password(&b.role,&b.password)){return Err(bad())}
         let password=zeroize::Zeroizing::new(std::mem::take(&mut b.password));
         let hash=if password.is_empty(){None}else{Some(crate::auth::hash_password(&password).map_err(internal)?)};
         let _serial=app.write_guard()?;
@@ -117,6 +121,7 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
             tx.execute("INSERT INTO users(username,role,enabled,password,revision) VALUES(?1,?2,?3,?4,1)",params![b.username,b.role,b.enabled,hash]).map_err(internal)?;
         }else{
             let old=old.ok_or_else(bad)?;
+            if old!="admin"&&b.role=="admin"&&hash.is_none(){return Err(ApiError(StatusCode::BAD_REQUEST,"Для повышения до администратора задайте пароль не короче 15 символов"))}
             tx.execute("UPDATE users SET role=?2,enabled=?3,password=COALESCE(?4,password),revision=revision+1 WHERE username=?1",params![b.username,b.role,b.enabled,hash]).map_err(internal)?;
             if old!=b.role{
                 if old=="admin"||b.role=="admin"{tx.execute("DELETE FROM family_access WHERE username=?1",[&b.username]).map_err(internal)?;}
@@ -140,8 +145,8 @@ async fn password_change(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<P
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
         let current=zeroize::Zeroizing::new(std::mem::take(&mut b.current_password));
         let new=zeroize::Zeroizing::new(std::mem::take(&mut b.new_password));
-        if !(1..=256).contains(&current.chars().count())||!(15..=256).contains(&new.chars().count())||new.chars().any(char::is_control)||*current==*new{
-            return Err(ApiError(StatusCode::BAD_REQUEST,"Новый пароль должен отличаться от текущего и содержать от 15 до 256 символов"))
+        if !(1..=256).contains(&current.chars().count())||!valid_account_password(&u.role,&new)||*current==*new{
+            return Err(ApiError(StatusCode::BAD_REQUEST,"Новый пароль должен отличаться от текущего: 6–256 символов для обычного пользователя, 15–256 для администратора"))
         }
         if !app.sessions.permit_login().map_err(internal)?{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Слишком много попыток. Подождите минуту."))}
         let old=zeroize::Zeroizing::new(own_hash(db.connection(),&u.username).map_err(internal)?);
@@ -200,6 +205,7 @@ async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->A
         if let Some(v)=mobile::cloud(app,&tx,&u.username){
             for d in v["devices"].as_array().into_iter().flatten(){devices.push(json!({"source":d["id"],"name":d["name"],"location":d["location"],"switch_available":false}))}
         }
+        for camera in super::cameras::grant_catalog(&tx).map_err(internal)?{devices.push(camera)}
         let v=json!({"username":q.username,"role":role,"revision":revision,"grants":grants(&tx,&q.username).map_err(internal)?,"devices":devices});
         tx.commit().map_err(internal)?;Ok(Json(v))
     }).await
@@ -211,6 +217,10 @@ async fn family_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)-
         if b.revision!=rev{return Err(conflict())}
         let old=grants(c,&b.username).map_err(internal)?;
         for(s,v)in &b.grants{
+            if let Some(id)=s.strip_prefix("camera:"){
+                if v!="view"||!super::cameras::grant_known(c,id).map_err(internal)?{return Err(bad())}
+                continue
+            }
             if !mobile::source_valid(s)||!matches!(v.as_str(),"view"|"control"){return Err(bad())}
             // Do not add control grants while physical control is not enabled.
             if v=="control"&&(role!="operator"||old.get(s)!=Some(v)){return Err(denied())}
@@ -256,6 +266,14 @@ pub(super) fn routes()->Router<Shared>{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn account_password_minimum(){
+        assert!(!valid_account_password("viewer","12345"));
+        assert!(valid_account_password("viewer","123456"));
+        assert!(valid_account_password("operator","abcdef"));
+        assert!(!valid_account_password("admin","123456"));
+        assert!(valid_account_password("admin","123456789012345"));
+        assert!(!valid_account_password("viewer","abc\ndef"));
+    }
     #[test]fn field_and_username_validation(){
         for s in ["dp:6.power","dp:16","cloud:temperature","relay","detail:1"]{assert!(valid_field(s))}
         for s in ["dp:","dp:1.","cloud:","detail:x","<script>","dp:1.a.b"]{assert!(!valid_field(s))}

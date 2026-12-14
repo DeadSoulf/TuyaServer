@@ -5,6 +5,7 @@ import base64,hashlib,http.server,json,os,pathlib,socket,sqlite3,ssl,struct,subp
 
 binary,ui=map(lambda p:pathlib.Path(p).resolve(),sys.argv[1:3])
 camera="fixture_cam"
+other="private_cam"
 now=int(time.time())-60
 def synthetic_fmp4(source):
     data=subprocess.check_output(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-f","lavfi","-i",source,"-t","2","-an","-threads","1","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p","-g","5","-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1"],timeout=15)
@@ -24,7 +25,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers();self.wfile.write(body)
     def do_GET(self):
-        if self.path.startswith("/api/events?"):
+        if self.path=="/api/version":
+            self.reply(200,b"0.18.2","text/plain")
+        elif self.path=="/api/stats":
+            self.reply(200,json.dumps({"cameras":{camera:{"camera_fps":5},other:{"camera_fps":5}}}).encode())
+        elif self.path=="/api/go2rtc/streams":
+            self.reply(200,b"{}")
+        elif self.path==f"/api/{camera}/latest.jpg":
+            self.reply(200,b"\xff\xd8\xff\xd9","image/jpeg")
+        elif self.path.startswith("/api/events?"):
             self.reply(200,json.dumps([{"camera":camera,"label":"person","start_time":now,"end_time":now+10,"data":{"top_score":0.8,"secret":"private"},"has_clip":True},{"camera":"other","label":"person","start_time":now}]).encode())
         elif self.path.startswith(f"/api/{camera}/recordings?"):
             self.reply(200,json.dumps([{"start_time":now,"end_time":now+10,"motion":3,"path":"/secret"}]).encode())
@@ -66,8 +75,9 @@ try:
         p=pathlib.Path(td);data=p/"data";data.mkdir(mode=0o700)
         password=subprocess.check_output([str(binary),"init",str(data)],text=True).strip()
         with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
-            c.execute("CREATE TABLE camera_registry(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,archived INTEGER NOT NULL,sub_path TEXT NOT NULL)")
-            c.execute("INSERT INTO camera_registry VALUES(?,1,0,?)",(camera,"/fixture-sub"))
+            c.execute("CREATE TABLE camera_registry(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,name TEXT NOT NULL,address TEXT NOT NULL,port INTEGER NOT NULL,main_path TEXT NOT NULL,sub_path TEXT NOT NULL,secret BLOB NOT NULL,enabled INTEGER NOT NULL,mode TEXT NOT NULL,days INTEGER NOT NULL,archived INTEGER NOT NULL,saved_revision INTEGER NOT NULL)")
+            for cid in (camera,other):
+                c.execute("INSERT INTO camera_registry VALUES(?,1,?,'192.0.2.1',554,'/fixture','/fixture-sub',X'00',1,'continuous',30,0,1)",(cid,cid))
             c.execute("INSERT INTO users(username,role,enabled,password,revision) SELECT 'video_viewer','viewer',1,password,1 FROM admin")
         cert=p/"cert.pem";key=p/"key.pem"
         subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -151,6 +161,47 @@ try:
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
                     c.execute("UPDATE camera_registry SET sub_path='' WHERE id=?",(camera,))
                 ws(url,cookie,404,"sub");ws(url,cookie,101,"main")
+                # A new viewer starts with no cameras; six characters are accepted.
+                new_user={"username":"camera_guest","role":"viewer","enabled":True,"password":"aB7xQ2","create":True}
+                req("/api/users",dict(new_user,password="short"),cookie=cookie,code=400)
+                req("/api/users",dict(new_user,role="admin"),cookie=cookie,code=400)
+                req("/api/users",new_user,cookie=cookie)
+                def guest():
+                    return {"Authorization":"Bearer "+json.loads(req("/api/v1/auth/login",{"username":new_user["username"],"password":new_user["password"]})[0])["access_token"]}
+                def guest_cookie():
+                    return req("/api/login",{"username":new_user["username"],"password":new_user["password"]})[1]["Set-Cookie"].split(";",1)[0]
+                vh=guest()
+                assert json.loads(req("/api/v1/cameras",extra=vh)[0])["cameras"]==[]
+                req(mq,extra=vh,code=403)
+                family_path="/api/family-access?username="+new_user["username"]
+                family=json.loads(req(family_path,cookie=cookie)[0])
+                assert {row["source"] for row in family["devices"] if row["source"].startswith("camera:")}=={"camera:"+camera,"camera:"+other}
+                grant={"username":new_user["username"],"revision":family["revision"],"grants":{"camera:"+camera:"view"}}
+                req("/api/family-access",dict(grant,grants={"camera:"+camera:"control"}),cookie=cookie,code=400)
+                req("/api/family-access",dict(grant,grants={"camera:nonexistent":"view"}),cookie=cookie,code=400)
+                req("/api/family-access",grant,cookie=cookie)
+                req(mq,extra=vh,code=401)
+                vh=guest();vc=guest_cookie()
+                for prefix,kwargs in [("/api",{"cookie":vc}),("/api/v1",{"extra":vh})]:
+                    cameras=json.loads(req(prefix+"/cameras",**kwargs)[0])
+                    assert [r["id"] for r in cameras["cameras"]]==[camera] and not cameras["ptz_control_enabled"]
+                    assert set(cameras["cameras"][0])=={"id","name","enabled","archived","has_substream"}
+                    stats=json.loads(req(prefix+"/frigate/status",**kwargs)[0])
+                    assert [r["id"] for r in stats["cameras"]]==[camera]
+                    assert json.loads(req(prefix+f"/video/{camera}/recordings?after={now-30}&before={now+30}",**kwargs)[0])==d
+                    for endpoint in [f"/video/{other}/recordings?after={now-30}&before={now+30}",f"/video/{other}/events?after={now-30}&before={now+30}",f"/video/{other}/segment/{now}",f"/frigate/cameras/{other}/frame"]:
+                        req(prefix+endpoint,code=403,**kwargs)
+                    req(prefix+f"/video/{camera}/segment/{now}",**kwargs)
+                ws(url,vc,101)
+                assert req(f"/api/v1/video/{camera}/live?stream=main",extra=vh)[0]==segment
+                req(f"/api/v1/video/{other}/live?stream=main",extra=vh,code=403)
+                req(f"/api/v1/video/{other}/live-clip?stream=main",extra=vh,code=403)
+                req("/api/cameras/ptz",{"id":camera,"revision":1,"onvif_port":80,"username":"fixture","password":"fixture","direction":"left","confirmed":True},cookie=vc,code=403)
+                family=json.loads(req(family_path,cookie=cookie)[0])
+                req("/api/family-access",dict(grant,revision=family["revision"],grants={}),cookie=cookie)
+                req(mq,extra=vh,code=401);req(q,cookie=vc,code=401)
+                req(mq,extra=guest(),code=403)
+                print("VIDEO ACL PASS: six-character viewer, default deny, per-camera catalog/status/live/archive, privilege and revocation")
                 print("VIDEO API PASS: Web/mobile audiences and roles, archive/MP4/events, disabled PTZ, Origin, live fMP4 relay and synthetic decode")
             finally:
                 proc.terminate()

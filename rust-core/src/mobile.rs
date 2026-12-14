@@ -319,15 +319,15 @@ async fn cameras_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Valu
 }
 async fn frigate_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     let t=token(&h)?;let before=t.clone();
-    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&before)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{let _=principal(app,db.connection(),&before)?;Ok(Json(json!(true)))}).await?;
     let production=app.production;
     let result=tokio::task::spawn_blocking(move||crate::frigate::probe(production)).await.map_err(internal)?;
-    work(app,move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}Ok(Json(result))}).await
+    work(app,move|app,db|{let u=principal(app,db.connection(),&t)?;web::cameras::status_for(db.connection(),&u,result)}).await
 }
 async fn frigate_frame(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->std::result::Result<Response,ApiError>{
     let check=|app:Shared,h:HeaderMap,id:String|async move{
     let t=token(&h)?;
-    let _=work(app.clone(),move|app,db|{if principal(app,db.connection(),&t)?.role!="admin"{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}if !crate::frigate::live_registered(db.connection(),&id).map_err(internal)?{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}Ok(Json(json!(true)))}).await?;
+    let _=work(app.clone(),move|app,db|{let u=principal(app,db.connection(),&t)?;if !web::cameras::view_allowed(db.connection(),&u,&id).map_err(internal)?{return Err(ApiError(StatusCode::FORBIDDEN,"Недостаточно прав"))}if !crate::frigate::live_registered(db.connection(),&id).map_err(internal)?{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}Ok(Json(json!(true)))}).await?;
     Ok::<(),ApiError>(())};
     check(app.clone(),h.clone(),id.clone()).await?;
     let fetch_id=id.clone();

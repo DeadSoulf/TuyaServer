@@ -39,7 +39,7 @@ async fn cameras_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
  }).await.map_err(internal)?;
  drop(permit);result
 }
-async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,true,web::cameras::read_in).await}
+async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,web::cameras::read_in).await}
 async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
 async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
 async fn cameras_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{

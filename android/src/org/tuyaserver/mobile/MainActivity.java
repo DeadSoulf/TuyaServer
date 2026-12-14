@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
  JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
- boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS||p==CAMERAS;}
+ boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
  JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
  JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
 
@@ -238,7 +238,7 @@ public final class MainActivity extends Activity {
   }
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout bottom=new LinearLayout(this);
-  int[] sections=admin()?new int[]{0,1,2,3,5,4}:new int[]{0,1,2,4};
+  int[] sections=admin()?new int[]{0,1,2,3,5,4}:new int[]{0,1,2,5,4};
   String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
   String[] glyphs={"home","devices","energy","automation","settings","cameras"};
   bottom.setBackgroundColor(CARD);
@@ -657,7 +657,7 @@ public final class MainActivity extends Activity {
  }
  boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}
  final CameraWall cameraWall=new CameraWall(this);
- void renderCameras(){if(admin())cameraWall.render();}
+ void renderCameras(){cameraWall.render();}
  void cameraPtz(JSONObject row){
   if(!admin()||token==null||!visible||busy||!cameraPage()||extra==null||!extra.optBoolean("ptz_control_enabled"))return;
   closeCameraDialog();final int g=generation;final Api client=api;final String auth=token,id=row.optString("id");
@@ -832,11 +832,11 @@ public final class MainActivity extends Activity {
  CameraPreview snapshotPreview;
  CameraVideo videoPreview;
  void openCameraVideo(String id,String name,boolean live,boolean sub){
-  if(!admin()||token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
+  if(token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
   cameraWall.suspend();closeCameraDialog();videoPreview=new CameraVideo(this,id,name,live,sub);videoPreview.show();
  }
  void openCameraEvents(String id,String name){
-  if(!admin()||token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
+  if(token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
   cameraWall.suspend();closeCameraDialog();videoPreview=new CameraVideo(this,id,name,false,false);videoPreview.eventsOnOpen=true;videoPreview.show();
  }
  String capability(String s){switch(s){case "frigate_status":return "Проверка связи";case "camera_inventory":return "Камеры";case "camera_fps":return "Частота кадров";case "camera_frame":return "Просмотр кадра";case "read":return "Чтение данных";case "history":return "История";case "discovery":return "Поиск";case "profile_guarded_control":return "Управление по профилю";case "encrypted_native":return "Шифрование";case "alerts":return "Уведомления";case "map":return "Карта";case "cost_estimate":return "Оценка стоимости";case "scenario_simulation":return "Симуляция сценариев";default:return s.replace('_',' ');}}

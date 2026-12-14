@@ -154,7 +154,40 @@ pub(in crate::http) fn annotate_discovery(c:&Connection,mut result:Value)->ApiRe
  }
  Ok(Json(result))
 }
-pub(in crate::http) fn read_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount)->ApiResult{if !app.production{return Err(denied())}let mut value=list(c)?.0;value["ptz_control_enabled"]=json!(streams::ptz_enabled(app));Ok(Json(value))}
+pub(in crate::http) fn grant_known(c:&Connection,id:&str)->Result<bool>{
+ if !exists(c)?{return Ok(false)}
+ Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND archived=0)",[id],|r|r.get(0))?)
+}
+pub(in crate::http) fn grant_catalog(c:&Connection)->Result<Vec<Value>>{
+ if !exists(c)?{return Ok(vec![])}
+ let mut q=c.prepare("SELECT id,name FROM camera_registry WHERE archived=0 ORDER BY name,id LIMIT 128")?;
+ let rows=q.query_map([],|r|Ok(json!({"source":format!("camera:{}",r.get::<_,String>(0)?),"name":r.get::<_,String>(1)?,"location":"Камеры","switch_available":false})))?;
+ Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+pub(in crate::http) fn view_allowed(c:&Connection,u:&crate::auth::PublicAccount,id:&str)->Result<bool>{
+ if u.role=="admin"{return Ok(true)}
+ Ok(grant_known(c,id)?&&crate::access::Policy::load(c,&u.username)?.can_view_camera(id))
+}
+pub(in crate::http) fn status_for(c:&Connection,u:&crate::auth::PublicAccount,value:Value)->ApiResult{
+ if u.role=="admin"{return Ok(Json(value))}
+ let mut rows=vec![];
+ for row in value["cameras"].as_array().into_iter().flatten(){
+  if let Some(id)=row["id"].as_str(){if view_allowed(c,u,id).map_err(internal)?{rows.push(json!({"id":id,"state":row["state"]}))}}
+ }
+ Ok(Json(json!({"state":value["state"],"cameras":rows})))
+}
+pub(in crate::http) fn read_in(app:&App,c:&Connection,u:&crate::auth::PublicAccount)->ApiResult{
+ if !app.production{return Err(denied())}
+ let mut value=list(c)?.0;
+ if u.role=="admin"{value["ptz_control_enabled"]=json!(streams::ptz_enabled(app));return Ok(Json(value))}
+ let mut rows=vec![];
+ for row in value["cameras"].as_array().into_iter().flatten(){
+  if let Some(id)=row["id"].as_str(){if view_allowed(c,u,id).map_err(internal)?{
+   rows.push(json!({"id":id,"name":row["name"],"enabled":row["enabled"],"archived":false,"has_substream":row["has_substream"]}));
+  }}
+ }
+ Ok(Json(json!({"cameras":rows,"ptz_control_enabled":false})))
+}
 fn new_id()->std::result::Result<String,ApiError>{let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(internal)?;Ok(format!("cam_{}",hex::encode(b)))}
 pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,mut b:Save)->ApiResult{
  if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
@@ -306,7 +339,7 @@ pub(in crate::http) fn restart_in(app:&App,authorized:impl Fn()->std::result::Re
  if !r.status().is_success(){return Err(upstream())}
  Ok(Json(json!({"restart_requested":true})))
 }
-async fn web_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{work(app,move|app,db|{let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;if u.role!="admin"{return Err(denied())}read_in(app,db.connection(),&u)}).await}
+async fn web_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{work(app,move|app,db|{let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;read_in(app,db.connection(),&u)}).await}
 async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|save_in(app,c,u,b)).await}
 async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|archive_in(app,c,u,b)).await}
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}

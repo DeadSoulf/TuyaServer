@@ -109,7 +109,7 @@ final class CameraVideo {
  private void setToday(){java.util.Calendar d=java.util.Calendar.getInstance();d.set(java.util.Calendar.HOUR_OF_DAY,0);d.set(java.util.Calendar.MINUTE,0);d.set(java.util.Calendar.SECOND,0);d.set(java.util.Calendar.MILLISECOND,0);dayStart=d.getTimeInMillis()/1000L;d.add(java.util.Calendar.DAY_OF_MONTH,1);dayEnd=d.getTimeInMillis()/1000L;}
  private long playhead(){if(index>=0&&ready&&player!=null){try{return clips.get(index).start+player.getCurrentPosition()/1000L;}catch(IllegalStateException ignored){}}return selectedSecond;}
  private void seekAt(long second){if(!current()||live||!archiveLoaded)return;selectedSecond=second;timeline.cursor(second);int pos=ArchiveRange.containing(starts,ends,second);if(pos<0){cancelMedia();index=-1;info.setText("В выбранное время записи нет. Выберите синюю область или следующую запись.");return;}openClip(pos,false,(int)Math.min(120000L,(second-clips.get(pos).start)*1000L));}
- private boolean current(){return !closed&&a.videoPreview==this&&a.cameraDialog==dialog&&dialog.isShowing()&&a.visible&&a.admin()&&a.cameraPage()&&a.generation==generation&&client==a.api&&auth.equals(a.token);}
+ private boolean current(){return !closed&&a.videoPreview==this&&a.cameraDialog==dialog&&dialog.isShowing()&&a.visible&&a.cameraPage()&&a.generation==generation&&client==a.api&&auth.equals(a.token);}
  private void cancelMedia(){
   a.handler.removeCallbacks(reconnect);
   waitingNext=false;window.clear();

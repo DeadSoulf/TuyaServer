@@ -59,10 +59,10 @@ final class CameraWall {
   layout.setOnClickListener(v->{wide=!wide;layoutLabel(layout);a.render();if(a.scroll!=null)a.scroll.post(()->a.scroll.scrollTo(0,0));});
   row.addView(layout);
   TextView refresh=action("↻","Обновить камеры",a::load);refresh.setTextSize(24);row.addView(refresh);
-  TextView menu=action("⋮","Управление камерами",this::tools);menu.setTextSize(26);row.addView(menu);
+  TextView menu=action("⋮","Управление камерами",this::tools);menu.setTextSize(26);if(a.admin())row.addView(menu);
   return row;
  }
- private boolean active(){return a.visible&&a.tab==CAMERAS&&a.admin()&&a.api!=null&&a.token!=null;}
+ private boolean active(){return a.visible&&a.tab==CAMERAS&&a.api!=null&&a.token!=null;}
  private void menu(String title,ArrayList<String> labels,ArrayList<Runnable> actions){
   if(!active())return;
   suspend();
@@ -132,7 +132,7 @@ final class CameraWall {
    int ordinal=seen.getOrDefault(name,0)+1;seen.put(name,ordinal);
    line.addView(tile(row,states.get(id),id,totals.get(name)>1?ordinal+" · "+name:name),lp);count++;
   }
-  if(count==0){a.caption(a.content,"Камер пока нет");a.content.addView(a.button("Найти камеры в сети",a::onvifDiscover));return;}
+  if(count==0){a.caption(a.content,"Камер пока нет");if(a.admin())a.content.addView(a.button("Найти камеры в сети",a::onvifDiscover));return;}
   while(count%cols!=0){LinearLayout.LayoutParams blank=weight();blank.leftMargin=dp(8);line.addView(new Space(a),blank);count++;}
   int flag=WindowManager.LayoutParams.FLAG_SECURE;
   ownsSecure=(a.getWindow().getAttributes().flags&flag)==0;
@@ -170,7 +170,7 @@ final class CameraWall {
   LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.CENTER_VERTICAL);
   TextView archive=action("Архив","Архив · "+name,()->a.openCameraVideo(id,name,false,false));archive.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);archive.setPadding(dp(10),0,0,0);
   actions.addView(archive,weight());
-  TextView more=action("⋮","Параметры · "+name,()->options(row,state,id,name));more.setTextSize(24);actions.addView(more);card.addView(actions);
+  TextView more=action("⋮","Параметры · "+name,()->options(row,state,id,name));more.setTextSize(24);if(a.admin())actions.addView(more);card.addView(actions);
 
   return card;
  }

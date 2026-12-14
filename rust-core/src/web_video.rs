@@ -30,8 +30,8 @@ async fn authorize_for(app:Shared,h:HeaderMap,id:String,live:bool,mobile:bool)->
   let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;
   if !app.production{return Err(denied())}
   let u=if mobile{app.sessions.principal(db.connection(),&token(&h)?).map_err(internal)?.ok_or_else(unauthorized)?}else{principal(&app,db.connection(),&h)?.ok_or_else(unauth)?};
-  if u.role!="admin"{return Err(denied())}
   let c=db.connection();
+  if !super::cameras::view_allowed(c,&u,&id).map_err(internal)?{return Err(denied())}
   let table:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0)).map_err(internal)?;
   if !table{return Err(ApiError(StatusCode::NOT_FOUND,"Камера не зарегистрирована"))}
   let found:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND (?2=0 OR (enabled=1 AND archived=0)))",rusqlite::params![id,live],|r|r.get(0)).map_err(internal)?;

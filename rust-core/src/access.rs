@@ -38,6 +38,9 @@ impl Policy {
         }
         Ok(Self { role, grants })
     }
+    pub fn can_view_camera(&self, id: &str) -> bool {
+        self.role == Role::Admin || self.grants.get(&format!("camera:{id}")).is_some_and(|v| v == "view")
+    }
     pub fn can_view(&self, source: &str) -> bool {
         self.role == Role::Admin || self.grants.contains_key(source)
     }

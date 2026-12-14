@@ -39,7 +39,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
   this.a=a;this.view=view;this.cover=cover;this.status=status;this.id=id;this.sub=sub;this.workers=workers;this.denied=denied;
   api=a.api;token=a.token;generation=a.generation;view.setSurfaceTextureListener(this);
  }
- private boolean valid(){return !closed&&wanted&&a.visible&&a.admin()&&a.cameraDialog==null&&a.api==api&&generation==a.generation&&token.equals(a.token);}
+ private boolean valid(){return !closed&&wanted&&a.visible&&a.cameraDialog==null&&a.api==api&&generation==a.generation&&token.equals(a.token);}
  void setWanted(boolean value){
   if(closed)return;
   if(!value){if(wanted){wanted=false;release();status.setText("Ожидание");}return;}
