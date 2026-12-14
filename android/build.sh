@@ -8,7 +8,7 @@ test -f "$jar"
 rm -rf build/classes build/dex build/test
 mkdir -p build/classes build/dex build/test
 noise_src=$(find vendor/noise-java/src/main/java -name '*.java')
-javac --release 8 -encoding UTF-8 -d build/test $noise_src src/org/tuyaserver/mobile/NoisePairing.java tests/NoisePairingTest.java src/org/tuyaserver/mobile/NoiseFrameReader.java tests/NoiseFrameReaderTest.java src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java src/org/tuyaserver/mobile/TileOrder.java tests/TileOrderTest.java src/org/tuyaserver/mobile/TileTemperature.java tests/TileTemperatureTest.java src/org/tuyaserver/mobile/ArtworkProfile.java tests/ArtworkProfileTest.java src/org/tuyaserver/mobile/BiometricAttempt.java tests/BiometricAttemptTest.java src/org/tuyaserver/mobile/EventReplayCursor.java tests/EventReplayCursorTest.java src/org/tuyaserver/mobile/SnapshotRefresh.java tests/SnapshotRefreshTest.java src/org/tuyaserver/mobile/VideoWindow.java tests/VideoWindowTest.java src/org/tuyaserver/mobile/ArchiveRange.java tests/ArchiveRangeTest.java
+javac --release 8 -encoding UTF-8 -d build/test $noise_src src/org/tuyaserver/mobile/NoisePairing.java tests/NoisePairingTest.java src/org/tuyaserver/mobile/NoiseFrameReader.java tests/NoiseFrameReaderTest.java src/org/tuyaserver/mobile/ServerAddress.java tests/ServerAddressTest.java tests/PlatformTlsTest.java src/org/tuyaserver/mobile/UpdatePolicy.java tests/UpdatePolicyTest.java src/org/tuyaserver/mobile/PinCrypto.java tests/PinCryptoTest.java src/org/tuyaserver/mobile/WeekUsage.java tests/WeekUsageTest.java src/org/tuyaserver/mobile/PatternCode.java tests/PatternCodeTest.java src/org/tuyaserver/mobile/UiLayout.java tests/UiLayoutTest.java src/org/tuyaserver/mobile/TileOrder.java tests/TileOrderTest.java src/org/tuyaserver/mobile/TileTemperature.java tests/TileTemperatureTest.java src/org/tuyaserver/mobile/ArtworkProfile.java tests/ArtworkProfileTest.java src/org/tuyaserver/mobile/BiometricAttempt.java tests/BiometricAttemptTest.java src/org/tuyaserver/mobile/EventReplayCursor.java tests/EventReplayCursorTest.java src/org/tuyaserver/mobile/SnapshotRefresh.java tests/SnapshotRefreshTest.java src/org/tuyaserver/mobile/VideoWindow.java tests/VideoWindowTest.java src/org/tuyaserver/mobile/ArchiveRange.java tests/ArchiveRangeTest.java src/org/tuyaserver/mobile/LivePolicy.java tests/LivePolicyTest.java
 java -cp build/test org.tuyaserver.mobile.NoisePairingTest
 java -cp build/test org.tuyaserver.mobile.NoiseFrameReaderTest
 java -cp build/test org.tuyaserver.mobile.ServerAddressTest
@@ -25,6 +25,7 @@ java -cp build/test org.tuyaserver.mobile.EventReplayCursorTest
 java -cp build/test org.tuyaserver.mobile.SnapshotRefreshTest
 java -cp build/test org.tuyaserver.mobile.VideoWindowTest
 java -cp build/test org.tuyaserver.mobile.ArchiveRangeTest
+java -cp build/test org.tuyaserver.mobile.LivePolicyTest
 fixture=$(mktemp -d)
 pid=""
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$fixture"' EXIT
@@ -38,13 +39,12 @@ keytool -importcert -noprompt -alias fixture -file "$fixture/cert.pem" -keystore
 java -Djavax.net.ssl.trustStore="$fixture/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit -cp build/test org.tuyaserver.mobile.PlatformTlsTest "$port" trusted
 kill "$pid";wait "$pid" || true;pid=""
 rm -rf "$fixture";trap - EXIT
-"$bt/aapt2" compile --dir res -o build/resources.zip
-"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -R build/resources.zip --auto-add-overlay -o build/base.apk
-javac --release 8 -encoding UTF-8 -cp "$jar" -d build/classes $noise_src $(find src -name '*.java')
-jar cf build/classes.jar -C build/classes .
-"$bt/d8" --lib "$jar" --min-api 24 --output build/dex build/classes.jar
-zip -j build/base.apk build/dex/classes.dex
-"$bt/zipalign" -f 4 build/base.apk build/TuyaServer-unsigned.apk
+# AndroidX Media3 requires the standard Android dependency/resource build.
+# Use Gradle 8.9 with AGP 8.7.3; CI verifies the distribution checksum.
+gradle --no-daemon assembleRelease
+mapfile -t apks < <(find build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' -type f)
+test "${#apks[@]}" -eq 1
+"$bt/zipalign" -f 4 "${apks[0]}" build/TuyaServer-unsigned.apk
 # Use a separate, stable Android signing key for production builds.
 if [[ -n "${TUYA_ANDROID_KEYSTORE:-}" ]]; then
  "$bt/apksigner" sign --ks "$TUYA_ANDROID_KEYSTORE" --ks-key-alias tuya --ks-pass env:TUYA_ANDROID_STOREPASS --key-pass env:TUYA_ANDROID_KEYPASS --out build/TuyaServer.apk build/TuyaServer-unsigned.apk

@@ -44,7 +44,8 @@ public final class NoiseGatewayClientTest {
   if(!m.find())throw new AssertionError("Missing field "+field+" in "+json);
   return Integer.parseInt(m.group(1));
  }
- static void check(String apiPath,boolean expectSuccess,byte[] secret)throws Exception{
+ static void check(String apiPath,boolean expectSuccess,byte[] secret)throws Exception{check(apiPath,expectSuccess,secret,false,false);}
+ static void check(String apiPath,boolean expectSuccess,byte[] secret,boolean streaming,boolean denied)throws Exception{
   try(Socket sock=new Socket()){
    sock.connect(new InetSocketAddress("127.0.0.1",8181),5000);
    sock.setSoTimeout(8000);
@@ -59,7 +60,8 @@ public final class NoiseGatewayClientTest {
     n=hs.writeMessage(frame,0,empty,0,0);send(out,frame,n);
     transport=hs.split();
     boolean video=apiPath.contains("/live-clip?");
-    encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\""+(video?",\"token\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"":"")+"}");
+    long began=System.nanoTime();
+    encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\""+apiPath+"\""+((video||streaming)?",\"token\":\""+(denied?"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")+"\"":"")+(streaming?",\"stream\":true":"")+"}");
     if(!expectSuccess){
      try{encryptedRead(in,transport);throw new AssertionError("Rejected request was answered");}
      catch(EOFException | java.net.SocketException expected){
@@ -68,6 +70,18 @@ public final class NoiseGatewayClientTest {
      return;
     }
     String meta=new String(encryptedRead(in,transport),StandardCharsets.UTF_8);
+    if(streaming){
+     if(denied){if(numeric(meta,"status")!=403||numeric(meta,"length")!=0)throw new AssertionError("Denied stream metadata");return;}
+     if(numeric(meta,"status")!=200||!meta.contains("video/mp4")||!meta.contains("\"length\":-1")||!meta.contains("\"stream\":true"))throw new AssertionError("Stream metadata "+meta);
+     byte[] first=encryptedRead(in,transport);
+     if(first.length==0||(System.nanoTime()-began)>2500000000L)throw new AssertionError("First media bytes were not forwarded before upstream completed");
+     ByteArrayOutputStream data=new ByteArrayOutputStream();data.write(first);
+     while(true){byte[] chunk=encryptedRead(in,transport);if(chunk.length==0)break;if(chunk.length>16384||data.size()+chunk.length>140000)throw new AssertionError("Stream limit");data.write(chunk);}
+     byte[] bytes=data.toByteArray(),prefix="first-media-fragment".getBytes(StandardCharsets.UTF_8);
+     if(bytes.length!=prefix.length+131072||!Arrays.equals(prefix,Arrays.copyOf(bytes,prefix.length)))throw new AssertionError("Stream data size");
+     for(int j=0;j<131072;j++)if((bytes[prefix.length+j]&255)!=(j&255))throw new AssertionError("Stream data changed");
+     return;
+    }
     if(numeric(meta,"status")!=200)throw new AssertionError("Gateway status "+meta);
     int length=numeric(meta,"length");
     if(length<1||length>(video?4*1024*1024:4096))throw new AssertionError("Response size invalid");
@@ -92,6 +106,9 @@ public final class NoiseGatewayClientTest {
   }
   check("/api/v1/health",true,clientPrivate);
   check("/api/v1/video/fixture/live-clip?stream=main&hevc=false",true,clientPrivate);
+  check("/api/v1/video/fixture/live?stream=main&hevc=false",true,clientPrivate,true,false);
+  check("/api/v1/video/fixture/live?stream=main&hevc=false",true,clientPrivate,true,true);
+  check("/api/v1/health",false,clientPrivate,true,false);
   check("/not-a-real-api",false,clientPrivate);
   byte[] unknown=new byte[32];Arrays.fill(unknown,(byte)0x31);
   check("/api/v1/health",false,unknown);

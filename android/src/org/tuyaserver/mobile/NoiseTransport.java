@@ -66,7 +66,8 @@ final class NoiseTransport {
   if(request.length>8192)throw new IOException("Запрос превышает лимит");
   try(Socket socket=new Socket()){
    socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),8000);
-   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
+   boolean preview=path.contains("/live-clip?")||path.endsWith("/frame");
+   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?8:45);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
    DataOutputStream out=new DataOutputStream(socket.getOutputStream());
@@ -83,7 +84,7 @@ final class NoiseTransport {
     send(out,frame,size);
     cipher=handshake.split();
     encryptedSend(out,cipher,request);
-    long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
+    long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?15:90);
     byte[] meta=encryptedRead(socket,in,cipher,2048,responseDeadline);
     JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));
     int status=header.getInt("status"),total=header.getInt("length");
@@ -109,4 +110,47 @@ final class NoiseTransport {
    if(request!=null)Arrays.fill(request,(byte)0);
   }
  }
+ /** New, opt-in authenticated streaming response; old peers reject the extension.
+  * Closing the socket interrupts pending reads; no plaintext or disk cache. */
+ static final class LegacyGateway extends IOException {
+  LegacyGateway(Exception cause){super("Streaming extension unavailable",cause);}
+ }
+ static final class LiveInput extends java.io.InputStream {
+  private final Socket socket;private final DataInputStream input;private final CipherStatePair cipher;
+  private byte[] chunk;private int offset;private boolean eof,closed;
+  LiveInput(Socket s,DataInputStream in,CipherStatePair c){socket=s;input=in;cipher=c;}
+  @Override public int read(byte[] b,int off,int len)throws IOException{
+   if(off<0||len<0||off>b.length-len)throw new IndexOutOfBoundsException();
+   if(len==0)return 0;if(closed)throw new IOException("Closed");if(eof)return -1;
+   try{
+    if(chunk==null||offset==chunk.length){VideoWindow.wipe(chunk);chunk=encryptedRead(socket,input,cipher,MAX_MESSAGE,System.nanoTime()+TimeUnit.SECONDS.toNanos(16));offset=0;if(chunk.length==0){eof=true;return -1;}}
+    int n=Math.min(len,chunk.length-offset);System.arraycopy(chunk,offset,b,off,n);offset+=n;return n;
+   }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Encrypted media read failed",e);}
+  }
+  @Override public int read()throws IOException{byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;}
+  @Override public void close()throws IOException{if(closed)return;closed=true;try{socket.close();}finally{VideoWindow.wipe(chunk);chunk=null;cipher.destroy();}}
+ }
+ static LiveInput openLive(String base,NoiseStore store,String path,String token,Socket socket)throws Exception{
+  if(!base.startsWith("noise://")||token==null||!path.matches("/api/v1/video/cam_[0-9a-f]{32}/live\\?stream=(main|sub)&hevc=(true|false)"))throw new SecurityException("Invalid live endpoint");
+  NoiseStore.Profile profile=store.getFor(base);HandshakeState handshake=null;CipherStatePair cipher=null;byte[] request=null;boolean transferred=false;
+  try{
+   URI uri=new URI(base);if(uri.getHost()==null||uri.getPort()<=0||uri.getPort()>65535)throw new IOException("Invalid gateway");
+   socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),5000);socket.setTcpNoDelay(true);
+   DataInputStream in=new DataInputStream(socket.getInputStream());DataOutputStream out=new DataOutputStream(socket.getOutputStream());
+   handshake=NoisePairing.initiate(profile.secret,profile.serverPublic);long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
+   byte[] frame=new byte[MAX_FRAME],plain=new byte[MAX_FRAME],empty=new byte[0];
+   int n=handshake.writeMessage(frame,0,empty,0,0);send(out,frame,n);
+   n=recv(socket,in,frame,deadline);if(handshake.readMessage(frame,0,n,plain,0)!=0)throw new SecurityException("Unexpected Noise payload");
+   n=handshake.writeMessage(frame,0,empty,0,0);send(out,frame,n);cipher=handshake.split();
+   request=new JSONObject().put("method","GET").put("path",path).put("token",token).put("stream",true).toString().getBytes(StandardCharsets.UTF_8);
+   encryptedSend(out,cipher,request);
+   byte[] meta;try{meta=encryptedRead(socket,in,cipher,2048,System.nanoTime()+TimeUnit.SECONDS.toNanos(12));}
+   catch(java.io.EOFException|java.net.SocketException e){if(socket.isClosed())throw e;throw new LegacyGateway(e);}
+   JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));int status=header.getInt("status");
+   if(status!=200)throw new Api.Failure(status);
+   if(!header.optBoolean("stream")||header.getInt("length")!=-1||!"video/mp4".equals(header.getString("content_type")))throw new IOException("Invalid stream envelope");
+   LiveInput result=new LiveInput(socket,in,cipher);transferred=true;return result;
+  }finally{profile.clearSecret();VideoWindow.wipe(request);if(handshake!=null)handshake.destroy();if(!transferred){if(cipher!=null)cipher.destroy();socket.close();}}
+ }
+
 }

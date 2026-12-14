@@ -337,7 +337,7 @@ async fn mobile_live_for(app:Shared,h:HeaderMap,id:String,q:LiveQuery,clip:bool)
  // Bounded independent live MP4 bursts fit the existing Noise request/response
  // protocol. Collect whole upstream messages; never return a partial MP4.
  if clip{
-  let end=Instant::now()+Duration::from_secs(6);
+  let start=Instant::now();let end=start+Duration::from_secs(6);
   let mut data=Vec::new();
   loop{
    let wait=end.saturating_duration_since(Instant::now());if wait.is_zero(){break}
@@ -346,7 +346,7 @@ async fn mobile_live_for(app:Shared,h:HeaderMap,id:String,q:LiveQuery,clip:bool)
      if data.len().saturating_add(b.len())>MAX_MOBILE_CLIP{break}
      if data.is_empty()&&b.get(4..8)!=Some(b"ftyp"){return Err(unavailable())}
      data.extend_from_slice(&b);
-     if data.len()>=MAX_MOBILE_CLIP/2&&complete_mp4(&data){break}
+     if (data.len()>=MAX_MOBILE_CLIP/2||start.elapsed()>=Duration::from_secs(2))&&complete_mp4(&data){break}
     },
     Ok(Some(Ok(UpMessage::Ping(b))))=>{timeout(wait,upstream.send(UpMessage::Pong(b))).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;},
     Ok(Some(Ok(UpMessage::Pong(_))))=>{},

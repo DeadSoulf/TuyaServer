@@ -19,19 +19,21 @@ import static org.tuyaserver.mobile.MainActivity.*;
 /** Camera dashboard: visible live tiles; archive and events are separate modes. */
 final class CameraWall {
  private final MainActivity a;
- private final ExecutorService streams=Executors.newFixedThreadPool(2);
+ final ExecutorService streams=Executors.newFixedThreadPool(5);
+ final ExecutorService frames=Executors.newFixedThreadPool(2);
+ final ExecutorService focused=Executors.newSingleThreadExecutor();
  private final ArrayList<GridTile> liveTiles=new ArrayList<>();
  private int mode; // 0 live, 1 archive, 2 events
  private String signature;
  private boolean denied;
- private static final class GridTile {final View frame;final GridStream stream;GridTile(View f,GridStream s){frame=f;stream=s;}}
+ private static final class GridTile {final View frame;final GridStream stream;final String id;GridTile(View f,GridStream s,String id){frame=f;stream=s;this.id=id;}}
+ android.graphics.Bitmap copyFrame(String id){for(GridTile t:liveTiles)if(t.id.equals(id))return t.stream.copyFrame();return null;}
  void suspend(){for(GridTile t:liveTiles)t.stream.setWanted(false);}
  private void deny(){denied=true;suspend();a.closeCameraDialog();a.entryScreen("Доступ к камерам изменился. Выполните вход снова.");}
  private String signature(){
   StringBuilder b=new StringBuilder().append(mode).append(wide).append(a.generation).append(a.optionalError);
   JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
   for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","mode","transport","detect_objects"})b.append(r.optString(k)).append('\u0001');}
-  for(int i=0;i<stats.length();i++){JSONObject r=stats.optJSONObject(i);if(r!=null)b.append(r.optString("id")).append(':').append(r.optString("state")).append(';');}
   if(a.extra!=null)b.append(a.extra.optBoolean("ptz_control_enabled"));return b.toString();
  }
  boolean canKeep(){return active()&&signature!=null&&a.extra!=null&&a.optionalError.isEmpty()&&signature.equals(signature());}
@@ -93,6 +95,7 @@ final class CameraWall {
   menu(name,labels,actions);
  }
  private void details(JSONObject row,JSONObject state,String name){
+  JSONArray latest=a.arr(a.catalog,"cameras");for(int i=0;i<latest.length();i++){JSONObject st=latest.optJSONObject(i);if(st!=null&&row.optString("id").equals(st.optString("id"))){state=st;break;}}
   String mode=row.optString("mode");
   JSONObject detection=state==null?null:state.optJSONObject("detection");
   String details="Запись · "+("continuous".equals(mode)?"постоянная":"motion".equals(mode)?"по движению":"выключена")
@@ -111,7 +114,7 @@ final class CameraWall {
   String[] names={"Онлайн","Архив","События"};
   for(int i=0;i<names.length;i++){final int selected=i;Button b=a.button(names[i],()->{if(mode!=selected){mode=selected;a.render();if(a.scroll!=null)a.scroll.post(()->a.scroll.scrollTo(0,0));}});if(mode==i)b.setTextColor(GOLD);modes.addView(b,weight());}
   a.content.addView(modes);
-  if(mode==0&&a.api.noise!=null)a.caption(a.content,"Noise: просмотр короткими фрагментами, до двух камер одновременно.");
+
   JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
   java.util.HashMap<String,JSONObject> states=new java.util.HashMap<>();
   for(int i=0;i<stats.length();i++){JSONObject st=stats.optJSONObject(i);if(st!=null)states.put(st.optString("id"),st);}
@@ -154,18 +157,18 @@ final class CameraWall {
   };
   frame.setBackgroundColor(0xff10181e);
   TextureView video=new TextureView(a);frame.addView(video,new FrameLayout.LayoutParams(-1,-1));
-  View cover=new View(a);cover.setBackgroundColor(0xff10181e);frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
+  ImageView cover=new ImageView(a);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);cover.setBackgroundColor(0xff10181e);frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
   TextView mark=a.text(enabled?"Ожидание":"Отключена",12,TEXT);mark.setPadding(dp(5),dp(3),dp(5),dp(3));mark.setBackgroundColor(0xaa10181e);
   frame.addView(mark,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
   if(enabled){
    boolean useSub=!wide&&row.optBoolean("has_substream");
-   GridStream stream=new GridStream(a,video,cover,mark,id,useSub,streams,this::deny);liveTiles.add(new GridTile(frame,stream));
-   frame.setFocusable(true);frame.setOnClickListener(v->{suspend();a.openCameraVideo(id,name,true,false);});
+   GridStream stream=new GridStream(a,video,cover,mark,id,useSub,row.optBoolean("has_substream"),streams,frames,()->active()&&a.cameraDialog==null,this::deny);liveTiles.add(new GridTile(frame,stream,id));
+   frame.setFocusable(true);frame.setOnClickListener(v->a.openCameraVideo(id,name,true,false));
   }
   frame.setContentDescription(name+", "+note+(enabled?", открыть камеру":""));
   card.addView(frame,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);title.setPadding(dp(10),dp(8),dp(8),0);
-  TextView dot=a.text("●",11,online?0xff62d6a3:enabled?0xffeab771:MUTED);dot.setContentDescription(note);
+  TextView dot=a.text("●",11,enabled?0xffeab771:MUTED);dot.setContentDescription(enabled?"Включена":"Отключена");
   title.addView(dot);TextView text=a.text(name,14,TEXT);text.setSingleLine();text.setEllipsize(TextUtils.TruncateAt.END);text.setPadding(dp(6),0,0,0);title.addView(text,weight());card.addView(title);
   LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.CENTER_VERTICAL);
   TextView archive=action("Архив","Архив · "+name,()->a.openCameraVideo(id,name,false,false));archive.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);archive.setPadding(dp(10),0,0,0);
@@ -178,10 +181,10 @@ final class CameraWall {
   if(!active()||viewport==null||denied)return;
   if(a.cameraDialog!=null){suspend();a.handler.postDelayed(scan,500);return;}
   // Only tiles at least half visible compete for the bounded decoder budget.
-  int limit=a.api.noise==null?5:2,used=0;
+  int limit=5,used=0;
   Rect bounds=new Rect();
   for(GridTile tile:liveTiles){
-   boolean visible=tile.frame.getGlobalVisibleRect(bounds)&&bounds.height()*2>=tile.frame.getHeight()&&tile.frame.getHeight()>0;
+   boolean visible=tile.frame.getGlobalVisibleRect(bounds)&&LivePolicy.visible(bounds.height(),tile.frame.getHeight());
    boolean want=visible&&used<limit;if(want)used++;
    tile.stream.setWanted(want);
   }
@@ -193,5 +196,5 @@ final class CameraWall {
   if(viewport!=null){viewport.setOnScrollChangeListener(null);viewport=null;}
   if(ownsSecure){a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);ownsSecure=false;}
  }
- void destroy(){clear();streams.shutdownNow();}
+ void destroy(){clear();streams.shutdownNow();frames.shutdownNow();focused.shutdownNow();}
 }

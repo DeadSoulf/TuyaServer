@@ -19,6 +19,8 @@ import java.text.NumberFormat;
 public final class MainActivity extends Activity {
  static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
+ final ExecutorService videoMetadata=Executors.newSingleThreadExecutor();
+ Future<?> cameraStatsTask;
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
@@ -187,7 +189,7 @@ public final class MainActivity extends Activity {
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){cameraWall.clear();closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
- @Override protected void onDestroy(){cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -292,12 +294,20 @@ public final class MainActivity extends Activity {
  JSONObject optional(Api a,String t,String path,String[] err)throws Exception{
   try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите TuyaServer для поддержки этого раздела.";return null;}throw e;}
  }
+ void loadCameraStats(Api client,String auth,int g){
+  if(cameraStatsTask!=null&&!cameraStatsTask.isDone())return;
+  cameraStatsTask=videoMetadata.submit(()->{
+   try{JSONObject stats=client.get("/frigate/status",auth);handler.post(()->{if(generation==g&&tab==CAMERAS&&client==api&&auth.equals(token))catalog=stats;});}
+   catch(Exception e){if(e instanceof Api.Failure&&((Api.Failure)e).status==401)handler.post(()->{if(generation==g&&client==api&&auth.equals(token))entryScreen("Сессия истекла. Разблокируйте вход.");});}
+  });
+ }
  void load(){
   if(home.dragging()||busy||token==null)return;
   final Api a=api;final String t=token;final int selected=tab;
+  if(selected==CAMERAS)loadCameraStats(a,t,generation);
   final JSONObject[] out=new JSONObject[11];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
-   if(selected==CAMERAS){out[4]=optional(a,t,"/cameras",err);out[9]=optional(a,t,"/frigate/status",err);return;}
+   if(selected==CAMERAS){out[4]=optional(a,t,"/cameras",err);return;}
    out[0]=a.get("/devices",t);out[1]=a.get("/favorites",t);
    try{out[8]=a.get("/device-order",t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status!=404&&e.status!=501)throw e;}
    if(selected==ENERGY||selected==OVERVIEW||selected==HOME)out[2]=a.get("/energy/cost",t);
@@ -324,7 +334,7 @@ public final class MainActivity extends Activity {
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
   },()->{
-   if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];catalog=out[9];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);if(!cameraWall.canKeep())render();return;}
+   if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);if(!cameraWall.canKeep())render();return;}
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
    if(selected!=tab){load();return;}
    if(selected==MAP){
@@ -687,7 +697,7 @@ public final class MainActivity extends Activity {
   cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
  }
  AlertDialog cameraDialog;
- void closeCameraDialog(){if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
+ void closeCameraDialog(){if(livePreview!=null)livePreview.close();if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
  String cameraDiscoveryLabel(JSONObject item){
   ArrayList<String> ways=new ArrayList<>();String protocol=item.optString("protocol");
   if(item.optBoolean("sadp")||"sadp".equals(protocol)){String kind=item.optString("device_kind");ways.add("SADP "+item.optString("model")+" · "+("ipc".equals(kind)?"IP-камера":"recorder".equals(kind)?"Регистратор":"intercom_or_access".equals(kind)?"Домофон / СКУД":"Тип не определён"));if(item.optInt("sdk_port")>0)ways.add("SDK "+item.optInt("sdk_port"));}
@@ -831,9 +841,14 @@ public final class MainActivity extends Activity {
  }
  CameraPreview snapshotPreview;
  CameraVideo videoPreview;
+ LiveCameraDialog livePreview;
  void openCameraVideo(String id,String name,boolean live,boolean sub){
   if(token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
-  cameraWall.suspend();closeCameraDialog();videoPreview=new CameraVideo(this,id,name,live,sub);videoPreview.show();
+  android.graphics.Bitmap seed=live?cameraWall.copyFrame(id):null;
+  cameraWall.suspend();closeCameraDialog();
+  if(live){boolean hasSub=false;JSONArray rows=arr(extra,"cameras");for(int i=0;i<rows.length();i++){JSONObject row=rows.optJSONObject(i);if(row!=null&&id.equals(row.optString("id")))hasSub=row.optBoolean("has_substream");}
+   livePreview=new LiveCameraDialog(this,id,name,sub,hasSub,seed);livePreview.show();
+  }else{videoPreview=new CameraVideo(this,id,name,false,false);videoPreview.show();}
  }
  void openCameraEvents(String id,String name){
   if(token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
