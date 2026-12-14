@@ -78,8 +78,8 @@ final class CameraWall {
   dialog.show();
  }
  private void tools(){
-  menu("Управление камерами",new ArrayList<>(Arrays.asList("Найти камеры в сети","Проверить новую камеру","Диагностика Frigate","Все разделы")),
-   new ArrayList<Runnable>(Arrays.<Runnable>asList(a::onvifDiscover,a::cameraVerifyDraft,a::frigateCheck,a::showMenu)));
+  menu("Управление камерами",new ArrayList<>(Arrays.asList("Найти камеры в сети","Проверить новую камеру","Диагностика Frigate")),
+   new ArrayList<Runnable>(Arrays.<Runnable>asList(a::onvifDiscover,a::cameraVerifyDraft,a::frigateCheck)));
  }
  private void options(JSONObject row,JSONObject state,String id,String name){
   ArrayList<String> labels=new ArrayList<>();ArrayList<Runnable> actions=new ArrayList<>();

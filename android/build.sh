@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+python3 tests/map_viewer_smoke.py
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 bt="$sdk/build-tools/35.0.0"
 jar="$sdk/platforms/android-35/android.jar"
