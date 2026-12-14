@@ -23,13 +23,13 @@ public final class MainActivity extends Activity {
  Future<?> cameraStatsTask;
  final Handler handler=new Handler(Looper.getMainLooper());
  Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
- static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
- static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
+ static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры","Редактор плана"};
+ static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13,MAP_EDIT=14;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
- JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;
+ JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;MapCanvas mapView;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
- boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
+ boolean adminPage(int p){return p==MAP||p==MAP_EDIT||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
  JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
  JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
 
@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
   }
   if(visible)handler.postDelayed(this,30000);
  }};
- final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
+ final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME||tab==MAP&&cameraDialog==null||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
  @Override protected void onNewIntent(android.content.Intent intent){
   super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
@@ -228,7 +228,7 @@ public final class MainActivity extends Activity {
     phase=AuthAttempt.SESSION;
     JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean accountOwner=account.optBoolean("owner");boolean control=session.optBoolean("control_enabled");
     JSONObject enrollment=remember?new JSONObject().put("address",candidate.base).put("username",login).put("password",data.getString("password")):null;
-    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=HOME;dashboard();if(enrollment!=null)authScreens.setupPin(enrollment,false);else load();});
+    handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=admin()?MAP:HOME;dashboard();if(enrollment!=null)authScreens.setupPin(enrollment,false);else load();});
    }catch(Exception e){
     final int failedPhase=phase;final int code=e instanceof Api.Failure?((Api.Failure)e).status:0;
     handler.post(()->{if(g==generation){
@@ -279,7 +279,7 @@ public final class MainActivity extends Activity {
    ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[section],"drawable",getPackageName()));icon.setColorFilter(selected?GOLD:MUTED);item.addView(icon,new LinearLayout.LayoutParams(dp(24),dp(24)));
    TextView label=text(labels[section],11,selected?GOLD:MUTED);label.setGravity(Gravity.CENTER);label.setMaxLines(2);item.addView(label);
    item.setContentDescription(labels[section]+(selected?", выбран":""));item.setSelected(selected);
-   item.setOnClickListener(v->{int primary=navPages(section)[0];if(section==4||navSection(tab)==section)showSection(section);else selectPage(primary);});
+   item.setOnClickListener(v->{int primary=section==0&&!admin()?HOME:navPages(section)[0];if(section==4||navSection(tab)==section)showSection(section);else selectPage(primary);});
    bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));
   }
   root.addView(bottom);render();
@@ -288,7 +288,7 @@ public final class MainActivity extends Activity {
   switch(p){case HOME:case OVERVIEW:case CLIMATE:case MAP:case FAVORITES:return 0;case DEVICES:return 1;case ENERGY:return 2;case AUTOMATION:case EVENTS:return 3;case CAMERAS:return 5;default:return 4;}
  }
  int[] navPages(int section){
-  switch(section){case 0:return new int[]{HOME,OVERVIEW,FAVORITES,CLIMATE,MAP};case 1:return new int[]{DEVICES};case 2:return new int[]{ENERGY};case 3:return new int[]{AUTOMATION,EVENTS};case 5:return new int[]{CAMERAS};default:return new int[]{SETTINGS,INTEGRATIONS,YANDEX,DIAGNOSTICS};}
+  switch(section){case 0:return new int[]{MAP,HOME,OVERVIEW,FAVORITES,CLIMATE};case 1:return new int[]{DEVICES};case 2:return new int[]{ENERGY};case 3:return new int[]{AUTOMATION,EVENTS};case 5:return new int[]{CAMERAS};default:return new int[]{SETTINGS,MAP_EDIT,INTEGRATIONS,YANDEX,DIAGNOSTICS};}
  }
  String navLabel(int p){switch(p){case HOME:return "Главная";case OVERVIEW:return "Состояние дома";case DEVICES:return "Все устройства";case SETTINGS:return "Профиль и безопасность";case AUTOMATION:return "Автоматизация";default:return PAGES[p];}}
  void showSection(int section){
@@ -309,7 +309,7 @@ public final class MainActivity extends Activity {
  void selectPage(int page){
   if(home.dragging())return;
   if(adminPage(page)&&!admin())return;
-  if(tab!=page){cameraWall.clear();closeCameraDialog();tab=page;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
+  if(tab!=page){cameraWall.clear();closeCameraDialog();tab=page;mapView=null;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
   if(!busy)load();
  }
  interface Task{void run()throws Exception;}
@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
    else if(selected==CLIMATE)out[3]=a.get("/climate",t);
    else if(selected==INTEGRATIONS)out[4]=a.get("/modules",t);
    else if(selected==YANDEX)out[4]=optional(a,t,"/yandex/status",err);
-   else if(selected==MAP){out[4]=optional(a,t,"/site-plans",err);
+   else if(selected==MAP||selected==MAP_EDIT){out[4]=optional(a,t,"/site-plans",err);
     if(admin()){out[9]=optional(a,t,"/cameras",err);out[10]=optional(a,t,"/frigate/status",err);}
    }
    else if(selected==AUTOMATION)out[4]=optional(a,t,"/automation",err);
@@ -367,7 +367,7 @@ public final class MainActivity extends Activity {
    if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);if(!cameraWall.canKeep())render();return;}
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
    if(selected!=tab){load();return;}
-   if(selected==MAP){
+   if(selected==MAP||selected==MAP_EDIT){
     mapCameras=new JSONArray();JSONArray cameras=arr(out[9],"cameras"),stats=arr(out[10],"cameras");
     for(int i=0;i<cameras.length();i++){JSONObject row=cameras.optJSONObject(i);if(row==null||!row.has("mac")||row.optBoolean("archived")||!row.optString("id").matches("cam_[0-9a-f]{32}"))continue;
      String cid=row.optString("id");boolean receiving=false;
@@ -377,10 +377,10 @@ public final class MainActivity extends Activity {
     // A newer server revision invalidates the cached plan before rendering.
     if(mapData!=null){boolean current=false;JSONArray plans=arr(out[4],"plans");for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p!=null&&p.optLong("id")==planId&&p.optLong("revision")==mapData.optLong("revision"))current=true;}if(!current)mapData=null;}
    }else mapCameras=new JSONArray();
-   energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
+   boolean sameMapList=selected==MAP&&extra!=null&&out[4]!=null&&extra.toString().equals(out[4].toString());energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
    if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}
-   status.setText("●  На связи · "+user);render();home.ensureDetail();
-   if(selected==MAP&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
+   status.setText("●  На связи · "+user);if(sameMapList&&mapData!=null&&mapView!=null&&mapView.isAttachedToWindow()){mapView.updateDevices(mapSources());return;}render();home.ensureDetail();
+   if((selected==MAP||selected==MAP_EDIT)&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
     JSONArray plans=arr(extra,"plans");long choice=plans.optJSONObject(0).optLong("id");
     for(int i=0;i<plans.length();i++)if(plans.optJSONObject(i).optLong("id")==planId)choice=planId;
     openPlan(choice);
@@ -414,7 +414,7 @@ public final class MainActivity extends Activity {
    case DEVICES:case FAVORITES:renderDevices();break;
    case ENERGY:renderEnergy();break;
    case CLIMATE:renderCatalog("climate");break;
-   case MAP:renderMap();break;
+   case MAP:case MAP_EDIT:renderMap();break;
    case AUTOMATION:renderAutomation();break;
    case INTEGRATIONS:renderModules();break;
    case CAMERAS:renderCameras();break;
@@ -652,12 +652,12 @@ public final class MainActivity extends Activity {
  }
  JSONArray mapSources(){JSONArray rows=new JSONArray();for(int i=0;i<devices.length();i++)rows.put(devices.optJSONObject(i));if(admin())for(int i=0;i<mapCameras.length();i++)rows.put(mapCameras.optJSONObject(i));return rows;}
  void renderMap(){
-  LinearLayout c=card("Планы и территория");caption(c,"Планы синхронизируются с сервером.");if(extra!=null&&extra.optBoolean("writable"))c.addView(button("+ Новый план",()->editors.plan(null)));
-  JSONArray plans=arr(extra,"plans");if(plans.length()==0){caption(c,extra==null?"Загрузка…":"Нет сохранённых планов.");return;}
+  boolean editing=tab==MAP_EDIT;mapView=null;LinearLayout c=card(editing?"Редактор планов":"План дома");if(editing)caption(c,"Планы синхронизируются с сервером.");if(editing&&extra!=null&&extra.optBoolean("writable"))c.addView(button("+ Новый план",()->editors.plan(null)));
+  JSONArray plans=arr(extra,"plans");if(plans.length()==0){caption(c,extra==null?"Загрузка…":"Нет сохранённых планов. Создайте план в настройках.");if(!editing&&extra!=null)c.addView(button("Открыть настройки",()->selectPage(SETTINGS)));return;}
   for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p!=null)c.addView(button((p.optLong("id")==planId?"✓  ":"")+p.optString("name"),()->openPlan(p.optLong("id"))));}
-  if(mapData!=null){LinearLayout map=card(mapData.optString("name"));MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});map.addView(view,new LinearLayout.LayoutParams(-1,dp(420)));map.addView(button("Вписать карту",()->view.fit()));caption(map,"Двигайте карту одним пальцем, масштабируйте двумя. Нажмите на устройство или камеру (последний кадр).");
-   if(extra.optBoolean("writable")){
-    map.addView(button("Редактировать план",()->editors.plan(mapData)));
+  if(mapData!=null){LinearLayout map=card(mapData.optString("name"));MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{if(editing)return;String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});if(!editing)mapView=view;map.addView(view,new LinearLayout.LayoutParams(-1,dp(420)));map.addView(button("Вписать карту",()->view.fit()));caption(map,editing?"Откройте графический редактор для изменения объектов.":"Двигайте карту одним пальцем, масштабируйте двумя. Нажмите на устройство или камеру.");
+   if(editing&&extra.optBoolean("writable")){
+    map.addView(button("Графический редактор",()->editors.graphicPlan(mapData)));map.addView(button("Название плана",()->editors.plan(mapData)));
     map.addView(button("+ Добавить объект",()->editors.mapObject(mapData,-1)));
     JSONArray objects=arr(mapData,"objects");for(int j=0;j<objects.length();j++){final int index=j;JSONObject o=objects.optJSONObject(j);if(o!=null)map.addView(button("✎ "+o.optString("name"),()->editors.mapObject(mapData,index)));}
     map.addView(button("Удалить план…",()->editors.removePlan(mapData)));
@@ -665,8 +665,8 @@ public final class MainActivity extends Activity {
   }
  }
  void openPlan(long id){
-  if(busy||tab!=MAP||id<=0)return;Api a=api;String t=token;JSONObject[] out=new JSONObject[1];
-  request(()->out[0]=a.get("/site-plans/"+id,t),()->{if(tab!=MAP){load();return;}planId=id;mapData=out[0];status.setText("●  На связи · "+user);render();},false);
+  if(busy||(tab!=MAP&&tab!=MAP_EDIT)||id<=0)return;Api a=api;String t=token;JSONObject[] out=new JSONObject[1];
+  request(()->out[0]=a.get("/site-plans/"+id,t),()->{if(tab!=MAP&&tab!=MAP_EDIT){load();return;}planId=id;mapData=out[0];status.setText("●  На связи · "+user);render();},false);
  }
  void renderAutomation(){
   if(extra==null){caption(content,"Загрузка автоматизаций…");return;}
@@ -970,7 +970,7 @@ public final class MainActivity extends Activity {
   }
  }
 JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
- void renderSettings(){LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
+ void renderSettings(){if(admin())card("План дома").addView(button("Графический редактор плана",()->selectPage(MAP_EDIT)));LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
    caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
    c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
     .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")
