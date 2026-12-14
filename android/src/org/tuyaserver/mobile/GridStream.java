@@ -70,7 +70,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  }
  private boolean valid(){return !closed&&wanted&&a.visible&&scope.getAsBoolean()&&a.api==api&&generation==a.generation&&token.equals(a.token);}
  private String quality(){return policy.sub()?"SD":"HD";}
- private void label(String message){status.setText(message+(still!=null&&!rendered?" · кадр":""));}
+ private void label(String message){String value=message+(still!=null&&!rendered?" · кадр":"");if(!value.contentEquals(status.getText()))status.setText(value);}
  void seed(Bitmap bitmap){if(bitmap==null)return;clearStill();still=bitmap;cover.setImageBitmap(bitmap);cover.setVisibility(View.VISIBLE);label("Подключение…");}
  Bitmap copyFrame(){
   if(!valid())return null;
@@ -225,7 +225,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
  @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){releasePlayer();return true;}
  private void showFrame(){a.handler.removeCallbacks(deadline);rendered=true;lastFrame=SystemClock.elapsedRealtime();clearPreview();clearStill();cover.setVisibility(View.GONE);label(legacyNoise?"Видео "+quality()+" · фрагменты":"Онлайн "+quality());}
- @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(started&&valid()){lastFrame=SystemClock.elapsedRealtime();if(!rendered&&!waiting)showFrame();}}
+ @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(started&&valid()&&!waiting){lastFrame=SystemClock.elapsedRealtime();a.handler.removeCallbacks(deadline);if(!rendered)showFrame();else label(legacyNoise?"Видео "+quality()+" · фрагменты":"Онлайн "+quality());}}
  private static final class Bytes extends MediaDataSource{
   private byte[] data;
   Bytes(byte[] b){data=b;}
