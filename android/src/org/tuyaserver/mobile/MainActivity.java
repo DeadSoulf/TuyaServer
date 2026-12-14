@@ -654,7 +654,9 @@ public final class MainActivity extends Activity {
  void renderMap(){
   boolean editing=tab==MAP_EDIT;mapView=null;LinearLayout c=card(editing?"Редактор планов":"План дома");if(editing)caption(c,"Планы синхронизируются с сервером.");if(editing&&extra!=null&&extra.optBoolean("writable"))c.addView(button("+ Новый план",()->editors.plan(null)));
   JSONArray plans=arr(extra,"plans");if(plans.length()==0){caption(c,extra==null?"Загрузка…":"Нет сохранённых планов. Создайте план в настройках.");if(!editing&&extra!=null)c.addView(button("Открыть настройки",()->selectPage(SETTINGS)));return;}
-  for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p!=null)c.addView(button((p.optLong("id")==planId?"✓  ":"")+p.optString("name"),()->openPlan(p.optLong("id"))));}
+  ArrayList<String> planNames=new ArrayList<>();ArrayList<Long> planIds=new ArrayList<>();String currentName="Выбрать план";
+   for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p==null)continue;planIds.add(p.optLong("id"));planNames.add(p.optString("name"));if(p.optLong("id")==planId)currentName=p.optString("name");}
+   c.addView(button(currentName+" ▾",()->new AlertDialog.Builder(this).setTitle("Планы и этажи").setItems(planNames.toArray(new String[0]),(dialog,i)->openPlan(planIds.get(i))).show()));
   if(mapData!=null){LinearLayout map=card(mapData.optString("name"));MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{if(editing)return;String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});if(!editing)mapView=view;map.addView(view,new LinearLayout.LayoutParams(-1,dp(420)));map.addView(button("Вписать карту",()->view.fit()));caption(map,editing?"Откройте графический редактор для изменения объектов.":"Двигайте карту одним пальцем, масштабируйте двумя. Нажмите на устройство или камеру.");
    if(editing&&extra.optBoolean("writable")){
     map.addView(button("Графический редактор",()->editors.graphicPlan(mapData)));map.addView(button("Название плана",()->editors.plan(mapData)));

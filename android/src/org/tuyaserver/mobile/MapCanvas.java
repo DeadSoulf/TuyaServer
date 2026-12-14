@@ -7,7 +7,7 @@ import java.util.*;
 
 final class MapCanvas extends View{
  interface OpenDevice{void open(JSONObject d);}
- final JSONArray objects;JSONArray devices;boolean editing=false,snap=true,resizing=false;int selected=-1;float startW,startH,startX,startY;Runnable onSelection=()->{};final OpenDevice action;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+ final JSONArray objects;JSONArray devices;boolean editing=false,snap=true,resizing=false;int selected=-1;float startW,startH,startX,startY;Runnable onSelection=()->{},onChanged=()->{};final OpenDevice action;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
  final Map<String,Bitmap> artwork=new HashMap<>();
  final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
  final ScaleGestureDetector zoom;float scale=1,ox=0,oy=0,lastX,lastY,downX,downY;boolean moved=false,multi=false;
@@ -65,7 +65,7 @@ final class MapCanvas extends View{
    case MotionEvent.ACTION_DOWN:getParent().requestDisallowInterceptTouchEvent(true);downX=lastX=e.getX();downY=lastY=e.getY();multi=moved=false;resizing=false;if(editing){float x=(downX-ox)/scale,y=(downY-oy)/scale;JSONObject prior=selectedObject();if(prior!=null&&rect(prior)){float[] q=local(prior,x,y);resizing=Math.hypot(q[0]-f(prior,"w"),q[1]-f(prior,"h"))<=20/scale;}if(!resizing)choose(hit(x,y));JSONObject o=selectedObject();if(o!=null){startX=f(o,"x");startY=f(o,"y");startW=f(o,"w");startH=f(o,"h");}}return true;
    case MotionEvent.ACTION_POINTER_DOWN:multi=true;return true;
    case MotionEvent.ACTION_MOVE:if(!multi&&!zoom.isInProgress()){float x=e.getX(),y=e.getY();if(Math.hypot(x-downX,y-downY)>8)moved=true;if(moved){JSONObject o=editing?selectedObject():null;if(o!=null){float dx=(x-downX)/scale,dy=(y-downY)/scale;if(resizing){double a=Math.toRadians(f(o,"angle"));put(o,"w",bounded(startW+(float)(dx*Math.cos(a)+dy*Math.sin(a)),20,1000));put(o,"h",bounded(startH+(float)(-dx*Math.sin(a)+dy*Math.cos(a)),20,1000));}else{put(o,"x",bounded(startX+dx,-4000,4000));put(o,"y",bounded(startY+dy,-4000,4000));}}else{ox+=x-lastX;oy+=y-lastY;}invalidate();}lastX=x;lastY=y;}return true;
-   case MotionEvent.ACTION_UP:getParent().requestDisallowInterceptTouchEvent(false);if(editing)return true;if(!moved&&!multi){performClick();float x=(e.getX()-ox)/scale,y=(e.getY()-oy)/scale;for(int i=objects.length()-1;i>=0;i--){JSONObject o=objects.optJSONObject(i);if(o==null||rect(o))continue;if(Math.hypot(x-f(o,"x"),y-f(o,"y"))<=Math.max(16,24/scale)){JSONObject d=find(o.optString("device"));if(d!=null){action.open(d);break;}}}}return true;
+   case MotionEvent.ACTION_UP:getParent().requestDisallowInterceptTouchEvent(false);if(editing){if(moved&&!multi&&selectedObject()!=null)onChanged.run();return true;}if(!moved&&!multi){performClick();float x=(e.getX()-ox)/scale,y=(e.getY()-oy)/scale;for(int i=objects.length()-1;i>=0;i--){JSONObject o=objects.optJSONObject(i);if(o==null||rect(o))continue;if(Math.hypot(x-f(o,"x"),y-f(o,"y"))<=Math.max(16,24/scale)){JSONObject d=find(o.optString("device"));if(d!=null){action.open(d);break;}}}}return true;
    case MotionEvent.ACTION_CANCEL:getParent().requestDisallowInterceptTouchEvent(false);return true;
   }return true;
  }
