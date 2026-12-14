@@ -18,7 +18,7 @@ fn site_shape(b:&SiteSave)->bool{
     let mut ids=BTreeSet::new();
     let rooms=b.objects.iter().filter(|o|o.kind=="room").map(|o|o.id.as_str()).collect::<BTreeSet<_>>();
     b.revision>=0&&b.id.is_none_or(|v|v>0)&&site_name(&b.name)&&b.objects.len()<=300&&b.objects.iter().all(|o|{
-        site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"device"|"camera")&&
+        site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"wall"|"door"|"window"|"furniture"|"device"|"camera")&&
         (-4000. ..=4000.).contains(&o.x)&&(-4000. ..=4000.).contains(&o.y)&&(20. ..=1000.).contains(&o.w)&&(20. ..=1000.).contains(&o.h)&&
         (0. ..=359.).contains(&o.angle)&&(10. ..=180.).contains(&o.fov)&&(20. ..=600.).contains(&o.range)&&
         (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(if camera_source(&o.device){o.kind=="camera"}else{mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)}))&&
@@ -117,6 +117,10 @@ pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
         let o=SiteObject{id:"r".into(),kind:"room".into(),name:"Кухня".into(),x:10.,y:20.,w:100.,h:100.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new()};
         let mut d=o.clone();d.id="d".into();d.kind="device".into();d.room="r".into();d.device="wifi:lamp".into();
         let mut camera=d.clone();camera.kind="camera".into();camera.device="camera:cam_0123456789abcdef0123456789abcdef".into();b.objects=vec![o.clone(),camera.clone()];assert!(site_shape(&b));camera.kind="device".into();b.objects=vec![o.clone(),camera];assert!(!site_shape(&b));
+        for kind in ["wall","door","window","furniture"] {
+            let mut geometry=o.clone();geometry.kind=kind.into();geometry.angle=90.;b.objects=vec![geometry.clone()];assert!(site_shape(&b));
+            geometry.device="wifi:lamp".into();b.objects=vec![geometry];assert!(!site_shape(&b));
+        }
         b.objects=vec![o.clone(),d.clone()];assert!(site_shape(&b));
         let saved=site_store(&c,&b).ok().unwrap();let id=saved["id"].as_i64().unwrap();assert_eq!(saved["revision"],1);
         b.id=Some(id);b.revision=1;b.name="Дом".into();assert_eq!(site_store(&c,&b).ok().unwrap()["revision"],2);
