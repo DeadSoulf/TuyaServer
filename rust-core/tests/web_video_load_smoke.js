@@ -24,6 +24,6 @@ const fallback=c.liveTileLifecycle(tile,()=>starts++,()=>stops++,0,null);advance
 assert(s.includes("if(liveOnly&&d.state!=='available')throw Error"));
 assert(s.includes("else if(selected){picker.append(new Option('Камера недоступна',selected))"));
 assert(s.includes("systemDiagnosticsAt>=60000"));
-assert(s.includes("if(!cameraVisible()||archiveStorageBusy)return;"));
+assert(s.includes("if(!isAdmin()||!cameraVisible()||archiveStorageBusy)return;"));
 assert(s.includes("if(overviewVisible()||obsEnergyVisible())obsLivePowerRender()"));
 console.log('VIDEO LOAD PASS: stagger, viewport stop/grace, resume, stream switch, dispose and safe fallback');
