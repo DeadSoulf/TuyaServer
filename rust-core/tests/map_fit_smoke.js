@@ -32,3 +32,60 @@ assert.equal(reading({type:'esphome',raw:{online:false,entities:[{kind:'sensor',
 assert.match(s,/api\('cards\/live'\)/);
 assert.match(s,/performance\.now\(\)-mapReadAt<=45000/);
 console.log('MAP READINGS PASS: fresh, stale, missing, zero, negative, cloud cache and case temperature');
+
+const rotated={id:'r',kind:'room',name:'Room',x:200,y:100,w:100,h:80,angle:90};
+const roomAt=Function(s.slice(s.indexOf('function siteRoomAt('),s.indexOf('function siteFitBounds('))+';return siteRoomAt')();
+assert.equal(roomAt([rotated],160,150),'r');
+assert.equal(roomAt([rotated],250,150),'');
+const rotatedFit=fit([rotated]);
+for(const [x,y] of [[200,100],[200,200],[120,100],[120,200]]){
+ assert(x*rotatedFit.scale+rotatedFit.ox>=0&&x*rotatedFit.scale+rotatedFit.ox<=800);
+ assert(y*rotatedFit.scale+rotatedFit.oy>=0&&y*rotatedFit.scale+rotatedFit.oy<=600);
+}
+async function editorSmoke(){
+ class E{
+  constructor(tag='div',text=''){this.tag=tag;this.textContent=text;this.children=[];this.attrs={};this.hidden=false;this.disabled=false;this.value='';this.checked=true;this.dataset={};this.classList={toggle(){}};this.handlers={}}
+  append(...items){this.children.push(...items)}
+  replaceChildren(...items){this.children=items}
+  setAttribute(k,v){this.attrs[k]=String(v)}
+  addEventListener(k,v){this.handlers[k]=v}
+  querySelectorAll(){return []}
+ }
+ const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new E(id));return nodes.get(id)};
+ const editorNodes=['siteNew','siteRename','siteDelete','siteCommit','siteUndo','siteRedo','siteList'].map($);
+ $('sitemap').querySelectorAll=()=>editorNodes;
+ $('deviceInventoryWarning').hidden=true;
+ $('siteSearch').value='';
+ const room={id:'r',kind:'room',name:'Кухня',x:0,y:0,w:200,h:200,angle:0,fov:90,range:100,device:'',room:''};
+ const marker={id:'d',kind:'device',name:'Термометр',x:80,y:100,w:120,h:80,angle:0,fov:90,range:100,device:'zigbee:g/d',room:'r'};
+ let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
+ const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
+ const api=async(path,body)=>{
+  if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision}],writable:true};
+  if(path==='site-plans/1')return clone(stored);
+  if(path==='site-plans/save'){writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
+  if(path==='cameras'||path==='frigate/status')return {cameras:[]};
+  if(path==='cards/live')return {wifi:[],zigbee:{nodes:[raw]}};
+  throw Error('unexpected API '+path);
+ };
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:()=>0,activeUser:{role:'admin'},isAdmin:()=>true,canOperate:()=>true,api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
+ const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
+ const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
+ site.mode(false);await site.open();
+ assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
+ assert(hasText($('siteWorld'),'23,5 °C · 48 %'));
+ assert.equal(writes,0);
+ site.mode(true);await site.open();
+ assert(!$('siteNew').hidden&&!$('siteAdd').hidden);
+ $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
+ assert(hasText($('siteWorld'),'Стена'));
+ $('siteUndo').onclick();assert(!hasText($('siteWorld'),'Стена'));
+ $('siteRedo').onclick();assert(hasText($('siteWorld'),'Стена'));
+ await $('siteCommit').onclick();assert.equal(writes,1);assert(stored.objects.some(o=>o.kind==='wall'));
+ assert(site.allowNavigation('sitemap'));site.mode(false);await site.open();
+ assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
+ assert(stored.objects.some(o=>o.kind==='wall'));assert.equal(writes,1);
+ console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');
+}
+editorSmoke().catch(e=>{console.error(e);process.exitCode=1});
