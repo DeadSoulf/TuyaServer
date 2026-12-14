@@ -66,8 +66,7 @@ final class NoiseTransport {
   if(request.length>8192)throw new IOException("Запрос превышает лимит");
   try(Socket socket=new Socket()){
    socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),8000);
-   boolean preview=path.contains("/live-clip?")||path.endsWith("/frame");
-   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?8:45);
+   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
    DataOutputStream out=new DataOutputStream(socket.getOutputStream());
@@ -84,7 +83,7 @@ final class NoiseTransport {
     send(out,frame,size);
     cipher=handshake.split();
     encryptedSend(out,cipher,request);
-    long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?15:90);
+    long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
     byte[] meta=encryptedRead(socket,in,cipher,2048,responseDeadline);
     JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));
     int status=header.getInt("status"),total=header.getInt("length");
@@ -95,6 +94,82 @@ final class NoiseTransport {
     int offset=0;
     while(offset<total){
      byte[] chunk=encryptedRead(socket,in,cipher,Math.min(MAX_MESSAGE,total-offset),responseDeadline);
+     if(chunk.length==0)throw new IOException("Пустой пакет данных");
+     System.arraycopy(chunk,0,body,offset,chunk.length);
+     offset+=chunk.length;
+    }
+    return new Reply(status,type,body);
+   }finally{
+    if(cipher!=null)cipher.destroy();
+    handshake.destroy();
+   }
+  }
+  }finally{
+   profile.clearSecret();
+   if(request!=null)Arrays.fill(request,(byte)0);
+  }
+ }
+ static int recvMedia(Socket socket,DataInputStream in,byte[] buffer,long deadline)throws Exception {
+  byte[] head=new byte[2];NoiseFrameReader.readMediaFully(socket,in,head,0,2,deadline);
+  int size=((head[0]&255)<<8)|(head[1]&255);
+  if(size<1||size>MAX_FRAME||size>buffer.length)throw new IOException("Некорректный размер пакета");
+  NoiseFrameReader.readMediaFully(socket,in,buffer,0,size,deadline);return size;
+ }
+ static byte[] encryptedMediaRead(Socket socket,DataInputStream in,CipherStatePair c,int max,long deadline)throws Exception{
+  byte[] frame=new byte[MAX_FRAME];
+  byte[] plain=new byte[MAX_FRAME];
+  try{
+   int n=recvMedia(socket,in,frame,deadline);
+   int m=c.getReceiver().decryptWithAd(null,frame,0,plain,0,n);
+   if(m<0||m>max)throw new IOException("Превышен размер ответа");
+   return Arrays.copyOf(plain,m);
+  }finally{Arrays.fill(frame,(byte)0);Arrays.fill(plain,(byte)0);}
+ }
+ static Reply requestMedia(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+  if(!base.startsWith("noise://"))throw new SecurityException("Noise transport is not paired");
+  NoiseStore.Profile profile=store.getFor(base);
+  byte[] request=null;
+  try{
+  URI uri=new URI(base);
+  if(uri.getHost()==null||uri.getPort()<=0||uri.getPort()>65535)throw new IOException("Некорректный адрес сервера");
+  JSONObject call=new JSONObject()
+    .put("method",post==null?"GET":"POST")
+    .put("path",path)
+    .put("token",token==null?JSONObject.NULL:token)
+    .put("body",post==null?JSONObject.NULL:post);
+  request=call.toString().getBytes(StandardCharsets.UTF_8);
+  if(request.length>8192)throw new IOException("Запрос превышает лимит");
+  try(Socket socket=new Socket()){
+   socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),8000);
+   boolean preview=path.contains("/live-clip?")||path.endsWith("/frame");
+   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?8:45);
+   socket.setTcpNoDelay(true);
+   DataInputStream in=new DataInputStream(socket.getInputStream());
+   DataOutputStream out=new DataOutputStream(socket.getOutputStream());
+   HandshakeState handshake=NoisePairing.initiate(profile.secret,profile.serverPublic);
+   CipherStatePair cipher=null;
+   try{
+    byte[] frame=new byte[MAX_FRAME],plain=new byte[MAX_FRAME],empty=new byte[0];
+    int size=handshake.writeMessage(frame,0,empty,0,0);
+    send(out,frame,size);
+    size=recvMedia(socket,in,frame,handshakeDeadline);
+    int plen=handshake.readMessage(frame,0,size,plain,0);
+    if(plen!=0)throw new SecurityException("Сервер не подтвердил личность");
+    size=handshake.writeMessage(frame,0,empty,0,0);
+    send(out,frame,size);
+    cipher=handshake.split();
+    encryptedSend(out,cipher,request);
+    long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?15:90);
+    byte[] meta=encryptedMediaRead(socket,in,cipher,2048,responseDeadline);
+    JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));
+    int status=header.getInt("status"),total=header.getInt("length");
+    String type=header.getString("content_type");
+    if(status<100||status>599||type.length()>120||total<0||total>max||total>MAX_BODY)
+     throw new IOException("Некорректный ответ сервера");
+    byte[] body=new byte[total];
+    int offset=0;
+    while(offset<total){
+     byte[] chunk=encryptedMediaRead(socket,in,cipher,Math.min(MAX_MESSAGE,total-offset),responseDeadline);
      if(chunk.length==0)throw new IOException("Пустой пакет данных");
      System.arraycopy(chunk,0,body,offset,chunk.length);
      offset+=chunk.length;
@@ -123,7 +198,7 @@ final class NoiseTransport {
    if(off<0||len<0||off>b.length-len)throw new IndexOutOfBoundsException();
    if(len==0)return 0;if(closed)throw new IOException("Closed");if(eof)return -1;
    try{
-    if(chunk==null||offset==chunk.length){VideoWindow.wipe(chunk);chunk=encryptedRead(socket,input,cipher,MAX_MESSAGE,System.nanoTime()+TimeUnit.SECONDS.toNanos(16));offset=0;if(chunk.length==0){eof=true;return -1;}}
+    if(chunk==null||offset==chunk.length){VideoWindow.wipe(chunk);chunk=encryptedMediaRead(socket,input,cipher,MAX_MESSAGE,System.nanoTime()+TimeUnit.SECONDS.toNanos(16));offset=0;if(chunk.length==0){eof=true;return -1;}}
     int n=Math.min(len,chunk.length-offset);System.arraycopy(chunk,offset,b,off,n);offset+=n;return n;
    }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Encrypted media read failed",e);}
   }
@@ -140,11 +215,11 @@ final class NoiseTransport {
    handshake=NoisePairing.initiate(profile.secret,profile.serverPublic);long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
    byte[] frame=new byte[MAX_FRAME],plain=new byte[MAX_FRAME],empty=new byte[0];
    int n=handshake.writeMessage(frame,0,empty,0,0);send(out,frame,n);
-   n=recv(socket,in,frame,deadline);if(handshake.readMessage(frame,0,n,plain,0)!=0)throw new SecurityException("Unexpected Noise payload");
+   n=recvMedia(socket,in,frame,deadline);if(handshake.readMessage(frame,0,n,plain,0)!=0)throw new SecurityException("Unexpected Noise payload");
    n=handshake.writeMessage(frame,0,empty,0,0);send(out,frame,n);cipher=handshake.split();
    request=new JSONObject().put("method","GET").put("path",path).put("token",token).put("stream",true).toString().getBytes(StandardCharsets.UTF_8);
    encryptedSend(out,cipher,request);
-   byte[] meta;try{meta=encryptedRead(socket,in,cipher,2048,System.nanoTime()+TimeUnit.SECONDS.toNanos(12));}
+   byte[] meta;try{meta=encryptedMediaRead(socket,in,cipher,2048,System.nanoTime()+TimeUnit.SECONDS.toNanos(12));}
    catch(java.io.EOFException|java.net.SocketException e){if(socket.isClosed())throw e;throw new LegacyGateway(e);}
    JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));int status=header.getInt("status");
    if(status!=200)throw new Api.Failure(status);

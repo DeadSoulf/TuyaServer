@@ -23,7 +23,7 @@ final class Api {
  byte[] cameraFrame(String id,String token)throws Exception{
   if(id==null||!id.matches("[a-zA-Z0-9_-]{1,128}")||token==null)throw new IllegalArgumentException("Invalid camera");
   if(noise!=null){
-   NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1/frigate/cameras/"+id+"/frame",token,null,2*1024*1024);
+   NoiseTransport.Reply r=NoiseTransport.requestMedia(base,noise,"/api/v1/frigate/cameras/"+id+"/frame",token,null,2*1024*1024);
    if(r.status!=200)throw new Failure(r.status);
    if(!r.type.split(";")[0].trim().equalsIgnoreCase("image/jpeg"))throw new IOException("Image type");
    byte[] data=r.body;
@@ -72,7 +72,7 @@ final class Api {
  byte[] liveClip(String id,boolean sub,String token)throws Exception{return liveClip(id,sub,false,token);}
  byte[] liveClip(String id,boolean sub,boolean hevc,String token)throws Exception{
   if(noise==null||!id.matches("cam_[0-9a-f]{32}")||token==null)throw new IllegalArgumentException("Invalid live request");
-  NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1/video/"+id+"/live-clip?stream="+(sub?"sub":"main")+"&hevc="+hevc,token,null,4*1024*1024);
+  NoiseTransport.Reply r=NoiseTransport.requestMedia(base,noise,"/api/v1/video/"+id+"/live-clip?stream="+(sub?"sub":"main")+"&hevc="+hevc,token,null,4*1024*1024);
   if(r.status!=200)throw new Failure(r.status);
   byte[] b=r.body;
   if(!r.type.split(";")[0].trim().equalsIgnoreCase("video/mp4")||b.length<16||b.length>4*1024*1024||b[4]!='f'||b[5]!='t'||b[6]!='y'||b[7]!='p')throw new IOException("Invalid live MP4");
