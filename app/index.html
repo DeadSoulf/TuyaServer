@@ -678,7 +678,7 @@ button:disabled{opacity:.65;cursor:not-allowed}
 <p class="subtle">Условные координаты, не обмерный чертёж. Планы хранятся на сервере. Сектор камеры задаётся вручную; управление — только разрешёнными устройствами.</p>
 <section><div class="site-toolbar"><label>План<select id="sitePlan"></select></label><button id="siteNew" type="button">+ План / этаж</button><button id="siteRename" type="button">Название</button><button id="siteDelete" type="button">Удалить план</button><button id="siteCommit" class="primary" type="button" disabled>Сохранить на сервере</button><button id="siteReload" type="button">Загрузить с сервера</button></div><p id="sitePlanStatus" class="subtle" role="status"></p></section><div id="map-layout"><section><div class="site-toolbar"><button id="siteMinus" aria-label="Уменьшить">−</button><button id="sitePlus" aria-label="Увеличить">+</button><button id="siteFit">Вписать карту</button><button id="siteResetView">Сбросить вид</button><span id="siteZoom" class="subtle">100%</span><button id="siteRefresh">Обновить устройства</button></div>
 <svg id="siteSvg" viewBox="0 0 800 600" role="img" aria-label="Интерактивная схема территории"><defs><pattern id="siteGrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#302d29" stroke-width="1"/></pattern></defs><g id="siteWorld"></g></svg>
-<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В режиме редактирования можно перемещать объекты.</p><div class="site-toolbar"><button id="siteExport">Экспорт JSON</button><button id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button id="siteLegacy" type="button">Импорт старой карты</button><span id="siteSave" role="status" class="subtle"></span></div></section>
+<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В режиме редактирования можно перемещать объекты. У привязанных датчиков отображаются температура и влажность; «—» означает отсутствие свежих данных, «кэш» — облачный снимок.</p><div class="site-toolbar"><button id="siteExport">Экспорт JSON</button><button id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button id="siteLegacy" type="button">Импорт старой карты</button><span id="siteSave" role="status" class="subtle"></span></div></section>
 <section><h2>Слои карты</h2><div id="obsMapLayers" class="obs-map-layers"><label><input type="checkbox" data-layer="building" checked>Строения</label><label><input type="checkbox" data-layer="room" checked>Помещения</label><label><input type="checkbox" data-layer="device" checked>Устройства</label><label><input type="checkbox" data-layer="camera" checked>Камеры и секторы</label></div><h2>Объекты карты</h2><div id="siteAdd" class="site-toolbar" hidden><button data-site-add="building">Строение</button><button data-site-add="room">Помещение</button><button data-site-add="device">Устройство</button><button data-site-add="camera">Камера</button></div><div id="siteList" class="site-list"></div><div id="siteFields" class="site-form"></div><p id="siteStatus" class="subtle" role="status"></p></section></div></div>
 <div id="diagnostics" class="page" hidden><div class="device-header"><div><h1>Диагностика</h1><p>Проверка сервера и SQLite</p></div><button id="uiDiagRefresh">Обновить</button></div><div id="uiDiagSummary" class="grid"></div><section><div class="section-heading"><h2>Состояние служб</h2><button id="obsDiagExport" type="button" disabled>Экспорт JSON</button></div><div id="obsDiagServices" class="system-list"></div><p id="obsDiagStamp" class="subtle"></p></section><section><div class="section-heading"><h2>Время физического опроса</h2><span class="subtle">С момента запуска ядра</span></div><div class="scroll"><table><thead><tr><th>Тип</th><th>Операций</th><th>Среднее чтение</th><th>Макс. чтение</th><th>Средний интервал успешных чтений</th><th>Макс. интервал</th></tr></thead><tbody id="obsPollTiming"></tbody></table></div><p id="obsPollTimingStatus" class="subtle"></p></section><section><details><summary>Подробные данные диагностики</summary><pre id="diag"></pre></details></section></div>
 <div id="events" class="page" hidden><div class="device-header"><div><h1>Журнал событий</h1><p>Последние 100 записей сервера</p></div><button id="uiEventRefresh">Обновить</button></div><section><div class="site-toolbar"><label>Поиск<input id="uiEventSearch" type="search" placeholder="Текст события"></label><label>Дата<input id="obsEventDate" type="date"></label><button id="obsEventReset" type="button">Сбросить фильтры</button><button id="obsEventCsv" type="button">CSV</button><button id="obsEventJson" type="button">JSON</button><span id="uiEventCount" class="subtle"></span></div><div id="obsEventStats" class="grid"></div><div class="scroll" id="eventRows" aria-live="polite"></div><section><h2>Активность по часам</h2><p class="subtle">По загруженным записям и выбранному фильтру</p><div id="obsEventActivity" class="obs-activity" role="img" aria-label="Количество событий по часам"></div><div class="obs-activity-labels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div></section></section></div>
@@ -1787,6 +1787,37 @@ for(const b of document.querySelectorAll('[data-subgroup]')){
 document.addEventListener('click',e=>{for(const m of document.querySelectorAll('.device-menu[open]'))if(!m.contains(e.target))m.open=false});
 
 /* Site plan editor: server revisions; explicit import/save and authorized manual controls. */
+/* Read-only map labels: use decoded ambient measurements, never raw DP or case temperature. */
+function siteMapReading(d,live){
+ if(!d)return '';
+ const raw=d.raw||{},profile=raw.profile||{},number=(v,lo,hi)=>typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi;
+ const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(v);
+ const celsius=u=>['°C','℃','C'].includes(u);
+ let temp,humidity,hasTemp=false,hasHumidity=false,fresh=false,cached=false;
+ if(d.type==='zigbee'||d.type==='wifi'){
+  const p=live?.profile||profile,ms=Array.isArray(p.metrics)?p.metrics:[];
+  const t=ms.find(m=>m.label==='Температура'&&celsius(m.unit));
+  const h=ms.find(m=>m.label==='Влажность'&&m.unit==='%');
+  hasTemp=p.kind==='climate'||!!t;hasHumidity=!!h;
+  temp=t?.value;humidity=h?.value;fresh=live?.profile?.fresh===true;
+ }else if(d.type==='esphome'){
+  const es=Array.isArray(raw.entities)?raw.entities:[];
+  const ts=es.filter(e=>e.kind==='sensor'&&e.class==='temperature'&&celsius(e.unit));
+  const hs=es.filter(e=>e.kind==='sensor'&&e.class==='humidity'&&e.unit==='%');
+  hasTemp=ts.length===1;hasHumidity=hs.length===1;
+  temp=ts[0]?.value;humidity=hs[0]?.value;fresh=raw.online===true;
+ }else if(d.type==='yandex'){
+  const vs=Array.isArray(raw.values)?raw.values:[];
+  const t=vs.find(v=>v.instance==='temperature'&&v.unit==='unit.temperature.celsius');
+  const h=vs.find(v=>v.instance==='humidity'&&v.unit==='unit.percent');
+  hasTemp=!!t;hasHumidity=!!h;temp=t?.value;humidity=h?.value;
+  cached=true;fresh=true;
+ }
+ const parts=[];
+ if(hasTemp)parts.push((fresh&&number(temp,-100,100)?fmt(temp):'—')+' °C');
+ if(hasHumidity)parts.push((fresh&&number(humidity,0,100)?fmt(humidity):'—')+' %');
+ return parts.length?parts.join(' · ')+(cached?' (кэш)':''):'';
+}
 function siteFitBounds(objects){
  if(!objects.length)return {scale:1,ox:0,oy:0};
  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
@@ -1794,14 +1825,14 @@ function siteFitBounds(objects){
   const rect=o.kind==='building'||o.kind==='room',r=o.kind==='camera'?Math.max(o.range,12):12;
   const a=rect?o.x:o.x-r,b=rect?o.y:o.y-r,c=rect?o.x+o.w:o.x+r,d=rect?o.y+o.h:o.y+r;
   const label=o.x+(rect?8:16)+Math.min(100,String(o.name||'').length)*8;
-  left=Math.min(left,a);top=Math.min(top,b);right=Math.max(right,c,label);bottom=Math.max(bottom,d,o.y+24);
+  left=Math.min(left,a);top=Math.min(top,b);right=Math.max(right,c,label,o.kind==='device'?o.x+210:o.x);bottom=Math.max(bottom,d,o.y+24);
  }
  const scale=Math.max(.05,Math.min(3,720/Math.max(1,right-left),520/Math.max(1,bottom-top)));
  return {scale,ox:400-(left+right)*scale/2,oy:300-(top+bottom)*scale/2};
 }
 const site=(()=>{
  const key='tuyaserver.site.v1',names={building:'Строение',room:'Помещение',device:'Устройство',camera:'Камера'};
- let objects=[],selected=null,edit=false,scale=1,ox=0,oy=0,drag=null,inventoryValid=false,plans=[],planId=null,revision=0,planName='Новый план',dirty=false,writable=false,busy=false,loaded=false,seq=0,account=null;const layers=new Set(Object.keys(names));let mapCameras=new Map(),cameraStatusAt=0;
+ let objects=[],selected=null,edit=false,scale=1,ox=0,oy=0,drag=null,inventoryValid=false,plans=[],planId=null,revision=0,planName='Новый план',dirty=false,writable=false,busy=false,loaded=false,seq=0,account=null;const layers=new Set(Object.keys(names));let mapCameras=new Map(),cameraStatusAt=0,mapReadings=new Map(),mapReadBusy=false,mapReadGeneration=0;
  const bound=(v,lo,hi,fallback)=>Number.isFinite(Number(v))?Math.min(hi,Math.max(lo,Number(v))):fallback;
  const currentCamera=k=>{const d=mapCameras.get(k);return d&&Date.now()-cameraStatusAt>60000?{...d,online:false,status:d.raw.enabled?'Данные устарели — обновите карту':'Отключена'}:d};
  const lookup=()=>new Map([...combinedInventory().map(d=>[orderKey(d),d]),...espMapEntries(),...Array.from(mapCameras.keys(),k=>[k,currentCamera(k)])]);
@@ -1879,6 +1910,15 @@ const site=(()=>{
  $('siteLegacy').onclick=()=>{try{const raw=JSON.parse(localStorage.getItem(key)||'[]');if(!Array.isArray(raw)||!raw.length){status('Старой карты в этом браузере нет');return}importObjects(raw,'Импорт прежней карты')}catch(e){status(e.message)}};
  window.addEventListener('beforeunload',e=>{if(dirty&&activeUser){e.preventDefault();e.returnValue=''}});
  const svg=$('siteSvg'),world=$('siteWorld'),node=energySVG;
+ async function refreshMapReadings(){
+  if(mapReadBusy||!isAdmin()||$('panel').hidden||$('sitemap').hidden||document.hidden)return;
+  const who=activeUser,generation=mapReadGeneration;mapReadBusy=true;
+  try{const data=await api('cards/live');if(who!==activeUser||generation!==mapReadGeneration)return;
+   if(!Array.isArray(data.wifi)||!Array.isArray(data.zigbee?.nodes))throw Error('Некорректные показания');
+   mapReadings=new Map([...data.wifi,...data.zigbee.nodes].filter(d=>typeof d.source_key==='string').map(d=>[d.source_key,d]));
+  }catch(e){if(who===activeUser&&generation===mapReadGeneration)mapReadings.clear()}
+  finally{mapReadBusy=false;if(who===activeUser&&generation===mapReadGeneration&&!$('sitemap').hidden&&!drag){draw();if(!edit&&!busy)panel()}}
+ }
  function draw(){
   world.replaceChildren();world.setAttribute('transform','translate('+ox+' '+oy+') scale('+scale+')');
   world.append(node('rect',{x:-4000,y:-4000,width:8000,height:8000,fill:'url(#siteGrid)'}));
@@ -1893,6 +1933,10 @@ const site=(()=>{
     g.append(node('image',{x:o.x-11,y:o.y-11,width:22,height:22,href:artworkURL(kind==='camera'?{kind:'camera'}:d||{}),'pointer-events':'none'}));
    }
    g.append(node('text',{x:o.x+(kind==='building'||kind==='room'?8:16),y:o.y+(kind==='building'||kind==='room'?20:4),fill:'#edf4ff','font-size':13,'pointer-events':'none'},o.name));
+   if(kind==='device'&&o.device){
+    const reading=siteMapReading(inventoryValid?list.get(o.device):null,mapReadings.get(o.device));
+    if(reading)g.append(node('text',{x:o.x+16,y:o.y+20,fill:'#edf4ff',stroke:'#28241d','stroke-width':3,'paint-order':'stroke','stroke-linejoin':'round','font-size':14,'font-weight':700,'pointer-events':'none'},reading));
+   }
    world.append(g);
   }
   $('siteZoom').textContent=Math.round(scale*100)+'%';
@@ -1939,10 +1983,10 @@ const site=(()=>{
  }catch(e){msg(e.message+' · не повторяйте без проверки')}
  finally{relayBusy=false;inventoryValid=false;if(who===activeUser){try{await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch{}draw();panel()}}
  }
- async function open(){if(!isAdmin())return;if(account!==activeUser){mapCameras.clear();cameraStatusAt=0;account=activeUser;seq++;busy=false;loaded=false;dirty=false;plans=[];objects=[];planId=null;revision=0;writable=false;selectPlan();resetView()}
- inventoryValid=false;mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty&&!edit)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel()}
+ async function open(){if(!isAdmin())return;if(account!==activeUser){mapReadGeneration++;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;account=activeUser;seq++;busy=false;loaded=false;dirty=false;plans=[];objects=[];planId=null;revision=0;writable=false;selectPlan();resetView()}
+ inventoryValid=false;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty&&!edit)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel();await refreshMapReadings()}
  $('siteRefresh').onclick=()=>run(open);
- setInterval(()=>{if(isAdmin()&&!$('sitemap').hidden&&!document.hidden&&!edit&&!busy&&!drag){draw();panel()}},30000);
+ setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!edit&&!busy&&!drag){void refreshMapReadings()}},30000);
  return {open,updateEsp(){if(!edit&&!busy&&!drag){draw();panel()}}};
 })();
 let uiEvents=[];
