@@ -92,9 +92,45 @@ final class MobileEditors {
  void savePlan(JSONObject body){a.writeMetadata("/site-plans/save",body,()->{a.mapData=null;a.planId=body.isNull("id")?0:body.optLong("id");});}
  void plan(JSONObject plan){if(!ready())return;Form f=new Form();EditText name=f.text("Название",value(plan,"name",""));f.show(plan==null?"Новый план":"Название плана",()->savePlan(planBody(plan,arr(plan,"objects"),str(name))));}
  void removePlan(JSONObject p){if(p==null)return;confirm("Удалить план «"+p.optString("name")+"»?",()->a.writeMetadata("/site-plans/remove",json("id",p.optLong("id"),"revision",p.optLong("revision")),()->{a.mapData=null;a.planId=0;}));}
+ void graphicPlan(JSONObject plan){
+  if(!ready()||!a.admin()||a.tab!=MainActivity.MAP_EDIT||plan==null||a.extra==null||!a.extra.optBoolean("writable"))return;
+  final JSONArray draft;try{draft=new JSONArray(arr(plan,"objects").toString());}catch(JSONException e){toast("Некорректный план");return;}
+  Form form=new Form();form.note("Перетаскивайте объекты, тяните золотой угол для изменения размера, двумя пальцами масштабируйте план. Изменения сохраняются только по кнопке.");
+  MapCanvas view=new MapCanvas(a,draft,a.mapSources(),d->{});view.editing=true;
+  form.box.addView(view,new LinearLayout.LayoutParams(-1,a.dp(420)));
+  TextView selected=a.text("Объект не выбран",14,MainActivity.MUTED);form.box.addView(selected);
+  EditText name=form.text("Название выбранного объекта","");
+  view.onSelection=()->{JSONObject o=view.selectedObject();selected.setText(o==null?"Объект не выбран":o.optString("name"));name.setText(o==null?"":o.optString("name"));};
+  form.box.addView(a.button("Применить название",()->{JSONObject o=view.selectedObject();String n=str(name);if(o==null||n.isEmpty()||n.length()>100)return;try{o.put("name",n);view.choose(view.selected);}catch(JSONException ignored){}}));
+  CheckBox snap=form.check("Привязка к сетке",true);snap.setOnCheckedChangeListener((b,v)->view.snap=v);
+  form.box.addView(a.button("Вписать план",()->view.fit()));
+  String[] kinds={"building","room","wall","door","window","furniture"},labels={"Строение","Комната","Стена","Дверь","Окно","Мебель"};
+  form.box.addView(a.button("+ Строительный объект",()->new AlertDialog.Builder(a).setTitle("Добавить объект").setItems(labels,(d,i)->addGraphic(view,kinds[i],labels[i],"")).show()));
+  form.box.addView(a.button("+ Датчик / устройство / камера",()->{
+   JSONArray sources=a.mapSources();ArrayList<String> names=new ArrayList<>(),ids=new ArrayList<>();
+   for(int i=0;i<sources.length();i++){JSONObject row=sources.optJSONObject(i);if(row!=null&&!row.optString("id").isEmpty()){ids.add(row.optString("id"));names.add(row.optString("name",row.optString("id")));}}
+   if(ids.isEmpty()){toast("Нет доступных устройств");return;}
+   new AlertDialog.Builder(a).setTitle("Устройства реестра").setItems(names.toArray(new String[0]),(d,i)->addGraphic(view,ids.get(i).startsWith("camera:")?"camera":"device",names.get(i),ids.get(i))).show();
+  }));
+  form.box.addView(a.button("Повернуть на 90°",()->{JSONObject o=view.selectedObject();if(o==null)return;view.put(o,"angle",(o.optDouble("angle",0)+90)%360);view.invalidate();}));
+  form.box.addView(a.button("Копировать выбранный объект",()->{JSONObject o=view.selectedObject();if(o==null||draft.length()>=300)return;JSONObject n=copy(o);try{n.put("id",UUID.randomUUID().toString());n.put("x",Math.min(4000,o.optDouble("x")+20));n.put("y",Math.min(4000,o.optDouble("y")+20));draft.put(n);view.choose(draft.length()-1);}catch(JSONException ignored){}}));
+  form.box.addView(a.button("Удалить выбранный объект",()->{JSONObject o=view.selectedObject();if(o==null)return;String id=o.optString("id");draft.remove(view.selected);for(int i=0;i<draft.length();i++){JSONObject r=draft.optJSONObject(i);if(r!=null&&id.equals(r.optString("room")))try{r.put("room","");}catch(JSONException ignored){}}view.choose(-1);}));
+  form.show("Графический редактор",()->{
+   if(a.tab!=MainActivity.MAP_EDIT||!a.admin())throw new IllegalArgumentException();
+   for(int i=0;i<draft.length();i++){JSONObject o=draft.optJSONObject(i);if(o==null||o.optString("device").isEmpty())continue;String room="";for(int j=0;j<draft.length();j++){JSONObject r=draft.optJSONObject(j);if(r==null||!"room".equals(r.optString("kind")))continue;float[] p=view.local(r,view.f(o,"x"),view.f(o,"y"));if(p[0]>=0&&p[1]>=0&&p[0]<=view.f(r,"w")&&p[1]<=view.f(r,"h"))room=r.optString("id");}o.put("room",room);}
+   savePlan(planBody(plan,draft,plan.optString("name")));
+  });
+ }
+ void addGraphic(MapCanvas view,String kind,String name,String source){
+  if(view.objects.length()>=300){toast("Достигнут предел 300 объектов");return;}
+  boolean line=Arrays.asList("wall","door","window").contains(kind);
+  float x=view.bounded((view.getWidth()/2f-view.ox)/view.scale,-4000,4000),y=view.bounded((view.getHeight()/2f-view.oy)/view.scale,-4000,4000);
+  view.objects.put(json("id",UUID.randomUUID().toString(),"kind",kind,"name",name,"x",x,"y",y,"w",line?100:120,"h",line?20:80,"angle",0,"fov",90,"range",100,"device",source,"room",""));
+  view.choose(view.objects.length()-1);
+ }
  void mapObject(JSONObject plan,int index){
   if(!ready()||plan==null)return;JSONArray objects=arr(plan,"objects");JSONObject o=index<0?new JSONObject():at(objects,index);Form f=new Form();
-  Spinner kind=f.choose("Тип объекта",new String[]{"Строение","Комната","Устройство","Камера"},new String[]{"building","room","device","camera"},o.optString("kind","building"));
+  Spinner kind=f.choose("Тип объекта",new String[]{"Строение","Комната","Стена","Дверь","Окно","Мебель","Устройство","Камера"},new String[]{"building","room","wall","door","window","furniture","device","camera"},o.optString("kind","building"));
   EditText name=f.text("Название",o.optString("name")),x=f.num("Координата X",value(o,"x","0")),y=f.num("Координата Y",value(o,"y","0")),w=f.num("Ширина",value(o,"w","100")),h=f.num("Высота",value(o,"h","80")),angle=f.num("Направление камеры, °",value(o,"angle","0")),fov=f.num("Угол обзора, °",value(o,"fov","90")),range=f.num("Дальность",value(o,"range","100"));
   Spinner device=items(f,"Привязать устройство / камеру",a.mapSources(),"id",o.optString("device"),true);
   JSONArray rooms=new JSONArray();for(int i=0;i<objects.length();i++){JSONObject r=at(objects,i);if("room".equals(r.optString("kind"))&&i!=index)rooms.put(r);}
