@@ -20,14 +20,21 @@ pub(super) fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некоррек
 pub(super) fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
 fn account(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<PublicAccount,ApiError>{principal(app,c,h)?.ok_or_else(unauth)}
 fn is_admin(u:&PublicAccount)->std::result::Result<(),ApiError>{if u.role!="admin"{Err(denied())}else{Ok(())}}
-pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,false,f).await}
-pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,true,true,f).await}
-async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,camera:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+// Account/ACL changes must remain serialized with physical commands, but
+// should wait for an in-flight poll instead of failing on its first lock.
+fn account_write_guard(app:&App)->std::result::Result<Option<std::sync::MutexGuard<'_,()>>,ApiError>{
+    if !app.writes_allowed(){return Err(denied())}
+    app.write_serial.as_ref().map(|lock|lock.metadata(std::time::Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; изменения аккаунта не сохранены. Повторите позже"))).transpose()
+}
+enum WriteKind{Immediate,Camera,Account}
+pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,WriteKind::Immediate,f).await}
+pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,true,WriteKind::Camera,f).await}
+async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,kind:WriteKind,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{
         let user=account(app,db.connection(),&h)?;
         if admin_only{is_admin(&user)?}
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
-        let _serial=if camera{app.camera_write_guard()?}else{app.write_guard()?};
+        let _serial=match kind{WriteKind::Camera=>app.camera_write_guard()?,WriteKind::Account=>account_write_guard(app)?,WriteKind::Immediate=>app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=account(app,&tx,&h)?;
@@ -110,7 +117,7 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
             (b.create||!b.password.is_empty())&&(!valid_account_password(&b.role,&b.password)){return Err(bad())}
         let password=zeroize::Zeroizing::new(std::mem::take(&mut b.password));
         let hash=if password.is_empty(){None}else{Some(crate::auth::hash_password(&password).map_err(internal)?)};
-        let _serial=app.write_guard()?;
+        let _serial=account_write_guard(app)?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let actor=account(app,&tx,&h)?;is_admin(&actor)?;if actor.username==b.username{return Err(denied())}
@@ -156,7 +163,7 @@ async fn password_change(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<P
         let hash=zeroize::Zeroizing::new(crate::auth::hash_password(&new).map_err(internal)?);
         // Revalidate the authenticated account and original hash after scrypt,
         // under the same write guard used for account and control mutations.
-        let _serial=app.write_guard()?;
+        let _serial=account_write_guard(app)?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let actor=account(app,&tx,&h)?;
@@ -211,7 +218,7 @@ async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->A
     }).await
 }
 async fn family_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)->ApiResult{
-    mutate(app,h,true,move|app,c,u|{
+    mutate_with_guard(app,h,true,WriteKind::Account,move|app,c,u|{
         let (role,rev)=member(c,&b.username)?;
         if b.username==u.username||b.grants.len()>2000||b.revision<0{return Err(bad())}
         if b.revision!=rev{return Err(conflict())}
@@ -266,6 +273,30 @@ pub(super) fn routes()->Router<Shared>{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn account_guard_waits_for_poll_and_respects_freeze(){
+        let controller=Arc::new(crate::controller_lock::Controller::default());
+        let app=App{production:true,write_serial:Some(controller.clone()),cloud_sync:None,station_lock:std::sync::Mutex::new(()),poll_metrics:None,diagnostics:None,live_since:None,smartlife:std::sync::Mutex::new(crate::smartlife::SmartLife::default()),admin_write:true,preference_lock:None,web:None,db:PathBuf::new(),sessions:crate::auth::Sessions::default(),workers:Arc::new(tokio::sync::Semaphore::new(2)),cloud:None,pilot:None};
+        let poll=controller.try_lock().unwrap();
+        assert!(app.write_guard().is_err());
+        std::thread::scope(|scope|{
+            let (started,ready)=std::sync::mpsc::channel();
+            let (done,result)=std::sync::mpsc::channel();
+            let app_ref=&app;
+            let waiter=scope.spawn(move||{
+                started.send(()).unwrap();
+                let guard=account_write_guard(app_ref);
+                done.send(matches!(guard,Ok(Some(_)))).unwrap();
+            });
+            ready.recv().unwrap();
+            assert!(matches!(result.recv_timeout(std::time::Duration::from_millis(50)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+            drop(poll);
+            assert!(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+            waiter.join().unwrap();
+        });
+        let command=controller.command(std::time::Duration::ZERO).unwrap();
+        controller.freeze(&command);drop(command);
+        assert!(matches!(account_write_guard(&app),Err(ApiError(StatusCode::CONFLICT,_))));
+    }
     #[test]fn account_password_minimum(){
         assert!(!valid_account_password("viewer","12345"));
         assert!(valid_account_password("viewer","123456"));
