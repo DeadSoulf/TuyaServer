@@ -432,17 +432,18 @@ public final class MainActivity extends Activity {
   if(counts.isEmpty())caption(rooms,"Нет доступных помещений.");}
   if(preferences!=null&&preferences.optBoolean("writable"))content.addView(button("Настроить виджеты",()->editors.preferences()));
  }
+ void renderDeviceSettings(){
+  if(!admin())return;
+  LinearLayout tools=card("Устройства и карточки");
+  tools.addView(button("Поиск устройств в сети",()->scanDevices()));
+  tools.addView(button("+ Добавить устройство",()->addDevice(null)));
+  tools.addView(button("Найти устройства Zigbee через шлюз",()->refreshZigbee()));
+  tools.addView(button("Поиск ESPHome",()->scanEspHome()));
+  tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
+  caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
+ }
  void renderDevices(){
-  LinearLayout tools=card(tab==FAVORITES?"Избранные устройства":"Устройства и карточки");
-  if(admin()&&tab==DEVICES){
-   tools.addView(button("Поиск устройств в сети",()->scanDevices()));
-   tools.addView(button("+ Добавить устройство",()->addDevice(null)));
-   tools.addView(button("Найти устройства Zigbee через шлюз",()->refreshZigbee()));
-   tools.addView(button("Поиск ESPHome",()->scanEspHome()));
-   tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
-
-   caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
-  }
+  LinearLayout tools=card("");
   EditText query=new EditText(this);query.setSingleLine(true);query.setTextColor(TEXT);query.setHintTextColor(MUTED);query.setHint("Поиск по имени или помещению");query.setText(search);tools.addView(query);
   Button f=button(filter.isEmpty()?"Все устройства":filter.startsWith("room:")?filter.substring(5):filter,()->{
    String[] labels={"Все устройства","Wi-Fi","Zigbee","Яндекс","ESPHome","В сети","Нет свежих данных"};String[] values={"","wifi","zigbee","yandex","esphome","online","offline"};
@@ -961,7 +962,7 @@ public final class MainActivity extends Activity {
   }
  }
 JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
- void renderSettings(){card("").addView(button("Дополнительные разделы",()->additionalSections()));LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
+ void renderSettings(){card("").addView(button("Дополнительные разделы",()->additionalSections()));renderDeviceSettings();LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
    caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
    c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
     .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")

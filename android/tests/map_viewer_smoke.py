@@ -24,3 +24,17 @@ assert "ScaleGestureDetector" in canvas and "ox+=x-lastX" in canvas
 assert not re.search(r"\.put\s*\(|\.remove\s*\(", canvas.replace("artwork.put(", ""))
 assert "TileTemperature" in canvas
 print("ANDROID MAP VIEWER PASS: no editing paths, direct navigation, plan and live sensor viewer preserved")
+
+# Device discovery/registration belongs to Settings; normal device grid remains usable.
+settings_tools = main.split(" void renderDeviceSettings(){", 1)[1].split(" void renderDevices(){", 1)[0]
+device_page = main.split(" void renderDevices(){", 1)[1].split(" void refreshZigbee(){", 1)[0]
+settings_page = main.split(" void renderSettings(){", 1)[1].split(" void writeMetadata(", 1)[0]
+assert "if(!admin())return;" in settings_tools
+assert 'card("Устройства и карточки")' in settings_tools
+for action in ("scanDevices()", "addDevice(null)", "refreshZigbee()", "scanEspHome()", "addEspHome(null)"):
+    assert action in settings_tools and action not in device_page, action
+assert "renderDeviceSettings();" in settings_page and "renderDeviceSettings();" not in device_page
+assert "query.addTextChangedListener" in device_page and "renderDeviceList();" in device_page
+assert 'setTitle("Фильтр")' in device_page
+assert 'home.grid(results,visibleDevices,' in main
+print("ANDROID DEVICE SETTINGS PASS: discovery and registration only in admin Settings; search, filter and device grid preserved")
