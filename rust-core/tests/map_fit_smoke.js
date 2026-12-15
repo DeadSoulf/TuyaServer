@@ -94,3 +94,20 @@ async function editorSmoke(){
  console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');
 }
 editorSmoke().catch(e=>{console.error(e);process.exitCode=1});
+
+const nav=s.slice(s.indexOf('<nav id="nav"'),s.indexOf('</nav>',s.indexOf('<nav id="nav"')));
+const navPages=[...nav.matchAll(/data-page="([^"]+)"/g)].map(m=>m[1]);
+assert.deepEqual(navPages,["overview","sitemap","devices","climate","energy","cameras","alerts","events","discovery","integrations","zigbee","yandex","cloud","systemSettings","userAccounts","siteEditor","diagnostics","systemUpdates"]);
+assert.equal(new Set(navPages).size,navPages.length);
+assert(!nav.includes('data-nav-group='));
+assert(!nav.includes('nav-children" hidden'));
+const mobile=s.slice(s.indexOf('<div id="mobileNav"'),s.indexOf('<p id="mobileConnection"'));
+assert.deepEqual([...mobile.matchAll(/data-mobile-page="([^"]+)"/g)].map(m=>m[1]),['overview','devices','cameras','energy','systemSettings']);
+const accountPage=s.slice(s.indexOf('<div id="userAccounts"'),s.indexOf('<div id="systemSettings"'));
+assert(accountPage.includes('id="userManagement"')&&accountPage.includes('id="userList"'));
+assert.equal((s.match(/id="userManagement"/g)||[]).length,1);
+assert(s.includes("if(id==='userAccounts'){await loadUsers();return;}"));
+const roleCheck=new Function('isAdmin',s.slice(s.indexOf('const sharedPages='),s.indexOf('function applyAccess()'))+';return allowedPage');
+assert(!roleCheck(()=>false)('userAccounts')&&!roleCheck(()=>false)('siteEditor'));
+assert(roleCheck(()=>true)('userAccounts')&&roleCheck(()=>false)('cameras'));
+console.log('WEB NAV PASS: ordered flat groups, unique direct routes, five mobile tabs, account and plan permissions');
