@@ -167,6 +167,11 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
             stored=con.execute("SELECT password FROM users WHERE username=?",(user,)).fetchone()[0]
         scheme,salt,digest=stored.split(":");assert scheme=="scrypt-v2"
         assert hashlib.scrypt(create["password"].encode(),salt=bytes.fromhex(salt),n=32768,r=8,p=3,maxmem=64*1024*1024).hex()==digest
+        users=req("/api/users",headers=ah)[0]["users"]
+        assert any(u["owner"] and u["username"]=="admin" for u in users)
+        assert next(u for u in users if u["username"]==user)["grant_counts"]=={"view":0,"control":0,"cameras":0}
+        assert all("password" not in u for u in users)
+        req("/api/family-access?username="+user,headers=wh,status=403)
         family=req("/api/family-access?username="+user,headers=ah)[0]
         assert family["grants"]=={} and family["role"]=="operator"
         g={"username":user,"revision":family["revision"],"grants":{allowed:"view"}}
@@ -174,6 +179,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/family-access",g,ah)
         req("/api/family-access",g,ah,409)
         assert req("/api/family-access?username="+user,headers=ah)[0]["grants"]=={allowed:"view"}
+        assert next(u for u in req("/api/users",headers=ah)[0]["users"] if u["username"]==user)["grant_counts"]=={"view":1,"control":0,"cameras":0}
         token=req("/api/v1/auth/login",{"username":user,"password":create["password"]})[0]["access_token"]
         th={"Authorization":"Bearer "+token}
         assert [d["id"] for d in req("/api/v1/devices",headers=th)[0]["devices"]]==[allowed]

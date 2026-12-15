@@ -38,9 +38,9 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
                 json!(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?)
             },
             Read::Users=>{
-                let mut q=tx.prepare("SELECT username,role,enabled FROM users ORDER BY username").map_err(internal)?;
+                let mut q=tx.prepare("SELECT u.username,u.role,u.enabled,(SELECT count(*) FROM family_access f WHERE f.username=u.username AND f.level='view' AND f.source NOT LIKE 'camera:%'),(SELECT count(*) FROM family_access f WHERE f.username=u.username AND f.level='control' AND f.source NOT LIKE 'camera:%'),(SELECT count(*) FROM family_access f WHERE f.username=u.username AND f.level='view' AND f.source LIKE 'camera:%') FROM users u ORDER BY u.username").map_err(internal)?;
                 let mut users=vec![json!({"username":"admin","role":"admin","enabled":true,"owner":true})];
-                let rows=q.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"enabled":r.get::<_,i64>(2)?==1,"owner":false}))).map_err(internal)?;
+                let rows=q.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"enabled":r.get::<_,i64>(2)?==1,"owner":false,"grant_counts":{"view":r.get::<_,i64>(3)?,"control":r.get::<_,i64>(4)?,"cameras":r.get::<_,i64>(5)?}}))).map_err(internal)?;
                 users.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?);json!({"users":users})
             },
             Read::Diagnostics=>{
