@@ -111,6 +111,27 @@ impl Controller{
         let g=c.command(Duration::ZERO).unwrap();c.freeze(&g);drop(g);
         assert!(c.metadata(Duration::ZERO).is_none());assert!(c.try_lock().is_err());assert!(c.command(Duration::ZERO).is_none());
     }
+    #[test]fn device_label_metadata_waits_within_300ms_budget(){
+        let c=Controller::default();let poll=c.try_lock().unwrap();
+        std::thread::scope(|scope|{
+            let waiter=scope.spawn(||c.metadata(Duration::from_millis(300)).is_some());
+            let deadline=Instant::now()+Duration::from_millis(200);
+            while !c.metadata_waiting.load(Ordering::Acquire){
+                assert!(Instant::now()<deadline,"metadata did not begin waiting");
+                std::thread::yield_now();
+            }
+            drop(poll);
+            assert!(waiter.join().unwrap(),"metadata must succeed after poll releases");
+        });
+        assert!(!c.metadata_waiting.load(Ordering::Acquire));
+    }
+    #[test]fn device_label_metadata_times_out_without_leaking_reservation(){
+        let c=Controller::default();let poll=c.try_lock().unwrap();
+        assert!(c.metadata(Duration::from_millis(30)).is_none());
+        assert!(!c.metadata_waiting.load(Ordering::Acquire));
+        drop(poll);
+        assert!(c.metadata(Duration::from_millis(300)).is_some());
+    }
     #[test]fn refresh_requests_coalesce(){
         let c=Controller::default();assert!(!c.take_meter_refresh());
         c.request_meter_refresh();c.request_meter_refresh();assert!(c.take_meter_refresh());assert!(!c.take_meter_refresh());
