@@ -14,13 +14,13 @@ async fn read(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connect
         let result=f(app,&tx,&u)?;tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
-async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,false,f).await}
-async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,camera:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,0,f).await}
+async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,guard_kind:u8,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     post_header(&h)?;let t=token(&h)?;
     work(app,move|app,db|{
         let u=principal(app,db.connection(),&t)?;
         if admin_only&&u.role!="admin"||!app.admin_write||!app.writes_allowed(){return Err(denied())}
-        let _guard=if camera{app.camera_write_guard()?}else{app.write_guard()?};
+        let _guard=match guard_kind{1=>app.camera_write_guard()?,2=>app.label_write_guard()?,_=>app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=principal(app,&tx,&t)?;
@@ -40,8 +40,8 @@ async fn cameras_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
  drop(permit);result
 }
 async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,web::cameras::read_in).await}
-async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
-async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate_with_guard(app,h,true,true,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
+async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate_with_guard(app,h,true,1,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
+async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate_with_guard(app,h,true,1,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
 async fn cameras_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{
  post_header(&h)?;let t=token(&h)?;work(app,move|a,db|{let c=db.connection();web::cameras::apply_in(a,c,b,||Ok(principal(a,c,&t)?.role=="admin"))}).await
 }
@@ -116,10 +116,10 @@ macro_rules! change{($name:ident,$ty:ty,$is_admin:expr,$f:expr)=>{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Test{scenario_id:i64,button:u64,event:String,request_id:Option<String>}
 change!(device_add,web::registry::Device,true,|app,c,_,b|web::registry::save_device(app,c,b,true));
 change!(order_save,w::Order,true,w::order_write);
-async fn prefs_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<w::PersonalSave>)->ApiResult{mutate_with_guard(app,h,false,true,move|a,c,u|w::personal_write(a,c,u,b)).await}
+async fn prefs_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<w::PersonalSave>)->ApiResult{mutate_with_guard(app,h,false,1,move|a,c,u|w::personal_write(a,c,u,b)).await}
 change!(site_save,w::SiteSave,true,w::site_write);
 change!(site_remove,w::SiteDelete,true,|_,c,_,b|w::site_delete(c,b));
-change!(label,admin::Label,true,|_,c,_,b|Ok(Json(admin::label_write(c,b).map_err(invalid)?)));
+async fn label(State(app):State<Shared>,h:HeaderMap,Json(b):Json<admin::Label>)->ApiResult{mutate_with_guard(app,h,true,2,move|_,c,_|Ok(Json(admin::label_write(c,b).map_err(invalid)?))).await}
 change!(alert_save,a::Rule,true,|app,c,_,b|Ok(Json(a::alert_save(c,b,&admin::metrics(app,c).map_err(internal)?).map_err(invalid)?)));
 change!(alert_toggle,Toggle,true,|_,c,_,b:Toggle|Ok(Json(a::alert_change(c,"toggle",Some(b.rule_id),Some(b.enabled)).map_err(invalid)?)));
 change!(alert_remove,Id,true,|_,c,_,b:Id|Ok(Json(a::alert_change(c,"remove",Some(b.rule_id),None).map_err(invalid)?)));
