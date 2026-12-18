@@ -61,6 +61,6 @@ final class LiveCameraDialog {
   }controls.addView(line);}panel.addView(controls);
  }
  private void switchQuality(){sub=!sub;stream.selectQuality(sub);}
- void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));dialog.getWindow().setLayout(-1,-1);stream.setWanted(true);}
+ void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));dialog.getWindow().setLayout(-1,-1);stream.setWanted(true);}
  void close(){if(closed)return;closed=true;stream.close();if(a.livePreview==this)a.livePreview=null;if(a.cameraDialog==dialog)a.cameraDialog=null;if(dialog.isShowing())dialog.dismiss();}
 }

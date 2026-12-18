@@ -781,11 +781,11 @@ public final class MainActivity extends Activity {
       final String result=message;handler.post(()->{if(cameraDialog==(overlay?parent:dialog)&&visible&&admin()&&generation==g&&auth.equals(token)){running[0]=false;for(Button x:buttons)x.setEnabled(true);info.setText(result);}});
      });
     }).create();
-    confirmation[0]=ask;ask.setOnDismissListener(ignored->{if(confirmation[0]==ask)confirmation[0]=null;});ask.show();ask.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+    confirmation[0]=ask;ask.setOnDismissListener(ignored->{if(confirmation[0]==ask)confirmation[0]=null;});ask.show();
    });buttons.add(b);panel.addView(b);
   }
   dialog.setOnDismissListener(ignored->{if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(!overlay&&cameraDialog==dialog)cameraDialog=null;});
-  if(!overlay)cameraDialog=dialog;else if(parent!=null)parent.setOnDismissListener(ignored->{dialog.dismiss();if(livePreview!=null)livePreview.close();});dialog.show();dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+  if(!overlay)cameraDialog=dialog;else if(parent!=null)parent.setOnDismissListener(ignored->{dialog.dismiss();if(livePreview!=null)livePreview.close();});dialog.show();
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(livePreview!=null)livePreview.close();if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}

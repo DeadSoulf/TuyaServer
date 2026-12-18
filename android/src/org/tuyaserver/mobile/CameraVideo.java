@@ -69,7 +69,7 @@ final class CameraVideo {
   a=activity;client=a.api;auth=a.token;generation=a.generation;id=camera;live=isLive;sub=useSub;
   panel=a.vertical();panel.setPadding(a.dp(16),a.dp(10),a.dp(16),a.dp(10));
   info=a.text(live?"Подключение к видеопотоку…":"Выберите период архива",14,MainActivity.MUTED);panel.addView(info);
-  surface=new SurfaceView(a);surface.setSecure(true);panel.addView(surface,new LinearLayout.LayoutParams(-1,a.dp(220)));
+  surface=new SurfaceView(a);panel.addView(surface,new LinearLayout.LayoutParams(-1,a.dp(220)));
   surface.getHolder().addCallback(new SurfaceHolder.Callback(){
    @Override public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(current()&&live&&player==null)openLive();}
    @Override public void surfaceChanged(SurfaceHolder h,int format,int width,int height){}
@@ -104,7 +104,7 @@ final class CameraVideo {
   dialog=new AlertDialog.Builder(a).setTitle(title+(live?" · онлайн":" · архив")).setView(scroll).setNegativeButton("Закрыть",null).create();
   dialog.setOnDismissListener(x->close());
  }
- void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setLayout(-1,-1);if(!live){setToday();loadArchive();}else if(surfaceReady&&player==null)openLive();}
+ void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setLayout(-1,-1);if(!live){setToday();loadArchive();}else if(surfaceReady&&player==null)openLive();}
  private boolean hasSub(){for(int i=0;i<a.arr(a.extra,"cameras").length();i++){JSONObject row=a.arr(a.extra,"cameras").optJSONObject(i);if(row!=null&&id.equals(row.optString("id")))return row.optBoolean("has_substream");}return sub;}
  private void setToday(){java.util.Calendar d=java.util.Calendar.getInstance();d.set(java.util.Calendar.HOUR_OF_DAY,0);d.set(java.util.Calendar.MINUTE,0);d.set(java.util.Calendar.SECOND,0);d.set(java.util.Calendar.MILLISECOND,0);dayStart=d.getTimeInMillis()/1000L;d.add(java.util.Calendar.DAY_OF_MONTH,1);dayEnd=d.getTimeInMillis()/1000L;}
  private long playhead(){if(index>=0&&ready&&player!=null){try{return clips.get(index).start+player.getCurrentPosition()/1000L;}catch(IllegalStateException ignored){}}return selectedSecond;}

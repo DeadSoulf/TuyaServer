@@ -40,7 +40,7 @@ final class CameraWall {
  private final Runnable scan=this::visibleTiles;
  private ScrollView viewport;
  void resetForRender(){clear();}
- private boolean wide,ownsSecure;
+ private boolean wide;
  CameraWall(MainActivity activity){a=activity;}
  private int dp(int n){return a.dp(n);}
  private LinearLayout.LayoutParams weight(){return new LinearLayout.LayoutParams(0,-2,1);}
@@ -137,9 +137,6 @@ final class CameraWall {
   }
   if(count==0){a.caption(a.content,"Камер пока нет");if(a.admin())a.content.addView(a.button("Найти камеры в сети",a::onvifDiscover));return;}
   while(count%cols!=0){LinearLayout.LayoutParams blank=weight();blank.leftMargin=dp(8);line.addView(new Space(a),blank);count++;}
-  int flag=WindowManager.LayoutParams.FLAG_SECURE;
-  ownsSecure=(a.getWindow().getAttributes().flags&flag)==0;
-  if(ownsSecure)a.getWindow().addFlags(flag);
   viewport=a.scroll;viewport.setOnScrollChangeListener((v,x,y,ox,oy)->{a.handler.removeCallbacks(scan);a.handler.postDelayed(scan,120);});
   a.handler.post(scan);
  }
@@ -194,7 +191,6 @@ final class CameraWall {
   signature=null;for(GridTile tile:liveTiles)tile.stream.close();liveTiles.clear();
   a.handler.removeCallbacks(scan);
   if(viewport!=null){viewport.setOnScrollChangeListener(null);viewport=null;}
-  if(ownsSecure){a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);ownsSecure=false;}
  }
  void destroy(){clear();streams.shutdownNow();frames.shutdownNow();focused.shutdownNow();}
 }
