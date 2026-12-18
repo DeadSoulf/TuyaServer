@@ -44,6 +44,9 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  private final BooleanSupplier scope;
  private LivePolicy policy;
  private final boolean hasSub;
+ private float videoAspect=0;
+ private void fitVideo(){int w=view.getWidth(),h=view.getHeight();if(w<=0||h<=0||videoAspect<=0)return;float box=(float)w/h;android.graphics.Matrix matrix=new android.graphics.Matrix();matrix.setScale(Math.min(1f,videoAspect/box),Math.min(1f,box/videoAspect),w/2f,h/2f);view.setTransform(matrix);}
+ private void videoSize(int w,int h,float pixel){if(w>0&&h>0&&pixel>0){videoAspect=w*pixel/h;fitVideo();}}
  private MediaPlayer player;
  private ExoPlayer livePlayer;
  private LiveDataSource liveSource;
@@ -156,6 +159,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
    p.setVideoSurface(surface);p.setVolume(0);
    p.addListener(new Player.Listener(){
     private boolean alive(){return valid()&&epoch==request&&livePlayer==p;}
+    @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size){if(alive())videoSize(size.width,size.height,size.pixelWidthHeightRatio);}
     @Override public void onRenderedFirstFrame(){if(alive()){started=true;startedAt=SystemClock.elapsedRealtime();showFrame();}}
     @Override public void onPlaybackStateChanged(int state){
      if(!alive())return;
@@ -205,6 +209,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
   SurfaceTexture texture=view.getSurfaceTexture();if(texture==null)throw new IllegalStateException("No texture");
   surface=new Surface(texture);
   MediaPlayer p=new MediaPlayer();player=p;p.setSurface(surface);p.setVolume(0,0);
+  p.setOnVideoSizeChangedListener((m,w,h)->{if(valid()&&request==epoch&&player==m)videoSize(w,h,1f);});
   p.setOnPreparedListener(m->{if(valid()&&request==epoch&&player==m){try{m.start();started=true;startedAt=SystemClock.elapsedRealtime();prefetch(request);}catch(IllegalStateException e){failed();}}});
   p.setOnInfoListener((m,what,extra)->{
    if(!valid()||request!=epoch||player!=m)return true;
@@ -222,7 +227,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  }
  void close(){if(closed)return;setWanted(false);closed=true;releasePlayer();clearPreview();clearStill();view.setSurfaceTextureListener(null);}
  @Override public void onSurfaceTextureAvailable(SurfaceTexture s,int w,int h){}
- @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
+ @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){fitVideo();}
  @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){releasePlayer();return true;}
  private void showFrame(){a.handler.removeCallbacks(deadline);rendered=true;lastFrame=SystemClock.elapsedRealtime();clearPreview();clearStill();cover.setVisibility(View.GONE);label(legacyNoise?"Видео "+quality()+" · фрагменты":"Онлайн "+quality());}
  @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(started&&valid()&&!waiting){lastFrame=SystemClock.elapsedRealtime();a.handler.removeCallbacks(deadline);if(!rendered)showFrame();else label(legacyNoise?"Видео "+quality()+" · фрагменты":"Онлайн "+quality());}}

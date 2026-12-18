@@ -757,9 +757,11 @@ public final class MainActivity extends Activity {
  boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}
  final CameraWall cameraWall=new CameraWall(this);
  void renderCameras(){cameraWall.render();}
- void cameraPtz(JSONObject row){
+ void cameraPtzFromLive(JSONObject row){cameraPtz(row,true);}
+ void cameraPtz(JSONObject row){cameraPtz(row,false);}
+ void cameraPtz(JSONObject row,boolean overlay){
   if(!admin()||token==null||!visible||busy||!cameraPage()||extra==null||!extra.optBoolean("ptz_control_enabled"))return;
-  closeCameraDialog();final int g=generation;final Api client=api;final String auth=token,id=row.optString("id");
+  if(!overlay)closeCameraDialog();final AlertDialog parent=overlay?cameraDialog:null;final int g=generation;final Api client=api;final String auth=token,id=row.optString("id");
   LinearLayout panel=vertical();panel.setPadding(dp(16),dp(10),dp(16),dp(10));
   EditText port=new EditText(this),login=new EditText(this),password=new EditText(this);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт ONVIF");login.setSingleLine(true);login.setHint("Логин ONVIF");password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль ONVIF");
   panel.addView(port);panel.addView(login);panel.addView(password);TextView info=text("Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
@@ -769,21 +771,21 @@ public final class MainActivity extends Activity {
   for(int i=0;i<directions.length;i++){
    final String direction=directions[i],label=labels[i];
    Button b=button(label,()->{
-    if(running[0]||confirmation[0]!=null||cameraDialog!=dialog||!visible||!admin()||generation!=g||!auth.equals(token))return;
+    if(running[0]||confirmation[0]!=null||cameraDialog!=(overlay?parent:dialog)||!visible||!admin()||generation!=g||!auth.equals(token))return;
     final int pn;try{pn=Integer.parseInt(port.getText().toString());if(pn<1||pn>65535||login.length()==0||password.length()==0)throw new Exception();}catch(Exception e){info.setText("Укажите порт и действующие данные ONVIF.");return;}
     AlertDialog ask=new AlertDialog.Builder(this).setTitle("Подтверждение PTZ").setMessage("Выполнить один шаг "+label+"?").setNegativeButton("Отмена",null).setPositiveButton("Выполнить",(ignored,w)->{
-     if(running[0]||cameraDialog!=dialog||!visible||!admin()||generation!=g||!auth.equals(token))return;
+     if(running[0]||cameraDialog!=(overlay?parent:dialog)||!visible||!admin()||generation!=g||!auth.equals(token))return;
      final JSONObject body;try{body=new JSONObject().put("id",id).put("revision",row.optLong("revision")).put("onvif_port",pn).put("username",login.getText().toString()).put("password",password.getText().toString()).put("direction",direction).put("confirmed",true);}catch(JSONException e){return;}
      password.setText("");running[0]=true;for(Button x:buttons)x.setEnabled(false);info.setText("Проверка профиля и команда…");
      executor.execute(()->{String message;try{JSONObject r=client.post("/cameras/ptz",auth,body);message=r.optBoolean("acknowledged")?"Запрос подтверждён. Проверьте положение камеры.":"Результат неизвестен — проверьте камеру.";}catch(Exception e){message="Команда не подтверждена. Проверьте положение перед повтором.";}finally{body.remove("password");}
-      final String result=message;handler.post(()->{if(cameraDialog==dialog&&visible&&admin()&&generation==g&&auth.equals(token)){running[0]=false;for(Button x:buttons)x.setEnabled(true);info.setText(result);}});
+      final String result=message;handler.post(()->{if(cameraDialog==(overlay?parent:dialog)&&visible&&admin()&&generation==g&&auth.equals(token)){running[0]=false;for(Button x:buttons)x.setEnabled(true);info.setText(result);}});
      });
     }).create();
     confirmation[0]=ask;ask.setOnDismissListener(ignored->{if(confirmation[0]==ask)confirmation[0]=null;});ask.show();ask.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
    });buttons.add(b);panel.addView(b);
   }
-  dialog.setOnDismissListener(ignored->{if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(cameraDialog==dialog)cameraDialog=null;});
-  cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+  dialog.setOnDismissListener(ignored->{if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(!overlay&&cameraDialog==dialog)cameraDialog=null;});
+  if(!overlay)cameraDialog=dialog;else if(parent!=null)parent.setOnDismissListener(ignored->{dialog.dismiss();if(livePreview!=null)livePreview.close();});dialog.show();dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
  }
  AlertDialog cameraDialog;
  void closeCameraDialog(){if(livePreview!=null)livePreview.close();if(videoPreview!=null)videoPreview.close();if(snapshotPreview!=null)snapshotPreview.close();if(cameraDialog!=null){AlertDialog old=cameraDialog;cameraDialog=null;old.dismiss();}}
