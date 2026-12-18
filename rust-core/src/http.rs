@@ -43,6 +43,12 @@ impl App{
         if !self.writes_allowed(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
         self.write_serial.as_ref().map(|lock|lock.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите изменение"))).transpose()
     }
+    // Metadata-only device label edits may briefly wait for controller polling.
+    // Controller::metadata preserves command reservation/freeze priority.
+    fn label_write_guard(&self)->std::result::Result<Option<std::sync::MutexGuard<'_,()>>,ApiError>{
+        if !self.writes_allowed(){return Err(ApiError(StatusCode::FORBIDDEN,"Изменения в режиме просмотра запрещены"))}
+        self.write_serial.as_ref().map(|lock|lock.metadata(std::time::Duration::from_millis(300)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите изменение"))).transpose()
+    }
     // Only camera registry save/archive use this path, not physical commands
     // or upstream Frigate apply/restart. Keep the original exclusive lock.
     fn camera_write_guard(&self)->std::result::Result<Option<std::sync::MutexGuard<'_,()>>,ApiError>{
