@@ -115,12 +115,13 @@ fn relative_once(c:&reqwest::blocking::Client,endpoint:&str,p:&Probe,profile:&st
 pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
  let (kind,translation)=relative_translation(&b.direction).ok_or_else(super::invalid)?;
- if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.is_empty()||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}
+ if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}
  let row=super::get_row(db,&b.id).map_err(internal)?.filter(|r|r.revision==b.revision&&r.saved_revision==r.revision&&r.enabled&&!r.archived&&r.transport.starts_with("rtsp_")).ok_or_else(super::conflict)?;
  let nets=super::super::registry::networks().map_err(|_|super::invalid())?;
  if !super::address_ok(&row.address,&nets){return Err(super::invalid())}
  let expected=super::resolve_path(app,&row.address,row.port,&row.main_path)?;
- let p=Probe{address:row.address.clone(),onvif_port:b.onvif_port,username:b.username.clone(),password:b.password.clone()};
+ let (username,password)=if b.username.is_empty()&&b.password.is_empty(){let token:Vec<u8>=db.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&row.id],|r|r.get(0)).map_err(internal)?;let raw=super::vault(app)?.camera_secret(&token).map_err(internal)?;let secret:super::Secret=serde_json::from_slice(&raw).map_err(internal)?;if !super::credentials(&secret)||secret.username.is_empty(){return Err(super::invalid())}(secret.username.clone(),secret.password.clone())}else{if b.username.is_empty(){return Err(super::invalid())}(b.username.clone(),b.password.clone())};
+ let p=Probe{address:row.address.clone(),onvif_port:b.onvif_port,username,password};
  let ip=p.address.parse::<Ipv4Addr>().map_err(|_|super::invalid())?;
  let mut lock=PTZ_MOVE.try_lock().map_err(|_|super::conflict())?;
  if lock.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return Err(super::conflict())}
@@ -128,6 +129,16 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build().map_err(internal)?;
  let end=Instant::now()+Duration::from_secs(25);
+ if row.name.eq_ignore_ascii_case("DS-2DE2C400MWG-E")&&expected.as_str().eq_ignore_ascii_case("/Streaming/Channels/101"){
+  let _serial=app.camera_write_guard()?;let _camera_lock=super::LOCK.try_lock().map_err(|_|super::conflict())?;
+  if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
+  let current=super::get_row(db,&b.id).map_err(internal)?.ok_or_else(super::conflict)?;
+  if current.revision!=row.revision||current.saved_revision!=row.saved_revision||!current.enabled||current.archived||current.address!=row.address||current.main_path!=row.main_path{return Err(super::conflict())}
+  let result=isapi_relative(&c,ip,&p,&b.direction);*lock=Some(Instant::now());
+  if result.is_err(){return Err(ApiError(StatusCode::BAD_GATEWAY,"ISAPI PTZ не подтверждён; проверьте положение камеры и поддержку относительного движения."))}
+  if !authorized()?{return Err(super::denied())}
+  return Ok(Json(json!({"acknowledged":true,"position_verified":false,"protocol":"isapi"})))
+ }
  let device=format!("http://{ip}:{}/onvif/device_service",p.onvif_port);
  let unsupported=||ApiError(StatusCode::CONFLICT,"PTZ не подтверждён для точного профиля и относительного перемещения");
  let cap=soap(&c,&device,DEV,"GetCapabilities","<m:Category>All</m:Category>",&p,end).map_err(|_|unsupported())?;
@@ -160,6 +171,33 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()
  if result.is_err(){return Err(ApiError(StatusCode::BAD_GATEWAY,"Результат PTZ неизвестен. Проверьте положение камеры, не повторяйте команду автоматически."))}
  if !authorized()?{return Err(super::denied())}
  Ok(Json(json!({"acknowledged":true,"position_verified":false,"relative_step":0.1})))
+}
+// Fixed channel, bounded relative movement only; no continuous movement or fallback after PUT.
+fn isapi_relative(c:&reqwest::blocking::Client,ip:Ipv4Addr,p:&Probe,direction:&str)->anyhow::Result<()>{
+ let path="/ISAPI/PTZCtrl/channels/1/relative";
+ let url=format!("http://{ip}:{}{path}",p.onvif_port);
+ let (pan,tilt,zoom)=match direction{"left"=>(-10,0,0),"right"=>(10,0,0),"up"=>(0,10,0),"down"=>(0,-10,0),"zoom_in"=>(0,0,10),"zoom_out"=>(0,0,-10),_=>anyhow::bail!("direction")};
+ let body=format!("<PTZData xmlns=\"http://www.hikvision.com/ver20/XMLSchema\" version=\"2.0\"><Relative><positionX>{pan}</positionX><positionY>{tilt}</positionY><relativeZoom>{zoom}</relativeZoom></Relative></PTZData>");
+ // Obtain a challenge using a read-only request; never send an unauthenticated move.
+ let cap=format!("http://{ip}:{}/ISAPI/PTZCtrl/channels/1/capabilities",p.onvif_port);
+ let response=c.get(&cap).send()?;
+ let challenge=response.headers().get_all("www-authenticate").iter().filter_map(|v|v.to_str().ok()).find(|v|v.len()<=4096&&v.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("Digest "))).ok_or_else(||anyhow::anyhow!("Digest unavailable"))?;
+ let mut prompt=digest_auth::parse(challenge)?;
+ let context=digest_auth::AuthContext::new_with_method(p.username.as_str(),p.password.as_str(),"/ISAPI/PTZCtrl/channels/1/capabilities",None::<&[u8]>,digest_auth::HttpMethod::GET);
+ let auth=zeroize::Zeroizing::new(prompt.respond(&context)?.to_string());
+ let response=c.get(&cap).header("Authorization",auth.as_str()).send()?;
+ if !response.status().is_success(){anyhow::bail!("capabilities rejected")}
+ let mut raw=String::new();response.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("capabilities size")}
+ let doc=roxmltree::Document::parse_with_options(&raw,roxmltree::ParsingOptions{allow_dtd:false,nodes_limit:8192,..Default::default()})?;
+ if !doc.descendants().any(|n|n.is_element()&&matches!(n.tag_name().name(),"Relative"|"RelativeCap"|"isSupportRelative")&&n.text()!=Some("false")){anyhow::bail!("relative capability not confirmed")}
+ let context=digest_auth::AuthContext::new_with_method(p.username.as_str(),p.password.as_str(),path,Some(body.as_bytes()),digest_auth::HttpMethod::PUT);
+ let auth=zeroize::Zeroizing::new(prompt.respond(&context)?.to_string());
+ let response=c.put(url).header("Authorization",auth.as_str()).header("Content-Type","application/xml").body(body).send()?;
+ if !response.status().is_success(){anyhow::bail!("move rejected")}
+ let mut raw=String::new();response.take(65537).read_to_string(&mut raw)?;if raw.len()>65536{anyhow::bail!("response size")}
+ let doc=roxmltree::Document::parse(&raw)?;
+ if !doc.descendants().any(|n|n.is_element()&&n.tag_name().name()=="statusCode"&&n.text()==Some("1")){anyhow::bail!("move unconfirmed")}
+ Ok(())
 }
 fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
  let d=parse(raw)?;let n=body(&d,MEDIA,"GetProfilesResponse").ok_or_else(||anyhow::anyhow!("no profiles response"))?;
