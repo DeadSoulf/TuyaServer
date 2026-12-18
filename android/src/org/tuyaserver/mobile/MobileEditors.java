@@ -69,6 +69,15 @@ final class MobileEditors {
    String current=d.optString("location");
    if(!current.isEmpty()&&!values.contains(current)){values.add(current);labels.add(current+" (текущее)");}
    Spinner room=f.choose("Помещение",labels.toArray(new String[0]),values.toArray(new String[0]),current);
+   android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+   surface.setColor(MainActivity.CARD);surface.setCornerRadius(a.dp(14));surface.setStroke(a.dp(1),MainActivity.GOLD);
+   room.setBackground(surface);room.setPadding(a.dp(14),a.dp(8),a.dp(14),a.dp(8));room.setMinimumHeight(a.dp(48));
+   room.setPopupBackgroundDrawable(new android.graphics.drawable.ColorDrawable(MainActivity.CARD));
+   ArrayAdapter<String> styled=new ArrayAdapter<String>(a,android.R.layout.simple_spinner_item,labels){
+    @Override public View getView(int position,View convertView,android.view.ViewGroup parent){TextView v=(TextView)super.getView(position,convertView,parent);v.setTextColor(MainActivity.TEXT);return v;}
+    @Override public View getDropDownView(int position,View convertView,android.view.ViewGroup parent){TextView v=(TextView)super.getDropDownView(position,convertView,parent);v.setTextColor(MainActivity.TEXT);v.setBackgroundColor(MainActivity.CARD);v.setMinHeight(a.dp(48));return v;}
+   };
+   styled.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);room.setAdapter(styled);room.setSelection(Math.max(0,values.indexOf(current)));
    if(rooms.isEmpty())f.note("На плане пока нет помещений.");
    f.show("Настройка устройства",()->write("/device-label",json("source",d.optString("id"),"alias",str(name),"location",choice(room))));
   },false);
