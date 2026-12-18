@@ -1039,25 +1039,38 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
   if(token!=null&&tab==SETTINGS&&settingsSection!=0){openSettingsSection(0);return;}
   super.onBackPressed();
  }
+ Button settingsButton(String label,int icon,Runnable click){
+  Button b=button(label,click);
+  GradientDrawable bg=new GradientDrawable();bg.setColor(0xff262629);bg.setCornerRadius(dp(14));
+  b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33e4bd78),bg,null));
+  b.setBackgroundTintList(null);
+  b.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
+  b.setPadding(dp(16),dp(10),dp(16),dp(10));
+  android.graphics.drawable.Drawable d=getDrawable(icon).mutate();d.setTint(GOLD);d.setBounds(0,0,dp(22),dp(22));
+  b.setCompoundDrawablesRelative(d,null,null,null);b.setCompoundDrawablePadding(dp(14));
+  b.setText(label+"   ›");
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);b.setLayoutParams(lp);
+  return b;
+ }
  void renderSettings(){
   if(settingsSection==0){
    LinearLayout profile=card("Профиль");caption(profile,user+" · "+role);
    LinearLayout menu=card("");
-   menu.addView(button("Подключение  ›",()->openSettingsSection(1)));
-   menu.addView(button("Умный дом  ›",()->openSettingsSection(2)));
-   menu.addView(button("Безопасность  ›",()->openSettingsSection(3)));
-   menu.addView(button("Приложение  ›",()->openSettingsSection(4)));
-   if(admin())menu.addView(button("Обслуживание  ›",()->openSettingsSection(5)));
-   card("").addView(button("Выйти",()->logout()));
+   menu.addView(settingsButton("Подключение",android.R.drawable.ic_menu_share,()->openSettingsSection(1)));
+   menu.addView(settingsButton("Умный дом",android.R.drawable.ic_menu_myplaces,()->openSettingsSection(2)));
+   menu.addView(settingsButton("Безопасность",android.R.drawable.ic_lock_lock,()->openSettingsSection(3)));
+   menu.addView(settingsButton("Приложение",android.R.drawable.ic_menu_preferences,()->openSettingsSection(4)));
+   if(admin())menu.addView(settingsButton("Обслуживание",android.R.drawable.ic_menu_manage,()->openSettingsSection(5)));
+   card("").addView(settingsButton("Выйти",android.R.drawable.ic_menu_close_clear_cancel,()->logout()));
    return;
   }
-  content.addView(button("‹ Настройки",()->openSettingsSection(0)));
+  content.addView(settingsButton("Настройки",android.R.drawable.ic_menu_revert,()->openSettingsSection(0)));
   switch(settingsSection){
    case 1:{
     LinearLayout c=card("Подключение");caption(c,shortAddress(api.base));
     if(api.base.startsWith("noise://")){
      caption(c,"Защищённое удалённое подключение (Noise)");
-     c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
+     c.addView(settingsButton("Отвязать ключ телефона",android.R.drawable.ic_menu_more,()->new AlertDialog.Builder(this)
       .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")
       .setNegativeButton("Отмена",null).setPositiveButton("Отвязать",(d,w)->{
        noiseStore.unlink();vault.clear();logoutLocalNoise();
@@ -1069,42 +1082,42 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
    case 2:{
     renderDeviceSettings();
     LinearLayout c=card("Умный дом");
-    c.addView(button("Состояние дома",()->selectPage(OVERVIEW)));
-    c.addView(button("Избранное",()->selectPage(FAVORITES)));
-    c.addView(button("Климат",()->selectPage(CLIMATE)));
-    if(admin())c.addView(button("Автоматизация",()->selectPage(AUTOMATION)));
-    c.addView(button("Интеграции",()->selectPage(INTEGRATIONS)));
-    c.addView(button("Яндекс",()->selectPage(YANDEX)));
+    c.addView(settingsButton("Состояние дома",android.R.drawable.ic_menu_more,()->selectPage(OVERVIEW)));
+    c.addView(settingsButton("Избранное",android.R.drawable.ic_menu_more,()->selectPage(FAVORITES)));
+    c.addView(settingsButton("Климат",android.R.drawable.ic_menu_more,()->selectPage(CLIMATE)));
+    if(admin())c.addView(settingsButton("Автоматизация",android.R.drawable.ic_menu_more,()->selectPage(AUTOMATION)));
+    c.addView(settingsButton("Интеграции",android.R.drawable.ic_menu_more,()->selectPage(INTEGRATIONS)));
+    c.addView(settingsButton("Яндекс",android.R.drawable.ic_menu_more,()->selectPage(YANDEX)));
     LinearLayout p=card("Личные настройки");
     if(preferences!=null&&preferences.optBoolean("writable")){
-     p.addView(button("Тариф и виджеты",()->editors.preferences()));
-     p.addView(button("Группы устройств",()->editors.groups()));
-     p.addView(button("Лимиты энергии",()->editors.limits()));
+     p.addView(settingsButton("Тариф и виджеты",android.R.drawable.ic_menu_more,()->editors.preferences()));
+     p.addView(settingsButton("Группы устройств",android.R.drawable.ic_menu_more,()->editors.groups()));
+     p.addView(settingsButton("Лимиты энергии",android.R.drawable.ic_menu_more,()->editors.limits()));
     }else caption(p,preferences==null?"Настройки недоступны":"Только чтение.");
     break;
    }
    case 3:{
     LinearLayout c=card("Безопасность");
     caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");
-    c.addView(button(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",()->unlockMethods.enableBio()));
+    c.addView(settingsButton(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",android.R.drawable.ic_lock_lock,()->unlockMethods.enableBio()));
     if(!vault.exists())caption(c,"Для быстрого входа выйдите и авторизуйтесь с включённым запоминанием входа.");
     if(vault.exists()){
-     c.addView(button("Безопасность входа",()->unlockMethods.settings()));
+     c.addView(settingsButton("Безопасность входа",android.R.drawable.ic_menu_more,()->unlockMethods.settings()));
      caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));
-     c.addView(button("Заблокировать",()->lockNow()));
+     c.addView(settingsButton("Заблокировать",android.R.drawable.ic_menu_more,()->lockNow()));
     }
     break;
    }
    case 4:{
     LinearLayout c=card("Приложение");metric(c,"Версия",AppUpdate.VERSION);
-    c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));
+    c.addView(settingsButton("Проверить обновление приложения",android.R.drawable.ic_menu_more,()->checkUpdate(true)));
     break;
    }
    case 5:{
     if(!admin())break;
     LinearLayout c=card("Обслуживание");
-    c.addView(button("Журнал событий",()->selectPage(EVENTS)));
-    c.addView(button("Диагностика",()->selectPage(DIAGNOSTICS)));
+    c.addView(settingsButton("Журнал событий",android.R.drawable.ic_menu_more,()->selectPage(EVENTS)));
+    c.addView(settingsButton("Диагностика",android.R.drawable.ic_menu_more,()->selectPage(DIAGNOSTICS)));
     break;
    }
   }
