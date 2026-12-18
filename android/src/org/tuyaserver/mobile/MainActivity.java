@@ -328,7 +328,7 @@ public final class MainActivity extends Activity {
   int[] sections={0,1,5,2,4};
   String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
   String[] glyphs={"home","devices","energy","automation","settings","cameras"};
-  bottom.setBackgroundColor(CARD);
+  bottom.setBackground(surface(false));bottom.setClipToOutline(true);
   for(int group:sections){final int section=group;boolean selected=navSection(tab)==section;
    LinearLayout item=vertical();item.setGravity(Gravity.CENTER);item.setPadding(dp(1),dp(8),dp(1),dp(8));item.setMinimumHeight(dp(64));
    ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("nav_"+glyphs[section],"drawable",getPackageName()));icon.setColorFilter(selected?GOLD:MUTED);item.addView(icon,new LinearLayout.LayoutParams(dp(24),dp(24)));
@@ -347,7 +347,7 @@ public final class MainActivity extends Activity {
    });
    bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));
   }
-  root.addView(bottom);render();
+  LinearLayout.LayoutParams bottomParams=new LinearLayout.LayoutParams(-1,-2);bottomParams.topMargin=dp(6);root.addView(bottom,bottomParams);render();
  }
  int navSection(int p){
   switch(p){case HOME:case MAP:return 0;case OVERVIEW:case CLIMATE:case FAVORITES:return 4;case DEVICES:return 1;case ENERGY:return 2;case AUTOMATION:case EVENTS:return 4;case CAMERAS:return 5;default:return 4;}

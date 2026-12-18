@@ -52,3 +52,13 @@ assert 'setMaxLines' not in header and 'setSingleLine' not in header and 'setEll
 assert 'tab==HOME||tab==CAMERAS?View.GONE:View.VISIBLE' in base and 'status.setVisibility(View.GONE);' in dash
 assert 'if(tab==CAMERAS)status.setVisibility(View.VISIBLE);' in main and 'status.setVisibility(View.GONE);status.setText("●  На связи · "+user)' in main
 print("ANDROID COMPACT HEADER PASS: dashboard brand hidden, adaptive header and full status messages, auth/camera behavior retained")
+
+# Rounded bottom navigation uses the same surface as the content cards.
+assert 'bottom.setBackground(surface(false));bottom.setClipToOutline(true);' in dash
+assert 'bottom.setBackgroundColor(CARD)' not in dash
+assert 'bottomParams.topMargin=dp(6)' in dash
+assert 'item.setMinimumHeight(dp(64))' in dash
+assert 'bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1))' in dash
+assert 'item.setOnClickListener(v->selectPage(primaryPage(section)));' in dash
+assert 'LinearLayout bottom=new LinearLayout(this);bottomNav=bottom;' in dash
+print("ANDROID ROUNDED NAV PASS: shared rounded surface, touch targets, swipe origin and direct navigation preserved")

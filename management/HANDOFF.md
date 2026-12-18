@@ -274,3 +274,9 @@ Scope: MainActivity, RefreshSwipe, RefreshSwipeTest, accessibility_actions.xml, 
 Scope: MainActivity, map_viewer_smoke, manifest/AppUpdate и записи координатора.
 
 18.12: Android client CI 50268798312 build и publish success, подписанный immutable android-v0.5.51 указывает на fc2c4d6; APK 3265587 байт, GitHub asset SHA-256 2c810f35df5736f2e6f4ffec3f2f3fa290004024298eb444de0234b016848443. Внешний вид на физическом телефоне, в том числе крупный шрифт, не проверен.
+
+## Android — 18.12.2026, TS-44
+
+База c77820120550b8d077bcab70782c38abfc352ad2. 18.12: Android 0.5.52 (кандидат): нижнее меню использует общую поверхность карточек с радиусом 16 dp, тонкой обводкой и 6 dp зазором от содержимого; clipToOutline исключает прямоугольные углы. Иконки, подписи, активный цвет, цели нажатия 64 dp, прямые переходы, swipe 0.5.50 и accessibility action сохранены. Статические Android map/device/compact header/rounded nav PASS; gradle_retry_test 7/7, git diff --check PASS. Android CI, подписанная публикация и внешний вид на телефоне пока не подтверждены. Core, Noise и рабочие службы не менялись.
+
+Scope: MainActivity, map_viewer_smoke, manifest/AppUpdate и записи координатора.
