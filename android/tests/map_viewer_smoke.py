@@ -44,7 +44,7 @@ auth=(src / "AuthScreens.java").read_text(encoding="utf-8")
 base=main.split(" void base(){",1)[1].split(" EditText field(",1)[0]
 header=main.split(" LinearLayout compactHeader(",1)[1].split(" void base(){",1)[0]
 dash=main.split(" void dashboard(){",1)[1].split(" int navSection(",1)[0]
-assert 'text("TuyaServer",' not in base and 'a.text("TuyaServer",' in auth and 'TuyaServer · Заблокировано' in main
+assert 'text("TuyaServer",' not in base and 'a.text("TuyaServer",' in auth
 assert 'compactHeader(sectionTitle,status)' in base and 'root.addView(status)' not in base and 'root.addView(sectionTitle)' not in dash
 assert 'heading.getVisibility()!=View.GONE' in header and 'info.getVisibility()!=View.GONE' in header and 'desiredTextWidth(heading)+dp(12)+messageWidth<=available' in header
 assert 'h.width=inline?0:-1;h.weight=inline?1:0' in header and 's.width=inline?-2:-1' in header and 'inline?HORIZONTAL:VERTICAL' in header
@@ -62,3 +62,11 @@ assert 'bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1))' in dash
 assert 'item.setOnClickListener(v->selectPage(primaryPage(section)));' in dash
 assert 'LinearLayout bottom=new LinearLayout(this);bottomNav=bottom;' in dash
 print("ANDROID ROUNDED NAV PASS: shared rounded surface, touch targets, swipe origin and direct navigation preserved")
+
+# Backgrounding preserves the in-memory session; destruction and explicit lock do not.
+stop=main.split("void onStop(){",1)[1].split("\n",1)[0]
+resume=main.split("void onResume(){",1)[1].split("\n",1)[0]
+assert "token=null" not in stop and "recreate()" not in resume and "needsUnlock" not in main
+assert "token=null" in main.split("void onDestroy(){",1)[1].split("\n",1)[0]
+assert "entryScreen(" in main.split("void lockNow(){",1)[1].split("\n",1)[0]
+print("ANDROID SESSION LIFECYCLE PASS")
