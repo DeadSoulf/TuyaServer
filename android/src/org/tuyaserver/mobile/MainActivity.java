@@ -235,14 +235,33 @@ public final class MainActivity extends Activity {
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
  Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(ColorStateList.valueOf(0xff262629));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
- TextView brand;
+ float desiredTextWidth(TextView view){return (float)Math.ceil(android.text.Layout.getDesiredWidth(view.getText(),view.getPaint()))+view.getCompoundPaddingLeft()+view.getCompoundPaddingRight();}
+ LinearLayout compactHeader(final TextView heading,final TextView info){
+  LinearLayout header=new LinearLayout(this){
+   @Override protected void onMeasure(int widthSpec,int heightSpec){
+    int available=Math.max(0,MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight());
+    float messageWidth=desiredTextWidth(info);
+    boolean inline=heading.getVisibility()!=View.GONE&&info.getVisibility()!=View.GONE&&info.getText().toString().indexOf('\n')<0&&desiredTextWidth(heading)+dp(12)+messageWidth<=available;
+    int orientation=inline?HORIZONTAL:VERTICAL;
+    if(getOrientation()!=orientation)setOrientation(orientation);
+    LinearLayout.LayoutParams h=(LinearLayout.LayoutParams)heading.getLayoutParams(),s=(LinearLayout.LayoutParams)info.getLayoutParams();
+    h.width=inline?0:-1;h.weight=inline?1:0;s.width=inline?-2:-1;s.leftMargin=inline?dp(12):0;
+    info.setGravity(messageWidth<=available?Gravity.END:Gravity.START);
+    super.onMeasure(widthSpec,heightSpec);
+   }
+  };
+  header.setBaselineAligned(false);header.setGravity(Gravity.CENTER_VERTICAL);
+  header.addView(heading,new LinearLayout.LayoutParams(-1,-2));header.addView(info,new LinearLayout.LayoutParams(-1,-2));return header;
+ }
  void base(){
   clearRefreshGesture();bottomNav=null;cameraWall.clear();
   root=vertical();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(12),dp(16),dp(12));
   root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(16)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
   setContentView(root);root.requestApplyInsets();
-  TextView title=text("TuyaServer",24,TEXT);brand=title;title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));root.addView(title);
-  status=text("",14,MUTED);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
+  sectionTitle=text(PAGES[tab],20,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(4),0,dp(4));
+  sectionTitle.setVisibility(tab==HOME||tab==CAMERAS?View.GONE:View.VISIBLE);
+  status=text("",13,MUTED);status.setPadding(0,dp(4),0,dp(4));
+  root.addView(compactHeader(sectionTitle,status),new LinearLayout.LayoutParams(-1,-2));
   alertSummaryView=text("",13,GOLD);alertSummaryView.setVisibility(View.GONE);alertSummaryView.setOnClickListener(v->{if(token!=null&&admin())selectPage(AUTOMATION);});root.addView(alertSummaryView);
  }
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
@@ -300,9 +319,7 @@ public final class MainActivity extends Activity {
  }
  void dashboard(){
   base();root.setBackgroundColor(BG);
-  sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(12),0,dp(8));root.addView(sectionTitle);
   if(tab==CAMERAS){
-   brand.setVisibility(View.GONE);
    status.setVisibility(View.GONE);
    root.addView(cameraWall.toolbar());
   }

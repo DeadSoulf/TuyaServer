@@ -266,3 +266,9 @@ Scope: app/index.html, rust-core/tests/map_fit_smoke.js. Схема планов
 Scope: MainActivity, RefreshSwipe, RefreshSwipeTest, accessibility_actions.xml, build.sh, Android README, manifest/AppUpdate и записи координатора.
 
 18.12: Android client CI 50262017469 build и publish success, подписанный immutable android-v0.5.50 указывает на a5601c1; APK 3265587 байт, GitHub asset SHA-256 e6c9ce48dd3a329e95a8dda6f91e6ec0ab2bb92e8423eedbde20f68c8410f050. Физическая приёмка свайпа, TalkBack и установка на телефон не подтверждены.
+
+## Android — 18.12.2026, TS-43
+
+База 8e4246de91e1bdd4528661e4c2310a61b40342ab. 18.12: Android 0.5.51 (кандидат): отдельный бренд TuyaServer удалён только с рабочих экранов; заголовок раздела 20sp слева и состояние соединения 13sp справа в общей компактной шапке. При недостатке ширины длинные сообщения и заголовки целиком переносятся на отдельные строки без обрезки. Экран входа и блокировки, камера/toolbar, ошибки, уведомления, навигация и свайп обновления 0.5.50 сохранены. Статические Android map/device/compact header тесты PASS; gradle_retry_test 7/7, git diff --check PASS; независимое security review без блокирующих замечаний. Реальный layout на телефоне, CI и публикация ещё не подтверждены. Core, Noise и рабочие службы не менялись.
+
+Scope: MainActivity, map_viewer_smoke, manifest/AppUpdate и записи координатора.

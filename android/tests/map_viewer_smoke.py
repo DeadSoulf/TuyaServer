@@ -38,3 +38,17 @@ assert "query.addTextChangedListener" in device_page and "renderDeviceList();" i
 assert 'setTitle("Фильтр")' in device_page
 assert 'home.grid(results,visibleDevices,' in main
 print("ANDROID DEVICE SETTINGS PASS: discovery and registration only in admin Settings; search, filter and device grid preserved")
+
+# Compact dashboard header: retain full connection and error messages and auth brand.
+auth=(src / "AuthScreens.java").read_text(encoding="utf-8")
+base=main.split(" void base(){",1)[1].split(" EditText field(",1)[0]
+header=main.split(" LinearLayout compactHeader(",1)[1].split(" void base(){",1)[0]
+dash=main.split(" void dashboard(){",1)[1].split(" int navSection(",1)[0]
+assert 'text("TuyaServer",' not in base and 'a.text("TuyaServer",' in auth and 'TuyaServer · Заблокировано' in main
+assert 'compactHeader(sectionTitle,status)' in base and 'root.addView(status)' not in base and 'root.addView(sectionTitle)' not in dash
+assert 'heading.getVisibility()!=View.GONE' in header and 'info.getVisibility()!=View.GONE' in header and 'desiredTextWidth(heading)+dp(12)+messageWidth<=available' in header
+assert 'h.width=inline?0:-1;h.weight=inline?1:0' in header and 's.width=inline?-2:-1' in header and 'inline?HORIZONTAL:VERTICAL' in header
+assert 'setMaxLines' not in header and 'setSingleLine' not in header and 'setEllipsize' not in header
+assert 'tab==HOME||tab==CAMERAS?View.GONE:View.VISIBLE' in base and 'status.setVisibility(View.GONE);' in dash
+assert 'if(tab==CAMERAS)status.setVisibility(View.VISIBLE);' in main and 'status.setVisibility(View.GONE);status.setText("●  На связи · "+user)' in main
+print("ANDROID COMPACT HEADER PASS: dashboard brand hidden, adaptive header and full status messages, auth/camera behavior retained")
