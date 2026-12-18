@@ -318,6 +318,7 @@ public final class MainActivity extends Activity {
   g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
  }
  void dashboard(){
+  settingsSection=0;
   base();root.setBackgroundColor(BG);
   if(tab==CAMERAS){
    status.setVisibility(View.GONE);
@@ -1028,14 +1029,86 @@ public final class MainActivity extends Activity {
   }
  }
 JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zigbee","esphome"}){JSONObject m=obj(modules,k);if(m.has("registered"))metric(c,k.equals("wifi")?"Tuya Wi-Fi":k.equals("zigbee")?"Zigbee (статус шлюза)":"ESPHome",m.optInt(k.equals("zigbee")?"confirmed_gateway_status":"confirmed_connection")+" / "+m.optInt("registered"));}}
- void renderSettings(){card("").addView(button("Дополнительные разделы",()->additionalSections()));renderDeviceSettings();LinearLayout c=card("Профиль");caption(c,user+" · "+role);caption(c,shortAddress(api.base));metric(c,"Приложение",AppUpdate.VERSION);if(api.base.startsWith("noise://")){
-   caption(c,"Noise XK · сквозное шифрование, без TLS-сертификата");
-   c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
-    .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")
-    .setNegativeButton("Отмена",null).setPositiveButton("Отвязать",(d,w)->{
-      noiseStore.unlink();vault.clear();logoutLocalNoise();
-    }).show()));
-  }caption(c,mobileControl?"Мобильное управление разрешено сервером":"Мобильное управление отключено или нет прав");caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");c.addView(button(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",()->unlockMethods.enableBio()));if(!vault.exists())caption(c,"Для быстрого входа выйдите и авторизуйтесь с включённым запоминанием входа.");if(vault.exists()){c.addView(button("Безопасность входа",()->unlockMethods.settings()));caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));c.addView(button("Заблокировать",()->lockNow()));}c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));c.addView(button("Выйти",()->logout()));if(preferences!=null){LinearLayout p=card("Личные настройки");caption(p,"Тариф, лимиты, группы и виджеты синхронизируются с веб-панелью.");if(preferences.optBoolean("writable")){p.addView(button("Тариф и виджеты",()->editors.preferences()));p.addView(button("Группы устройств",()->editors.groups()));p.addView(button("Лимиты энергии",()->editors.limits()));}else caption(p,"Только чтение.");}else caption(card("Личные настройки"),"Для редактирования обновите сервер до 1.1.4.");}
+ int settingsSection=0;
+ void openSettingsSection(int section){
+  settingsSection=section;
+  if(scroll!=null)scroll.scrollTo(0,0);
+  render();
+ }
+ @Override public void onBackPressed(){
+  if(token!=null&&tab==SETTINGS&&settingsSection!=0){openSettingsSection(0);return;}
+  super.onBackPressed();
+ }
+ void renderSettings(){
+  if(settingsSection==0){
+   LinearLayout profile=card("Профиль");caption(profile,user+" · "+role);
+   LinearLayout menu=card("");
+   menu.addView(button("Подключение  ›",()->openSettingsSection(1)));
+   menu.addView(button("Умный дом  ›",()->openSettingsSection(2)));
+   menu.addView(button("Безопасность  ›",()->openSettingsSection(3)));
+   menu.addView(button("Приложение  ›",()->openSettingsSection(4)));
+   if(admin())menu.addView(button("Обслуживание  ›",()->openSettingsSection(5)));
+   card("").addView(button("Выйти",()->logout()));
+   return;
+  }
+  content.addView(button("‹ Настройки",()->openSettingsSection(0)));
+  switch(settingsSection){
+   case 1:{
+    LinearLayout c=card("Подключение");caption(c,shortAddress(api.base));
+    if(api.base.startsWith("noise://")){
+     caption(c,"Защищённое удалённое подключение (Noise)");
+     c.addView(button("Отвязать ключ телефона",()->new AlertDialog.Builder(this)
+      .setTitle("Удалить ключ Noise?").setMessage("Устройство потеряет доступ, пока его не привяжут заново. Также отзовите его публичный ключ на сервере.")
+      .setNegativeButton("Отмена",null).setPositiveButton("Отвязать",(d,w)->{
+       noiseStore.unlink();vault.clear();logoutLocalNoise();
+      }).show()));
+    }
+    caption(c,mobileControl?"Управление устройствами разрешено":"Управление отключено или нет прав");
+    break;
+   }
+   case 2:{
+    renderDeviceSettings();
+    LinearLayout c=card("Умный дом");
+    c.addView(button("Состояние дома",()->selectPage(OVERVIEW)));
+    c.addView(button("Избранное",()->selectPage(FAVORITES)));
+    c.addView(button("Климат",()->selectPage(CLIMATE)));
+    if(admin())c.addView(button("Автоматизация",()->selectPage(AUTOMATION)));
+    c.addView(button("Интеграции",()->selectPage(INTEGRATIONS)));
+    c.addView(button("Яндекс",()->selectPage(YANDEX)));
+    LinearLayout p=card("Личные настройки");
+    if(preferences!=null&&preferences.optBoolean("writable")){
+     p.addView(button("Тариф и виджеты",()->editors.preferences()));
+     p.addView(button("Группы устройств",()->editors.groups()));
+     p.addView(button("Лимиты энергии",()->editors.limits()));
+    }else caption(p,preferences==null?"Настройки недоступны":"Только чтение.");
+    break;
+   }
+   case 3:{
+    LinearLayout c=card("Безопасность");
+    caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");
+    c.addView(button(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",()->unlockMethods.enableBio()));
+    if(!vault.exists())caption(c,"Для быстрого входа выйдите и авторизуйтесь с включённым запоминанием входа.");
+    if(vault.exists()){
+     c.addView(button("Безопасность входа",()->unlockMethods.settings()));
+     caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));
+     c.addView(button("Заблокировать",()->lockNow()));
+    }
+    break;
+   }
+   case 4:{
+    LinearLayout c=card("Приложение");metric(c,"Версия",AppUpdate.VERSION);
+    c.addView(button("Проверить обновление приложения",()->checkUpdate(true)));
+    break;
+   }
+   case 5:{
+    if(!admin())break;
+    LinearLayout c=card("Обслуживание");
+    c.addView(button("Журнал событий",()->selectPage(EVENTS)));
+    c.addView(button("Диагностика",()->selectPage(DIAGNOSTICS)));
+    break;
+   }
+  }
+ }
  void writeMetadata(String path,JSONObject body,Runnable after){
   if(busy||token==null)return;Api a=api;String t=token;
   request(()->a.post(path,t,body),()->{if(after!=null)after.run();status.setText("Сохранено на сервере");load();},false);
