@@ -86,7 +86,7 @@ final class CameraWall {
   if(row.optBoolean("enabled")){
    if(row.optBoolean("has_substream")){labels.add("Дополнительный поток");actions.add(()->a.openCameraVideo(id,name,true,true));}
    labels.add("Последний кадр");actions.add(()->a.cameraFrame(id,name));
-   if(a.extra!=null&&a.extra.optBoolean("ptz_control_enabled")&&!row.optBoolean("pending")&&row.optString("transport").startsWith("rtsp_")){
+   if(LiveCameraDialog.supportsPtz(a,row)){
     labels.add("Управление PTZ");actions.add(()->a.cameraPtz(row));
    }
   }
