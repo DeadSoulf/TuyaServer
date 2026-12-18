@@ -48,8 +48,30 @@ final class MobileEditors {
   return f.choose(title,names.toArray(new String[0]),vals.toArray(new String[0]),selected);
  }
  void label(JSONObject d){
-  if(!ready())return;Form f=new Form();EditText name=f.text("Название",d.optString("name")),room=f.text("Помещение",d.optString("location"));
-  f.show("Настройка устройства",()->write("/device-label",json("source",d.optString("id"),"alias",str(name),"location",str(room))));
+  if(!ready())return;
+  final Api client=a.api;final String token=a.token;final LinkedHashSet<String> rooms=new LinkedHashSet<>();
+  a.request(()->{
+   JSONArray plans=arr(client.get("/site-plans",token),"plans");
+   for(int i=0;i<plans.length();i++){
+    long id=at(plans,i).optLong("id");if(id<=0)continue;
+    JSONArray objects=arr(client.get("/site-plans/"+id,token),"objects");
+    for(int j=0;j<objects.length();j++){
+     JSONObject o=at(objects,j);String kind=o.optString("kind"),name=o.optString("name").trim();
+     if(!name.isEmpty()&&("room".equals(kind)||("building".equals(kind)&&!"house".equals(o.optString("id")))))rooms.add(name);
+    }
+   }
+  },()->{
+   if(!ready()||a.api!=client||!token.equals(a.token))return;
+   Form f=new Form();EditText name=f.text("Название",d.optString("name"));
+   ArrayList<String> labels=new ArrayList<>(),values=new ArrayList<>();
+   labels.add("Без помещения");values.add("");
+   for(String room:rooms){labels.add(room);values.add(room);}
+   String current=d.optString("location");
+   if(!current.isEmpty()&&!values.contains(current)){values.add(current);labels.add(current+" (текущее)");}
+   Spinner room=f.choose("Помещение",labels.toArray(new String[0]),values.toArray(new String[0]),current);
+   if(rooms.isEmpty())f.note("На плане пока нет помещений.");
+   f.show("Настройка устройства",()->write("/device-label",json("source",d.optString("id"),"alias",str(name),"location",choice(room))));
+  },false);
  }
  JSONObject prefDraft(){return copy(obj(a.preferences,"prefs"));}
  void savePrefs(JSONObject draft,long revision){write("/personal-preferences",json("revision",revision,"prefs",draft));}
