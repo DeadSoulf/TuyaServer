@@ -81,11 +81,14 @@ final class Api {
  private JSONObject request(String path,String token,JSONObject body)throws Exception {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   if(noise!=null){
+   if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","SEND transport=noise source="+(body==null?"":body.optString("source"))+" at="+System.currentTimeMillis());
    NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1"+path,token,body,4*1024*1024);
+   if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","RESPONSE transport=noise status="+r.status+" at="+System.currentTimeMillis());
    if(r.status!=200)throw new Failure(r.status);
    if(!r.type.split(";")[0].trim().equalsIgnoreCase("application/json"))throw new IOException("Invalid JSON type");
    return new JSONObject(new String(r.body,StandardCharsets.UTF_8));
   }
+  if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","SEND transport=https source="+(body==null?"":body.optString("source"))+" at="+System.currentTimeMillis());
   HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
   try{
    
@@ -99,6 +102,7 @@ final class Api {
     try(OutputStream out=c.getOutputStream()){out.write(b);}
    }
    int status=c.getResponseCode();
+   if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","RESPONSE transport=https status="+status+" at="+System.currentTimeMillis());
    if(status!=200)throw new Failure(status);
    try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
     byte[] b=new byte[8192];int n;long deadline=System.nanoTime()+20_000_000_000L;
