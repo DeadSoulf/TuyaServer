@@ -10,6 +10,7 @@ import android.text.Editable;
 import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.view.*;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 import org.json.*;
 import java.util.*;
@@ -33,7 +34,7 @@ public final class MainActivity extends Activity {
  JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
  JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
 
- int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,nav;TextView status;Button refresh;
+ int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,bottomNav;TextView status;
  JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
  TextView alertSummaryView;boolean alertPolling=false;
  final EventReplayCursor[] eventCursor={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};String eventAccount="";
@@ -161,33 +162,73 @@ public final class MainActivity extends Activity {
    new AlertDialog.Builder(this).setTitle("Некорректный QR-код").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
   }
  }
- // Capture only after HomePanel has recognized a long press. Normal taps,
- // scrolling and hardware control retain the ordinary Android dispatch path.
+ // Refresh starts only in the app's bottom navigation, never in the
+ // scrolling content, interactive map, or video. Child taps are canceled
+ // once the movement exceeds Android touch slop, even for aborted swipes.
+ final RefreshSwipe refreshSwipe=new RefreshSwipe();
+ View refreshOrigin;String refreshToken;int refreshGeneration,refreshTab;
  int touchPointer=-1;float touchX,touchY;boolean consumeTileTouch=false;
+ void clearRefreshGesture(){refreshSwipe.reset();refreshOrigin=null;refreshToken=null;}
+ boolean refreshScreen(){return visible&&token!=null&&bottomNav!=null&&bottomNav.isAttachedToWindow()&&bottomNav.isShown()&&cameraDialog==null;}
+ boolean insideBottomNav(float x,float y){
+  int[] xy=new int[2];bottomNav.getLocationOnScreen(xy);
+  return x>=xy[0]&&x<xy[0]+bottomNav.getWidth()&&y>=xy[1]&&y<xy[1]+bottomNav.getHeight();
+ }
+ boolean manualRefresh(){
+  if(!refreshScreen()||busy||home.dragging())return false;
+  if(tab==CAMERAS)Toast.makeText(this,"Обновление…",Toast.LENGTH_SHORT).show();
+  load();return true;
+ }
+ void cancelChildTouch(MotionEvent e){
+  MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+  try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+ }
  @Override public boolean dispatchTouchEvent(MotionEvent e){
   int action=e.getActionMasked();
-  if(action==MotionEvent.ACTION_DOWN){touchPointer=e.getPointerId(0);consumeTileTouch=false;}
+  if(action==MotionEvent.ACTION_DOWN){
+   touchPointer=e.getPointerId(0);consumeTileTouch=false;clearRefreshGesture();
+   if(refreshScreen()&&insideBottomNav(e.getRawX(),e.getRawY())){
+    refreshOrigin=bottomNav;refreshToken=token;refreshGeneration=generation;refreshTab=tab;
+    refreshSwipe.begin(e.getRawX(),e.getRawY(),dp(120),ViewConfiguration.get(this).getScaledTouchSlop(),!busy);
+   }
+  }
   int i=e.findPointerIndex(touchPointer);if(i>=0){touchX=e.getRawX()+e.getX(i)-e.getX();touchY=e.getRawY()+e.getY(i)-e.getY();}
+  // Keep the pre-existing tile-drag interception and priority.
   if(home.dragging()||consumeTileTouch){
+   clearRefreshGesture();
    if(!consumeTileTouch){
     consumeTileTouch=true;
-    MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
-    try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+    cancelChildTouch(e);
    }
    if(home.dragging())home.handleDrag(e);
    if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){consumeTileTouch=false;touchPointer=-1;}
    return true;
   }
+  if(refreshSwipe.tracking()){
+   boolean wasConsuming=refreshSwipe.consuming();
+   if(action==MotionEvent.ACTION_CANCEL){
+    clearRefreshGesture();touchPointer=-1;return wasConsuming||super.dispatchTouchEvent(e);
+   }
+   if(!refreshScreen()||refreshOrigin!=bottomNav||refreshGeneration!=generation||refreshTab!=tab||!Objects.equals(refreshToken,token)
+      ||i<0||e.getPointerCount()!=1||action==MotionEvent.ACTION_POINTER_DOWN||action==MotionEvent.ACTION_POINTER_UP)refreshSwipe.invalidate();
+   else if(action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP)refreshSwipe.move(touchX,touchY);
+   boolean consume=refreshSwipe.consuming();
+   if(consume&&!wasConsuming)cancelChildTouch(e);
+   if(action==MotionEvent.ACTION_UP){
+    boolean fire=refreshSwipe.finish();clearRefreshGesture();touchPointer=-1;
+    if(consume){if(fire)manualRefresh();return true;}
+   }else if(consume)return true;
+  }
   if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)touchPointer=-1;
   return super.dispatchTouchEvent(e);
  }
  @Override public void onConfigurationChanged(android.content.res.Configuration config){
-  home.cancelDrag();touchPointer=-1;consumeTileTouch=false;
+  home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();
   super.onConfigurationChanged(config);
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){cameraWall.clear();closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onPause(){cameraWall.clear();closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
  @Override protected void onDestroy(){cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -196,7 +237,7 @@ public final class MainActivity extends Activity {
  Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(ColorStateList.valueOf(0xff262629));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
  TextView brand;
  void base(){
-  cameraWall.clear();
+  clearRefreshGesture();bottomNav=null;cameraWall.clear();
   root=vertical();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(12),dp(16),dp(12));
   root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(16)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
   setContentView(root);root.requestApplyInsets();
@@ -207,8 +248,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
@@ -258,17 +299,15 @@ public final class MainActivity extends Activity {
   g.setCornerRadius(dp(inset?10:16));g.setStroke(dp(1),0xff353538);return g;
  }
  void dashboard(){
-  base();root.setBackgroundColor(BG);nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);
-  refresh=button("↻ Обновить",()->load());nav.addView(refresh,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(nav);
+  base();root.setBackgroundColor(BG);
   sectionTitle=text(PAGES[tab],23,TEXT);sectionTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));sectionTitle.setPadding(0,dp(12),0,dp(8));root.addView(sectionTitle);
   if(tab==CAMERAS){
    brand.setVisibility(View.GONE);
-   nav.setVisibility(View.GONE);
    status.setVisibility(View.GONE);
    root.addView(cameraWall.toolbar());
   }
   scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-  LinearLayout bottom=new LinearLayout(this);
+  LinearLayout bottom=new LinearLayout(this);bottomNav=bottom;
   int[] sections={0,1,5,2,4};
   String[] labels={"Дом","Устройства","Энергия","Сценарии","Настройки","Камеры"};
   String[] glyphs={"home","devices","energy","automation","settings","cameras"};
@@ -279,6 +318,16 @@ public final class MainActivity extends Activity {
    TextView label=text(labels[section],11,selected?GOLD:MUTED);label.setGravity(Gravity.CENTER);label.setMaxLines(2);item.addView(label);
    item.setContentDescription(labels[section]+(selected?", выбран":""));item.setSelected(selected);
    item.setOnClickListener(v->selectPage(primaryPage(section)));
+   if(selected)item.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+    @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
+     super.onInitializeAccessibilityNodeInfo(host,info);
+     if(refreshScreen()&&!busy)info.addAction(new AccessibilityNodeInfo.AccessibilityAction(R.id.accessibility_action_refresh,"Обновить данные"));
+    }
+    @Override public boolean performAccessibilityAction(View host,int action,Bundle args){
+     if(action==R.id.accessibility_action_refresh)return bottomNav==bottom&&host.isAttachedToWindow()&&navSection(tab)==section&&manualRefresh();
+     return super.performAccessibilityAction(host,action,args);
+    }
+   });
    bottom.addView(item,new LinearLayout.LayoutParams(0,-2,1));
   }
   root.addView(bottom);render();
@@ -302,10 +351,10 @@ public final class MainActivity extends Activity {
  }
  interface Task{void run()throws Exception;}
  void request(Task task,Runnable done,boolean command){
-  if(busy||token==null)return;busy=true;refresh.setEnabled(false);status.setText(command?"Выполняется запрос…":"Обновление…");
+  if(busy||token==null)return;busy=true;status.setText(command?"Выполняется запрос…":"Обновление…");
   final int g=generation;
-  executor.execute(()->{try{task.run();handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);done.run();});}
-   catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);
+  executor.execute(()->{try{task.run();handler.post(()->{if(g!=generation)return;busy=false;done.run();});}
+   catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Разблокируйте вход.");return;}
     devices=new JSONArray();energy=null;home.clearDetail();weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;sources=new JSONArray();render();if(tab==CAMERAS)status.setVisibility(View.VISIBLE);status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
  }
@@ -508,9 +557,9 @@ public final class MainActivity extends Activity {
  void scanDevices(){
   if(!admin()||busy||token==null)return;
   final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
-  final int g=generation;busy=true;refresh.setEnabled(false);status.setText("Поиск устройств в сети…");
+  final int g=generation;busy=true;status.setText("Поиск устройств в сети…");
   executor.execute(()->{try{out[0]=client.post("/devices/scan",t,new JSONObject());handler.post(()->{
-   if(g!=generation)return;busy=false;refresh.setEnabled(true);
+   if(g!=generation)return;busy=false;
    if(!visible||!admin())return;status.setText("Поиск завершён");
    JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> found=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
    for(int i=0;i<rows.length();i++){JSONObject d=rows.optJSONObject(i);if(d==null)continue;
@@ -518,7 +567,7 @@ public final class MainActivity extends Activity {
    }
    if(found.isEmpty()){new AlertDialog.Builder(this).setTitle("Поиск устройств").setMessage("За 8 секунд не получено объявлений Tuya 3.4/3.5. Устройство может быть в другой сети или не передавать объявления.").setPositiveButton("Добавить вручную",(d,w)->addDevice(null)).setNegativeButton("Закрыть",null).show();return;}
    new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->addDevice(found.get(w))).setNegativeButton("Закрыть",null).show();
-  });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);
+  });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Войдите заново.");return;}
     String message=e instanceof Api.Failure&&((Api.Failure)e).status==404?"Обновите сервер до Core 1.1.27 для поиска устройств.":e instanceof Api.Failure&&((Api.Failure)e).status==409?"Пассивный поиск занят. Повторите позже.":error(e);
     status.setText(message);
@@ -815,7 +864,7 @@ public final class MainActivity extends Activity {
  void cameraVerifyRequest(String name,JSONObject body,Api client,String auth,int g){
   closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));TextView info=text("Основной и дополнительный потоки: проверка…",15,TEXT);panel.addView(info);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name).setView(panel).setNegativeButton("Закрыть",null).create();cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
-  busy=true;refresh.setEnabled(false);
+  busy=true;
   executor.execute(()->{
    String result;int code=0;
    try{
@@ -826,7 +875,7 @@ public final class MainActivity extends Activity {
    catch(Exception e){result="Проверка не подтверждена. Проверьте связь с сервером.";}
    finally{body.remove("username");body.remove("password");body.remove("main_path");body.remove("sub_path");}
    final String message=result;final int errorCode=code;
-   handler.post(()->{if(g!=generation)return;busy=false;refresh.setEnabled(true);if(errorCode==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(cameraDialog==dialog&&visible&&admin()&&cameraPage())info.setText(message);});
+   handler.post(()->{if(g!=generation)return;busy=false;if(errorCode==401){closeCameraDialog();entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(cameraDialog==dialog&&visible&&admin()&&cameraPage())info.setText(message);});
   });
  }
  String cameraVerifySummary(String title,JSONObject row){
