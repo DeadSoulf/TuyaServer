@@ -99,7 +99,7 @@ pub(super) async fn personal_get(State(app):State<Shared>,h:HeaderMap)->ApiResul
     }).await
 }
 pub(super) async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<PersonalSave>)->ApiResult{
-    mutate(app,h,false,move|app,c,u|personal_write(app,c,u,b)).await
+    mutate_preferences(app,h,move|app,c,u|personal_write(app,c,u,b)).await
 }
 
 

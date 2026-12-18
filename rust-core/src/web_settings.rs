@@ -28,6 +28,7 @@ fn account_write_guard(app:&App)->std::result::Result<Option<std::sync::MutexGua
 }
 enum WriteKind{Immediate,Camera,Account}
 pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,WriteKind::Immediate,f).await}
+pub(super) async fn mutate_preferences(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,false,WriteKind::Account,f).await}
 pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,true,WriteKind::Camera,f).await}
 async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,kind:WriteKind,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{

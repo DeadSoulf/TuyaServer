@@ -116,7 +116,7 @@ macro_rules! change{($name:ident,$ty:ty,$is_admin:expr,$f:expr)=>{
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Test{scenario_id:i64,button:u64,event:String,request_id:Option<String>}
 change!(device_add,web::registry::Device,true,|app,c,_,b|web::registry::save_device(app,c,b,true));
 change!(order_save,w::Order,true,w::order_write);
-change!(prefs_save,w::PersonalSave,false,w::personal_write);
+async fn prefs_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<w::PersonalSave>)->ApiResult{mutate_with_guard(app,h,false,true,move|a,c,u|w::personal_write(a,c,u,b)).await}
 change!(site_save,w::SiteSave,true,w::site_write);
 change!(site_remove,w::SiteDelete,true,|_,c,_,b|w::site_delete(c,b));
 change!(label,admin::Label,true,|_,c,_,b|Ok(Json(admin::label_write(c,b).map_err(invalid)?)));
