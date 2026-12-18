@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
  final ExecutorService videoMetadata=Executors.newSingleThreadExecutor();
  Future<?> cameraStatsTask;
  final Handler handler=new Handler(Looper.getMainLooper());
- Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,needsUnlock=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
+ Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
@@ -227,9 +227,9 @@ public final class MainActivity extends Activity {
   super.onConfigurationChanged(config);
   if(token!=null&&content!=null)render();
  }
- @Override protected void onResume(){super.onResume();if(needsUnlock){needsUnlock=false;recreate();return;}visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){cameraWall.clear();closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
- @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();if(!isChangingConfigurations()&&(token!=null||busy)){needsUnlock=true;generation++;token=null;busy=false;root.removeAllViews();root.addView(text("TuyaServer · Заблокировано",20,GOLD));}}
+ @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();}
  @Override protected void onDestroy(){cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
