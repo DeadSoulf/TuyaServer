@@ -45,3 +45,34 @@ mod tests {
         assert_eq!(preferred_driver(&d),None);
     }
 }
+
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+/// Non-invasive reachability probe. A reachable RTSP port is NOT proof of decodable video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportProbe { Reachable, Unreachable, InvalidAddress }
+pub fn probe_rtsp_transport(address: &str, port: u16, timeout: Duration) -> TransportProbe {
+    if port == 0 || timeout.is_zero() { return TransportProbe::InvalidAddress; }
+    let addr: std::net::IpAddr = match address.parse() {
+        Ok(ip) => ip,
+        Err(_) => return TransportProbe::InvalidAddress,
+    };
+    match TcpStream::connect_timeout(&SocketAddr::new(addr,port),timeout) {
+        Ok(_) => TransportProbe::Reachable,
+        Err(_) => TransportProbe::Unreachable,
+    }
+}
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    #[test] fn reject_invalid_address_without_network() {
+        assert_eq!(probe_rtsp_transport("bad-address",554,Duration::from_millis(100)),TransportProbe::InvalidAddress);
+        assert_eq!(probe_rtsp_transport("127.0.0.1",0,Duration::from_millis(100)),TransportProbe::InvalidAddress);
+    }
+    #[test] fn local_listener_is_reachable() {
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port=listener.local_addr().unwrap().port();
+        assert_eq!(probe_rtsp_transport("127.0.0.1",port,Duration::from_millis(300)),TransportProbe::Reachable);
+    }
+}
