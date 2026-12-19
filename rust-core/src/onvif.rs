@@ -142,7 +142,8 @@ fn classify(mut rows:Vec<Value>,neighbors:Vec<Value>)->(Vec<Value>,Vec<Value>,Ve
         let model_kind=row["device_kind"].as_str().unwrap_or("");
         let protocol=row["protocol"].as_str().unwrap_or("");
         let evidence=|key:&str|row[key].as_array().is_some_and(|v|!v.is_empty());
-        let class=if model_kind=="intercom_or_access"{"other"}
+        let class=if model_kind=="intercom_or_access" && (evidence("rtsp_open_ports")||evidence("rtsp_ports")||evidence("mjpeg_ports")||matches!(protocol,"onvif"|"rtsp")){"stream_candidate"}
+        else if model_kind=="intercom_or_access"{"other"}
         else if matches!(model_kind,"ipc"|"recorder")||matches!(protocol,"onvif"|"ssdp")||row["ssdp"]==true{"video_device"}
         else if matches!(protocol,"rtsp"|"mjpeg"|"http_camera"|"mdns")||row["mdns"]==true||evidence("rtsp_ports")||evidence("mjpeg_ports")||evidence("http_camera_ports"){"stream_candidate"}
         else{"other"};
