@@ -174,16 +174,22 @@ final class CameraWall {
 
   return card;
  }
+ private int decoderBudget(){
+  android.app.ActivityManager manager=(android.app.ActivityManager)a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+  int memory=manager==null?192:manager.getMemoryClass();
+  // Allocate live decoders according to the app memory class; all other visible tiles use snapshots.
+  return Math.max(2,Math.min(12,memory/40));
+ }
  private void visibleTiles(){
   if(!active()||viewport==null||denied)return;
   if(a.cameraDialog!=null){suspend();a.handler.postDelayed(scan,500);return;}
   // Only tiles at least half visible compete for the bounded decoder budget.
-  int limit=5,used=0;
+  int limit=decoderBudget(),used=0;
   Rect bounds=new Rect();
   for(GridTile tile:liveTiles){
    boolean visible=tile.frame.getGlobalVisibleRect(bounds)&&LivePolicy.visible(bounds.height(),tile.frame.getHeight());
    boolean want=visible&&used<limit;if(want)used++;
-   tile.stream.setWanted(want);
+   tile.stream.setGridMode(visible,want);
   }
   a.handler.postDelayed(scan,500);
  }
