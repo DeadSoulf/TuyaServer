@@ -56,7 +56,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  private Future<?> pending,preview,ahead;
  private byte[] nextClip;
  private Bitmap still;
- private boolean wanted,closed,rendered,started,waiting;
+ private boolean wanted,closed,rendered,started,waiting,previewOnly;
  private int epoch,frameEpoch;
  private long retryAt,nextSnapshot,lastFrame,startedAt;
  private final Runnable deadline=()->failed();
@@ -81,6 +81,14 @@ final class GridStream implements TextureView.SurfaceTextureListener {
   return null;
  }
  void selectQuality(boolean sub){if(closed)return;policy=new LivePolicy(sub,hasSub,HEVC);retryAt=0;rememberFrame();releasePlayer();if(valid())start();}
+ void setGridMode(boolean visible,boolean decode){
+  if(!visible){setWanted(false);return;}
+  if(previewOnly==decode){
+   previewOnly=!decode;
+   if(previewOnly){rememberFrame();releasePlayer();retryAt=0;}
+  }
+  setWanted(true);
+ }
  void setWanted(boolean value){
   if(closed)return;
   if(!value){if(wanted){wanted=false;releasePlayer();clearPreview();clearStill();a.handler.removeCallbacks(tick);label("Ожидание");}return;}
@@ -92,7 +100,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
   if(!rendered&&preview==null&&now>=nextSnapshot)requestFrame();
   if(rendered&&now-lastFrame>LivePolicy.STALL_MS){failed();}
   else if(rendered&&now-startedAt>=(legacyNoise?1800:15000))policy.healthy();
-  if(player==null&&livePlayer==null&&pending==null&&view.isAvailable()&&now>=retryAt)start();
+  if(!previewOnly&&player==null&&livePlayer==null&&pending==null&&view.isAvailable()&&now>=retryAt)start();
   a.handler.postDelayed(tick,400);
  }
  private void clearStill(){cover.setImageDrawable(null);if(still!=null){still.recycle();still=null;}cover.setVisibility(View.VISIBLE);}
@@ -108,7 +116,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
     opts.inJustDecodeBounds=false;opts.inSampleSize=1;while(opts.outWidth/opts.inSampleSize>960||opts.outHeight/opts.inSampleSize>540)opts.inSampleSize*=2;
     bitmap=BitmapFactory.decodeByteArray(data,0,data.length,opts);
     final Bitmap result=bitmap;
-    a.handler.post(()->{if(f!=frameEpoch||!valid()||rendered){if(result!=null)result.recycle();return;}preview=null;if(result!=null){seed(result);label("Кадр получен "+android.text.format.DateFormat.format("HH:mm:ss",System.currentTimeMillis()));}});
+    a.handler.post(()->{if(f!=frameEpoch||!valid()||rendered){if(result!=null)result.recycle();return;}preview=null;if(result!=null){seed(result);label((previewOnly?"Кадр · ":"Кадр получен ")+android.text.format.DateFormat.format("HH:mm:ss",System.currentTimeMillis()));}});
    }catch(Exception e){if(bitmap!=null)bitmap.recycle();a.handler.post(()->{if(f!=frameEpoch||!valid())return;preview=null;if(isDenied(e))deny();});}
    finally{VideoWindow.wipe(data);}
   });
