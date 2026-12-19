@@ -129,7 +129,7 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build().map_err(internal)?;
  let end=Instant::now()+Duration::from_secs(25);
- if row.name.eq_ignore_ascii_case("DS-2DE2C400MWG-E")&&expected.as_str().eq_ignore_ascii_case("/Streaming/Channels/101"){
+ if std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()==Some(row.id.as_str()) && expected.eq_ignore_ascii_case("/Streaming/Channels/101") {
   let _serial=app.camera_write_guard()?;let _camera_lock=super::LOCK.try_lock().map_err(|_|super::conflict())?;
   if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
   let current=super::get_row(db,&b.id).map_err(internal)?.ok_or_else(super::conflict)?;
