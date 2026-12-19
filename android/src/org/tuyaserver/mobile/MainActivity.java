@@ -1,4 +1,100 @@
-mary");}catch(Exception ignored){}
+package org.tuyaserver.mobile;
+import android.app.*;
+import android.os.*;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.Editable;
+import android.content.res.ColorStateList;
+import android.net.Uri;
+import android.view.*;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.*;
+import org.json.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.text.NumberFormat;
+
+public final class MainActivity extends Activity {
+ static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
+ final ExecutorService executor=Executors.newSingleThreadExecutor();
+ final ExecutorService videoMetadata=Executors.newSingleThreadExecutor();
+ Future<?> cameraStatsTask;
+ final Handler handler=new Handler(Looper.getMainLooper());
+ Api api;NoiseStore noiseStore;String token;String user="",role="";boolean busy=false,visible=false,mobileControl=false,owner=false;LoginVault vault;final UnlockMethods unlockMethods=new UnlockMethods(this);final AuthScreens authScreens=new AuthScreens(this);
+ static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
+ static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
+ final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
+ JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;MapCanvas mapView;
+ ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
+ boolean admin(){return "admin".equals(role);}
+ boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
+ JSONArray arr(JSONObject data,String key){JSONArray a=data==null?null:data.optJSONArray(key);return a==null?new JSONArray():a;}
+ JSONObject obj(JSONObject data,String key){JSONObject o=data==null?null:data.optJSONObject(key);return o==null?new JSONObject():o;}
+
+ int generation=0,tab=0;boolean updateBusy=false;final UpdateScreen updateScreen=new UpdateScreen(this);final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();LinearLayout root,content,bottomNav;TextView status;
+ JSONArray devices=new JSONArray(),sources=new JSONArray();JSONObject energy;
+ TextView alertSummaryView;boolean alertPolling=false;
+ final EventReplayCursor[] eventCursor={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};String eventAccount="";
+ final EventReplayCursor[] catchup={new EventReplayCursor(),new EventReplayCursor(),new EventReplayCursor()};
+ String catchupAccount="";
+ void resetEventCursor(){for(int i=0;i<eventCursor.length;i++)eventCursor[i]=new EventReplayCursor();eventAccount="";}
+ void resetCatchup(){for(int i=0;i<catchup.length;i++)catchup[i]=new EventReplayCursor();catchupAccount="";}
+ boolean integer(Object value){return value instanceof Integer||value instanceof Long;}
+ boolean acceptStream(EventReplayCursor cursor,JSONObject stream){
+  if(stream==null||!integer(stream.opt("next"))||!integer(stream.opt("high"))||!(stream.opt("more") instanceof Boolean)||!(stream.opt("gap") instanceof Boolean)||!(stream.opt("reset") instanceof Boolean))return false;
+  JSONArray items=stream.optJSONArray("items");if(items==null||items.length()>50)return false;
+  long[] ids=new long[items.length()];
+  for(int j=0;j<ids.length;j++){JSONObject item=items.optJSONObject(j);if(item==null||!integer(item.opt("id")))return false;ids[j]=item.optLong("id",-1);}
+  return cursor.accept(stream.optLong("next",-1),stream.optLong("high",-1),stream.optBoolean("more"),stream.optBoolean("gap"),stream.optBoolean("reset"),ids);
+ }
+ boolean applyCatchup(JSONObject feed){
+  if(feed==null||feed.optInt("contract_version")!=1)return false;
+  boolean more=false;
+  String[] keys={"alert","compound","zigbee"};
+  for(int i=0;i<keys.length;i++){
+   JSONObject stream=feed.optJSONObject(keys[i]);
+   if(acceptStream(catchup[i],stream))more|=stream.optBoolean("more");
+  }
+  return more;
+ }
+
+ void replayEvents(boolean reset){
+  if(!admin()||token==null||busy)return;
+  String account=api.base+"\n"+user;
+  if(reset||!account.equals(eventAccount)){resetEventCursor();eventAccount=account;}
+  final int g=generation;final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
+  String path="/event-feed?alert="+eventCursor[0].next+"&compound="+eventCursor[1].next+"&zigbee="+eventCursor[2].next;
+  request(()->out[0]=client.get(path,t),()->{
+   if(!visible||!admin()||g!=generation||!Objects.equals(token,t)||!account.equals(eventAccount))return;
+   StringBuilder message=new StringBuilder();boolean more=false,gap=false,rewind=false,invalid=false;
+   if(out[0]==null||out[0].optInt("contract_version")!=1)return;
+   String[] keys={"alert","compound","zigbee"},labels={"Уведомления","Составные правила","Zigbee: диагностика"};
+   for(int i=0;i<keys.length;i++){
+    JSONObject stream=out[0].optJSONObject(keys[i]);if(!acceptStream(eventCursor[i],stream)){invalid=true;continue;}
+    more|=stream.optBoolean("more");gap|=eventCursor[i].gap;rewind|=stream.optBoolean("reset");
+    JSONArray items=arr(stream,"items");for(int j=0;j<items.length();j++){JSONObject item=items.optJSONObject(j);if(item!=null)message.append(labels[i]).append(" · ").append(item.optString("kind")).append(" · ").append(item.optString("message")).append('\n');}
+   }
+   if(message.length()==0)message.append("Нет новых записей.\n");
+   if(rewind)message.append("Курсор сброшен сервером; повторите чтение.\n");
+   if(invalid)message.append("Не удалось проверить часть истории; повторите чтение.\n");
+   if(gap)message.append("Часть истории недоступна после ротации.\n");
+   if(more)message.append("Есть следующие записи.");
+   new AlertDialog.Builder(this).setTitle("Сохранённая история событий").setMessage(message.toString()).setPositiveButton("Закрыть",null).show();
+  },false);
+ }
+
+ // Uses the existing unlocked session, never persists a token or polls after onStop.
+ final Runnable alertPoll=new Runnable(){public void run(){
+  if(visible&&token!=null&&admin()&&!busy&&!alertPolling){
+   final int g=generation;final Api client=api;final String t=token;alertPolling=true;
+   String account=api.base+"\n"+user;if(!account.equals(catchupAccount)){resetCatchup();catchupAccount=account;}
+   final String path="/event-feed?alert="+catchup[0].next+"&compound="+catchup[1].next+"&zigbee="+catchup[2].next;
+   executor.execute(()->{
+    JSONObject feed=null,summary=null;
+    try{feed=client.get(path,t);summary=feed.optJSONObject("summary");}catch(Exception ignored){}
     if(summary==null)try{summary=client.get("/alerts/summary",t);}catch(Exception ignored){}
     final JSONObject result=summary,history=feed;
     handler.post(()->{alertPolling=false;if(!visible||g!=generation||!Objects.equals(token,t)||!admin()||alertSummaryView==null)return;
@@ -713,35 +809,7 @@ mary");}catch(Exception ignored){}
  }
  void renderDiscoveryGroup(LinearLayout panel,ArrayList<JSONObject> rows){
   panel.removeAllViews();if(rows.isEmpty())caption(panel,"Нет устройств в этой категории.");
-  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));if("added".equals(item.optString("registry_status")))panel.addView(text(cameraRegistryLabel(item),14,0xff21844a));else if(!"arp_cache".equals(item.optString("source"))&&item.optString("address").matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))panel.addView(button("Добавить камеру · "+item.optString("address"),()->cameraAddDiscovered(item)));else panel.addView(text(cameraRegistryLabel(item),14,TEXT));}
- }
- void cameraAddDiscovered(JSONObject item){
-  if(busy||!admin()||token==null||!visible||!cameraPage())return;
-  String ip=item.optString("address");if(!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return;
-  closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
-  caption(panel,"Адрес: "+ip+" · Укажите путь RTSP камеры. Для Hikvision часто /Streaming/Channels/101.");
-  EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setText(item.optString("model","Камера "+ip));panel.addView(name);
-  EditText port=new EditText(this);port.setSingleLine(true);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setHint("RTSP-порт");port.setText("554");panel.addView(port);
-  EditText path=new EditText(this);path.setSingleLine(true);path.setHint("Основной RTSP-путь");path.setText("/Streaming/Channels/101");panel.addView(path);
-  EditText sub=new EditText(this);sub.setSingleLine(true);sub.setHint("Дополнительный путь (необязательно)");panel.addView(sub);
-  EditText login=new EditText(this);login.setSingleLine(true);login.setHint("Логин камеры");login.setSaveEnabled(false);panel.addView(login);
-  EditText password=new EditText(this);password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль камеры");password.setSaveEnabled(false);panel.addView(password);
-  TextView info=text("После сохранения камера появится в реестре. Видеопоток можно проверить отдельно.",14,MUTED);panel.addView(info);
-  ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить камеру").setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-  cameraDialog=dialog;final int g=generation;
-  dialog.setOnDismissListener(x->{password.setText("");login.setText("");if(cameraDialog==dialog)cameraDialog=null;});
-  dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-   if(busy||cameraDialog!=dialog||g!=generation||!visible||!admin()||token==null)return;
-   String title=name.getText().toString().trim(),main=path.getText().toString().trim(),extra=sub.getText().toString().trim();
-   int n;try{n=Integer.parseInt(port.getText().toString().trim());}catch(Exception e){n=0;}
-   if(title.isEmpty()||n<1||n>65535||!main.startsWith("/")||main.startsWith("//")||(!extra.isEmpty()&&(!extra.startsWith("/")||extra.startsWith("//")))){info.setText("Проверьте название, порт и RTSP-пути.");return;}
-   JSONObject body=new JSONObject();try{body.put("id","");body.put("revision",0);body.put("name",title);body.put("address",ip);body.put("port",n);body.put("main_path",main);body.put("sub_path",extra);body.put("username",login.getText().toString());body.put("password",password.getText().toString());body.put("enabled",true);body.put("mode","off");body.put("days",7);body.put("transport","rtsp_tcp");}catch(Exception e){info.setText("Не удалось подготовить параметры.");return;}
-   final Api client=api;final String auth=token;busy=true;info.setText("Сохранение…");
-   executor.execute(()->{String message;boolean ok=false;try{JSONObject result=client.post("/cameras",auth,body);ok=result.optString("id").startsWith("cam_");message=ok?"Камера сохранена.":"Сервер не подтвердил сохранение.";}catch(Exception e){message="Не удалось добавить камеру. Проверьте параметры и доступ к серверу.";}finally{body.remove("password");body.remove("username");}
-    final boolean success=ok;final String result=message;handler.post(()->{busy=false;if(g!=generation)return;if(cameraDialog==dialog&&visible){info.setText(result);if(success){dialog.dismiss();load();}}});});
-  }));
-  dialog.show();
+  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));panel.addView(text(cameraRegistryLabel(item),14,"added".equals(item.optString("registry_status"))?0xff21844a:TEXT));}
  }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
