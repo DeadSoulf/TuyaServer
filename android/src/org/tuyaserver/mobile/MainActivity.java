@@ -809,7 +809,35 @@ public final class MainActivity extends Activity {
  }
  void renderDiscoveryGroup(LinearLayout panel,ArrayList<JSONObject> rows){
   panel.removeAllViews();if(rows.isEmpty())caption(panel,"Нет устройств в этой категории.");
-  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));panel.addView(text(cameraRegistryLabel(item),14,"added".equals(item.optString("registry_status"))?0xff21844a:TEXT));}
+  for(JSONObject item:rows){String label="arp_cache".equals(item.optString("source"))?"MAC "+item.optString("mac")+" · тип и связь не подтверждены":cameraDiscoveryLabel(item);panel.addView(text(item.optString("address")+" · "+label,14,MUTED));if("added".equals(item.optString("registry_status")))panel.addView(text(cameraRegistryLabel(item),14,0xff21844a));else if(!"arp_cache".equals(item.optString("source"))&&item.optString("address").matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))panel.addView(button("Добавить камеру · "+item.optString("address"),()->cameraAddDiscovered(item)));else panel.addView(text(cameraRegistryLabel(item),14,TEXT));}
+ }
+ void cameraAddDiscovered(JSONObject item){
+  if(busy||!admin()||token==null||!visible||!cameraPage())return;
+  String ip=item.optString("address");if(!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return;
+  closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
+  caption(panel,"Адрес: "+ip+" · Укажите путь RTSP камеры. Для Hikvision часто /Streaming/Channels/101.");
+  EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setText(item.optString("model","Камера "+ip));panel.addView(name);
+  EditText port=new EditText(this);port.setSingleLine(true);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setHint("RTSP-порт");port.setText("554");panel.addView(port);
+  EditText path=new EditText(this);path.setSingleLine(true);path.setHint("Основной RTSP-путь");path.setText("/Streaming/Channels/101");panel.addView(path);
+  EditText sub=new EditText(this);sub.setSingleLine(true);sub.setHint("Дополнительный путь (необязательно)");panel.addView(sub);
+  EditText login=new EditText(this);login.setSingleLine(true);login.setHint("Логин камеры");login.setSaveEnabled(false);panel.addView(login);
+  EditText password=new EditText(this);password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль камеры");password.setSaveEnabled(false);panel.addView(password);
+  TextView info=text("После сохранения камера появится в реестре. Видеопоток можно проверить отдельно.",14,MUTED);panel.addView(info);
+  ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить камеру").setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+  cameraDialog=dialog;final int g=generation;
+  dialog.setOnDismissListener(x->{password.setText("");login.setText("");if(cameraDialog==dialog)cameraDialog=null;});
+  dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   if(busy||cameraDialog!=dialog||g!=generation||!visible||!admin()||token==null)return;
+   String title=name.getText().toString().trim(),main=path.getText().toString().trim(),extra=sub.getText().toString().trim();
+   int n;try{n=Integer.parseInt(port.getText().toString().trim());}catch(Exception e){n=0;}
+   if(title.isEmpty()||n<1||n>65535||!main.startsWith("/")||main.startsWith("//")||(!extra.isEmpty()&&(!extra.startsWith("/")||extra.startsWith("//")))){info.setText("Проверьте название, порт и RTSP-пути.");return;}
+   JSONObject body=new JSONObject();try{body.put("id","");body.put("revision",0);body.put("name",title);body.put("address",ip);body.put("port",n);body.put("main_path",main);body.put("sub_path",extra);body.put("username",login.getText().toString());body.put("password",password.getText().toString());body.put("enabled",true);body.put("mode","off");body.put("days",7);body.put("transport","rtsp_tcp");}catch(Exception e){info.setText("Не удалось подготовить параметры.");return;}
+   final Api client=api;final String auth=token;busy=true;info.setText("Сохранение…");
+   executor.execute(()->{String message;boolean ok=false;try{JSONObject result=client.post("/cameras",auth,body);ok=result.optString("id").startsWith("cam_");message=ok?"Камера сохранена.":"Сервер не подтвердил сохранение.";}catch(Exception e){message="Не удалось добавить камеру. Проверьте параметры и доступ к серверу.";}finally{body.remove("password");body.remove("username");}
+    final boolean success=ok;final String result=message;handler.post(()->{busy=false;if(g!=generation)return;if(cameraDialog==dialog&&visible){info.setText(result);if(success){dialog.dismiss();load();}}});});
+  }));
+  dialog.show();
  }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
