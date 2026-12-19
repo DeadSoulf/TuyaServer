@@ -60,3 +60,6 @@ mod controller_lock;
 
 pub mod bootstrap;
 pub mod camera_migration;
+
+/// Vendor-neutral Video Core v2 (initial driver contract).
+pub mod video_core;
