@@ -40,13 +40,13 @@ async fn cameras_verify_streams(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
  drop(permit);result
 }
 async fn cameras_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,web::cameras::read_in).await}
-async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{mutate_with_guard(app,h,true,1,move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
-async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{mutate_with_guard(app,h,true,1,move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
+async fn cameras_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Save>)->ApiResult{post_header(&h)?;let t=token(&h)?;web::cameras::mutate_and_sync(app,move|a,c|principal(a,c,&t),move|a,c,u|web::cameras::save_in(a,c,u,b)).await}
+async fn cameras_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{post_header(&h)?;let t=token(&h)?;web::cameras::mutate_and_sync(app,move|a,c|principal(a,c,&t),move|a,c,u|web::cameras::archive_in(a,c,u,b)).await}
 async fn cameras_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<web::cameras::Change>)->ApiResult{
  post_header(&h)?;let t=token(&h)?;work(app,move|a,db|{let c=db.connection();web::cameras::apply_in(a,c,b,||Ok(principal(a,c,&t)?.role=="admin"))}).await
 }
 async fn cameras_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Empty>)->ApiResult{
- post_header(&h)?;let t=token(&h)?;work(app,move|a,db|web::cameras::restart_in(a,||Ok(principal(a,db.connection(),&t)?.role=="admin"))).await
+ post_header(&h)?;let t=token(&h)?;work(app,move|a,db|web::cameras::restart_in(a,db.connection(),||Ok(principal(a,db.connection(),&t)?.role=="admin"))).await
 }
 async fn order(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,|_,c,u|w::order_read(c,u)).await}
 async fn prefs(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,false,w::personal_read).await}

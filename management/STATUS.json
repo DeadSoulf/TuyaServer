@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-14",
+  "observed_date": "2026-12-20",
   "source_base": "c54d319f2f9bfe2a69e267e4b278d670acb0e53b",
   "production": {
-    "core": "1.1.52",
-    "noise": "1.1.52",
+    "core": "1.1.59",
+    "noise": "active; version not reverified",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 5,
-    "soak": "1.1.52 installed; observation and physical acceptance pending"
+    "soak": "Core 1.1.59 active, HTTPS health OK, 0 service restarts; sixth camera pending Frigate sync"
   },
   "android": {
-    "published": "0.5.51",
+    "published": "0.5.63",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "not_directly_verified"
+    "installed_version": "0.5.63 (owner confirmed)"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",
@@ -73,7 +73,10 @@
     "18.12: Android client CI 50262017469 build и publish success, подписанный immutable android-v0.5.50 указывает на a5601c1; APK 3265587 байт, GitHub asset SHA-256 e6c9ce48dd3a329e95a8dda6f91e6ec0ab2bb92e8423eedbde20f68c8410f050. Физическая приёмка свайпа, TalkBack и установка на телефон не подтверждены.",
     "18.12: Android 0.5.51 (кандидат): отдельный бренд TuyaServer удалён только с рабочих экранов; заголовок раздела 20sp слева и состояние соединения 13sp справа в общей компактной шапке. При недостатке ширины длинные сообщения и заголовки целиком переносятся на отдельные строки без обрезки. Экран входа и блокировки, камера/toolbar, ошибки, уведомления, навигация и свайп обновления 0.5.50 сохранены. Статические Android map/device/compact header тесты PASS; gradle_retry_test 7/7, git diff --check PASS; независимое security review без блокирующих замечаний. Реальный layout на телефоне, CI и публикация ещё не подтверждены. Core, Noise и рабочие службы не менялись.",
     "18.12: Android client CI 50268798312 build и publish success, подписанный immutable android-v0.5.51 указывает на fc2c4d6; APK 3265587 байт, GitHub asset SHA-256 2c810f35df5736f2e6f4ffec3f2f3fa290004024298eb444de0234b016848443. Внешний вид на физическом телефоне, в том числе крупный шрифт, не проверен.",
-    "18.12: Android 0.5.52 (кандидат): нижнее меню использует общую поверхность карточек с радиусом 16 dp, тонкой обводкой и 6 dp зазором от содержимого; clipToOutline исключает прямоугольные углы. Иконки, подписи, активный цвет, цели нажатия 64 dp, прямые переходы, swipe 0.5.50 и accessibility action сохранены. Статические Android map/device/compact header/rounded nav PASS; gradle_retry_test 7/7, git diff --check PASS. Android CI, подписанная публикация и внешний вид на телефоне пока не подтверждены. Core, Noise и рабочие службы не менялись."
+    "18.12: Android 0.5.52 (кандидат): нижнее меню использует общую поверхность карточек с радиусом 16 dp, тонкой обводкой и 6 dp зазором от содержимого; clipToOutline исключает прямоугольные углы. Иконки, подписи, активный цвет, цели нажатия 64 dp, прямые переходы, swipe 0.5.50 и accessibility action сохранены. Статические Android map/device/compact header/rounded nav PASS; gradle_retry_test 7/7, git diff --check PASS. Android CI, подписанная публикация и внешний вид на телефоне пока не подтверждены. Core, Noise и рабочие службы не менялись.",
+    "20.12, TS-45: владелец подтвердил автоматический перезапуск Frigate после изменения камеры, краткий перерыв видеопотоков и записи допустим. Диагностика: оба H.264 потока шестой панели декодируются; её настройки не переданы в активный Frigate. Подготовлен Core 1.1.60 / Android 0.5.64 с автоматической передачей и запросом перезапуска, состояниями ошибки/повтора; рабочие службы не менялись.",
+    "TS-45: 189/189 исполняемых Rust unit tests PASS, один LAN-тест ignored; mock camera manager и camera path smoke PASS; Android и Web static checks PASS. Новый APK локально не собран из-за отсутствия SDK/JDK; CI и production acceptance ожидаются.",
+    "TS-45: итоговый Core 1.1.60 debug build и camera_manager_smoke с подставным loopback Frigate PASS, проверены Web/Mobile, ошибки передачи/перезапуска, повтор, отсутствие writer-lock при HTTP и отзыв авторизации. Production Frigate не перезапускался."
   ],
   "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
 }

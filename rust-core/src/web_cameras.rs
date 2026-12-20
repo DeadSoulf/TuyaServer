@@ -20,7 +20,13 @@ fn denied()->ApiError{ApiError(StatusCode::FORBIDDEN,"Недостаточно �
 fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились или операция выполняется")}
 fn upstream()->ApiError{ApiError(StatusCode::BAD_GATEWAY,"Frigate не подтвердил изменение. Проверьте настройки и состояние модуля перед повтором.")}
 const OPTIONS:&str="CREATE TABLE IF NOT EXISTS camera_options(id TEXT PRIMARY KEY REFERENCES camera_registry(id),transport TEXT NOT NULL DEFAULT 'rtsp_tcp',detect_objects INTEGER NOT NULL DEFAULT 0)";
+const RESTART_TABLE:&str="CREATE TABLE IF NOT EXISTS camera_frigate_restart(id TEXT PRIMARY KEY REFERENCES camera_registry(id),revision INTEGER NOT NULL)";
 const IDENTITY:&str="CREATE TABLE IF NOT EXISTS camera_identity(id TEXT PRIMARY KEY REFERENCES camera_registry(id),mac TEXT NOT NULL)";
+fn restart_table_exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_frigate_restart')",[],|r|r.get(0))?)}
+fn restart_pending(c:&Connection,id:&str)->Result<bool>{
+ if !restart_table_exists(c)?{return Ok(false)}
+ Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM camera_frigate_restart WHERE id=?1)",[id],|r|r.get(0))?)
+}
 fn identity_exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_identity')",[],|r|r.get(0))?)}
 fn camera_mac(s:&str)->Option<String>{
  let s=s.replace('-',":").to_ascii_lowercase();let parts=s.split(':').collect::<Vec<_>>();
@@ -45,6 +51,7 @@ fn paths_match_transport(t:&str,main:&str,sub:&str)->bool{t.starts_with("rtsp_")
 fn scheme(t:&str)->&str{match t{"http_mjpeg"|"http_flv"=>"http","rtmp"=>"rtmp",_=>"rtsp"}}
 fn preset(t:&str)->&str{match t{"rtsp_udp"=>"preset-rtsp-udp","http_mjpeg"=>"preset-http-mjpeg-generic","http_flv"=>"preset-http-reolink","rtmp"=>"preset-rtmp-generic",_=>"preset-rtsp-generic"}}
 fn id_ok(id:&str)->bool{id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
+fn protected_path(p:&str)->bool{p.is_empty()||p.starts_with("path:")||p.starts_with("onvif:")}
 fn path_ok(p:&str)->bool{p.starts_with('/')&&!p.starts_with("//")&&p.len()<=512&&p.bytes().all(|b|b.is_ascii_alphanumeric()||b"/-_.~?&=+%:,$;".contains(&b))}
 // Auto-discovered paths can contain proprietary embedded credentials. Encrypt the entire
 // path, bind it to the exact camera address/RTSP port, and never project plaintext.
@@ -106,7 +113,7 @@ fn exists(c:&Connection)->Result<bool>{Ok(c.query_row("SELECT EXISTS(SELECT 1 FR
 fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Row>{Ok(Row{id:r.get(0)?,revision:r.get(1)?,name:r.get(2)?,address:r.get(3)?,port:r.get(4)?,main_path:r.get(5)?,sub_path:r.get(6)?,enabled:r.get(7)?,mode:r.get(8)?,days:r.get(9)?,archived:r.get(10)?,saved_revision:r.get(11)?,transport:"rtsp_tcp".into(),detect_objects:false,mac:String::new()})}
 const SELECT:&str="SELECT id,revision,name,address,port,main_path,sub_path,enabled,mode,days,archived,saved_revision FROM camera_registry";
 fn get_row(c:&Connection,id:&str)->Result<Option<Row>>{if !exists(c)?{return Ok(None)}let mut found=c.query_row(&format!("{SELECT} WHERE id=?1"),[id],row).optional()?;if let Some(r)=found.as_mut(){options(c,r)?;}Ok(found)}
-fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"mac":r.mac,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision})}
+fn public(r:&Row)->Value{json!({"id":r.id,"revision":r.revision,"name":r.name,"address":r.address,"port":r.port,"main_path":if r.main_path.is_empty(){""}else{"stored:"},"sub_path":if r.sub_path.is_empty(){""}else{"stored:"},"has_substream":!r.sub_path.is_empty(),"transport":r.transport,"detect_objects":r.detect_objects,"mac":r.mac,"enabled":r.enabled,"mode":r.mode,"days":r.days,"archived":r.archived,"saved_revision":r.saved_revision,"pending":r.revision!=r.saved_revision,"restart_required":false})}
 fn vault(app:&App)->std::result::Result<Vault,ApiError>{Vault::open(&app.db.parent().ok_or_else(invalid)?.join("master.key")).map_err(internal)}
 // Single bounded SQL projection for the list (no per-camera metadata queries
 // and no loading/decrypting raw stream paths). Legacy optional tables can
@@ -116,10 +123,12 @@ fn list(c:&Connection)->ApiResult{
   let has_options=options_exist(c).map_err(internal)?;let has_identity=identity_exists(c).map_err(internal)?;
   let opts=if has_options{"COALESCE(o.transport,'rtsp_tcp'),COALESCE(o.detect_objects,0)"}else{"'rtsp_tcp',0"};
   let mac=if has_identity{"COALESCE(i.mac,'')"}else{"''"};
+  let has_restart=restart_table_exists(c).map_err(internal)?;
+  let restart=if has_restart{"EXISTS(SELECT 1 FROM camera_frigate_restart f WHERE f.id=r.id)"}else{"0"};
   let joins=format!("{}{}",if has_options{" LEFT JOIN camera_options o ON o.id=r.id"}else{""},if has_identity{" LEFT JOIN camera_identity i ON i.id=r.id"}else{""});
-  let sql=format!("SELECT r.id,r.revision,r.name,r.address,r.port,CASE WHEN r.main_path<>'' THEN 'stored:' ELSE '' END,CASE WHEN r.sub_path<>'' THEN 'stored:' ELSE '' END,r.enabled,r.mode,r.days,r.archived,r.saved_revision,{opts},{mac} FROM camera_registry r{joins} ORDER BY r.archived,r.name,r.id LIMIT 128");
+  let sql=format!("SELECT r.id,r.revision,r.name,r.address,r.port,CASE WHEN r.main_path<>'' THEN 'stored:' ELSE '' END,CASE WHEN r.sub_path<>'' THEN 'stored:' ELSE '' END,r.enabled,r.mode,r.days,r.archived,r.saved_revision,{opts},{mac},{restart} FROM camera_registry r{joins} ORDER BY r.archived,r.name,r.id LIMIT 128");
   let mut q=c.prepare(&sql).map_err(internal)?;
-  for r in q.query_map([],|x|{let mut r=row(x)?;r.transport=x.get(12)?;r.detect_objects=x.get(13)?;r.mac=x.get(14)?;Ok(r)}).map_err(internal)?{rows.push(public(&r.map_err(internal)?));}
+  for r in q.query_map([],|x|{let mut r=row(x)?;r.transport=x.get(12)?;r.detect_objects=x.get(13)?;r.mac=x.get(14)?;Ok((r,x.get::<_,bool>(15)?))}).map_err(internal)?{let (r,restart)=r.map_err(internal)?;let mut value=public(&r);value["restart_required"]=json!(restart&&r.revision==r.saved_revision);rows.push(value);}
  }
  Ok(Json(json!({"cameras":rows})))
 }
@@ -190,7 +199,7 @@ pub(in crate::http) fn read_in(app:&App,c:&Connection,u:&crate::auth::PublicAcco
 }
 fn new_id()->std::result::Result<String,ApiError>{let mut b=[0u8;16];getrandom::getrandom(&mut b).map_err(internal)?;Ok(format!("cam_{}",hex::encode(b)))}
 pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,mut b:Save)->ApiResult{
- if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+ if !app.production{return Err(denied())}
  let nets=super::registry::networks().map_err(|_|invalid())?;
  let name=b.name.trim();if name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!address_ok(&b.address,&nets)||b.port==0||!matches!(b.mode.as_str(),"off"|"continuous"|"motion")||!(1..=365).contains(&b.days)||b.revision<0{return Err(invalid())}
  c.execute_batch(TABLE).map_err(internal)?;
@@ -219,9 +228,23 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  };
  let mac=match b.mac.take(){Some(s) if s.is_empty()=>String::new(),Some(s)=>camera_mac(&s).ok_or_else(invalid)?,
  None=>old.as_ref().filter(|r|r.address==b.address).map(|r|r.mac.clone()).unwrap_or_default()};
+ // Compare the clear path values, not randomized encrypted tokens. A no-op save
+ // still goes through post-commit synchronization, so legacy pending rows recover.
+ let same_path=|old:&str,new:&str|->bool{
+  if old.is_empty()||new.is_empty(){return old==new}
+  resolve_path_with_vault(&path_vault,&b.address,b.port,old).ok().zip(resolve_path_with_vault(&path_vault,&b.address,b.port,new).ok()).is_some_and(|(a,b)|a.as_str()==b.as_str())
+ };
+ let same_main=old.as_ref().is_some_and(|r|r.address==b.address&&r.port==b.port&&same_path(&r.main_path,&main_path));
+ if let Some(r)=&old{
+  if !r.archived&&protected_path(&r.main_path)&&protected_path(&r.sub_path)&&same_main&&same_path(&r.sub_path,&sub_path)&&r.name==name&&r.transport==transport&&r.detect_objects==detect&&r.mac==mac&&r.enabled==b.enabled&&r.mode==b.mode&&r.days==b.days{
+   let prior:Vec<u8>=c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&id],|x|x.get(0)).map_err(internal)?;
+   let a=path_vault.camera_secret(&prior).map_err(internal)?;let z=path_vault.camera_secret(&token).map_err(internal)?;
+   if a.as_slice()==z.as_slice(){return Ok(Json(public(r)))}
+  }
+ }
  let rev=b.revision.checked_add(1).ok_or_else(invalid)?;
  c.execute("INSERT INTO camera_registry(id,revision,name,address,port,main_path,sub_path,secret,enabled,mode,days,archived) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,address=excluded.address,port=excluded.port,main_path=excluded.main_path,sub_path=excluded.sub_path,secret=excluded.secret,enabled=excluded.enabled,mode=excluded.mode,days=excluded.days,archived=0",params![id,rev,name,b.address,b.port,main_path,sub_path,token,b.enabled,b.mode,b.days]).map_err(internal)?;
- if old.as_ref().is_some_and(|r|r.address!=b.address||r.port!=b.port||r.transport!=transport||b.main_path!="stored:"){
+ if old.as_ref().is_some_and(|r|r.address!=b.address||r.port!=b.port||r.transport!=transport||!same_main){
   if detection_settings(c,&id)?.is_some(){c.execute("UPDATE camera_detection SET settings=?2 WHERE id=?1",params![id,serde_json::to_string(&DetectionSettings::default()).map_err(internal)?]).map_err(internal)?;}
  }
  c.execute_batch(OPTIONS).map_err(internal)?;
@@ -232,8 +255,10 @@ pub(in crate::http) fn save_in(app:&App,c:&Connection,_:&crate::auth::PublicAcco
  Ok(Json(public(&get_row(c,&id).map_err(internal)?.ok_or_else(conflict)?)))
 }
 pub(in crate::http) fn archive_in(app:&App,c:&Connection,_:&crate::auth::PublicAccount,b:Change)->ApiResult{
- if !app.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+ if !app.production{return Err(denied())}
  if !id_ok(&b.id){return Err(invalid())}let r=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if r.revision!=b.revision{return Err(conflict())}
+ if r.archived&&!r.enabled{return Ok(Json(public(&r)))}
+ r.revision.checked_add(1).ok_or_else(invalid)?;
  c.execute("UPDATE camera_registry SET archived=1,enabled=0,revision=revision+1 WHERE id=?1",[&b.id]).map_err(internal)?;
  Ok(Json(public(&get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?)))
 }
@@ -254,14 +279,16 @@ async fn web_detection(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(
 }
 async fn web_detection_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<DetectionChange>)->ApiResult{
  super::settings::mutate_camera(app,h,move|a,c,_|{
-  if !a.production{return Err(denied())}let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+  if !a.production{return Err(denied())}
   if !id_ok(&b.id)||!b.settings.valid(){return Err(invalid())}
   let r=get_row(c,&b.id).map_err(internal)?.filter(|r|!r.archived&&r.revision==b.revision).ok_or_else(conflict)?;
+  let existing=detection_settings(c,&b.id)?;
+  if existing.as_ref().is_some_and(|x|serde_json::to_value(x).ok()==serde_json::to_value(&b.settings).ok()){return Ok(Json(json!({"id":b.id,"revision":r.revision,"pending":r.revision!=r.saved_revision})))}
   let revision=r.revision.checked_add(1).ok_or_else(invalid)?;
   c.execute_batch(DETECTION_TABLE).map_err(internal)?;
   c.execute("INSERT INTO camera_detection VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET settings=excluded.settings",params![b.id,serde_json::to_string(&b.settings).map_err(internal)?]).map_err(internal)?;
   c.execute("UPDATE camera_registry SET revision=?2 WHERE id=?1",params![b.id,revision]).map_err(internal)?;
-  Ok(Json(json!({"revision":revision,"pending":true})))
+  Ok(Json(json!({"id":b.id,"revision":revision,"pending":true})))
  }).await
 }
 fn config(r:&Row,s:&Secret)->Value{
@@ -294,7 +321,7 @@ fn config(r:&Row,s:&Secret)->Value{
 fn client()->std::result::Result<(reqwest::blocking::Client,u16),ApiError>{
  let _=rustls::crypto::ring::default_provider().install_default();
  let port=std::env::var("TUYA_FRIGATE_PORT").ok().and_then(|s|s.parse::<u16>().ok()).filter(|p|*p>=1024).ok_or_else(upstream)?;
- let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(15)).build().map_err(|_|upstream())?;
+ let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(7)).build().map_err(|_|upstream())?;
  Ok((c,port))
 }
 fn response(r:reqwest::blocking::Response)->std::result::Result<Value,ApiError>{
@@ -303,47 +330,135 @@ fn response(r:reqwest::blocking::Response)->std::result::Result<Value,ApiError>{
  if bytes.len()>65536{return Err(upstream())}serde_json::from_slice(&bytes).map_err(|_|upstream())
 }
 fn archive_ready()->bool{let p=std::path::Path::new("/mnt/video-archive");let Ok(a)=std::fs::metadata(p)else{return false};let Ok(b)=std::fs::metadata("/")else{return false};a.dev()!=b.dev()&&p.join("frigate").is_dir()}
-pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+// These write-side helpers are called only under LOCK. No SQLite writer or
+// controller guard is held over the loopback HTTP calls.
+fn sync_authorized(app:&App,authorized:&impl Fn()->std::result::Result<bool,ApiError>)->std::result::Result<(),ApiError>{
  if !app.production||!app.admin_write||!app.writes_allowed()||!authorized()?{return Err(denied())}
- let _lock=LOCK.try_lock().map_err(|_|conflict())?;
- if !id_ok(&b.id)||!archive_ready(){return Err(invalid())}
- let mut row=get_row(c,&b.id).map_err(internal)?.ok_or_else(conflict)?;if row.revision!=b.revision{return Err(conflict())}
+ Ok(())
+}
+fn current_row(c:&Connection,b:&Change)->std::result::Result<Row,ApiError>{
+ if !id_ok(&b.id){return Err(invalid())}
+ get_row(c,&b.id).map_err(internal)?.filter(|r|r.revision==b.revision).ok_or_else(conflict)
+}
+fn mark_transferred(app:&App,row:&Row)->std::result::Result<(),ApiError>{
+ let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+ let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+ tx.execute_batch(RESTART_TABLE).map_err(internal)?;
+ if tx.execute("UPDATE camera_registry SET saved_revision=?2 WHERE id=?1 AND revision=?2",params![row.id,row.revision]).map_err(internal)?!=1{return Err(conflict())}
+ tx.execute("INSERT INTO camera_frigate_restart(id,revision) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",params![row.id,row.revision]).map_err(internal)?;
+ tx.commit().map_err(internal)
+}
+fn transfer_locked(app:&App,c:&Connection,b:&Change,authorized:&impl Fn()->std::result::Result<bool,ApiError>)->std::result::Result<(),ApiError>{
+ sync_authorized(app,authorized)?;
+ if !archive_ready(){return Err(invalid())}
+ let mut row=current_row(c,b)?;
+ if row.saved_revision==row.revision{return Ok(())}
  let nets=super::registry::networks().map_err(|_|invalid())?;
  if !address_ok(&row.address,&nets)||row.port==0||!transport_ok(&row.transport){return Err(invalid())}
- row.main_path=resolve_path(app,&row.address,row.port,&row.main_path)?.to_string();if !row.sub_path.is_empty(){row.sub_path=resolve_path(app,&row.address,row.port,&row.sub_path)?.to_string();}
+ row.main_path=resolve_path(app,&row.address,row.port,&row.main_path)?.to_string();
+ if !row.sub_path.is_empty(){row.sub_path=resolve_path(app,&row.address,row.port,&row.sub_path)?.to_string();}
  let token:Vec<u8>=c.query_row("SELECT secret FROM camera_registry WHERE id=?1",[&row.id],|r|r.get(0)).map_err(internal)?;
  let raw=vault(app)?.camera_secret(&token).map_err(internal)?;let s:Secret=serde_json::from_slice(&raw).map_err(internal)?;if !credentials(&s){return Err(invalid())}
  let (client,port)=client()?;
- let ver=client.get(format!("http://127.0.0.1:{port}/api/version")).send().map_err(|_|upstream())?;
+ let ver=client.get(format!("http://127.0.0.1:{port}/api/version")).timeout(Duration::from_secs(4)).send().map_err(|_|upstream())?;
  if !ver.status().is_success(){return Err(upstream())}
  let mut version=String::new();ver.take(128).read_to_string(&mut version).map_err(|_|upstream())?;
  if !version.trim_matches(|c:char|c=='"'||c.is_whitespace()).starts_with("0.18.4"){return Err(upstream())}
- if !authorized()?{return Err(denied())}
  // Serialize only a fixed per-camera projection; never forward arbitrary YAML or URLs.
  let mut body=config(&row,&s);if let Some(settings)=detection_settings(c,&row.id)?{settings.project(&mut body["config_data"]["cameras"][&row.id],&row.id)}let encoded=zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(internal)?);
  use zeroize::Zeroize;
  if let Some(inputs)=body["config_data"]["cameras"][&row.id]["ffmpeg"]["inputs"].as_array_mut(){for input in inputs{if let Value::String(mut p)=std::mem::take(&mut input["path"]){p.zeroize();}}}
  if let Some(streams)=body["config_data"]["go2rtc"]["streams"].as_object_mut(){for stream in streams.values_mut(){if let Some(items)=stream.as_array_mut(){for x in items{if let Value::String(mut p)=std::mem::take(x){p.zeroize();}}}}}
+ sync_authorized(app,authorized)?;
  let result=response(client.put(format!("http://127.0.0.1:{port}/api/config/set")).header("Content-Type","application/json").body(encoded.to_vec()).send().map_err(|_|upstream())?)?;
  if result["success"]!=true{return Err(upstream())}
- let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
- cache.writer().execute("UPDATE camera_registry SET saved_revision=?2 WHERE id=?1 AND revision=?2",params![row.id,row.revision]).map_err(internal)?;
- if !authorized()?{return Err(denied())}
- Ok(Json(json!({"saved":true,"restart_required":true,"id":row.id,"revision":row.revision})))
+ // Once acknowledged, record this fact regardless of subsequent session revocation;
+ // the restart will still require fresh authorization. On failure, a later retry is safe.
+ mark_transferred(app,&row)
 }
-pub(in crate::http) fn restart_in(app:&App,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
- if !app.production||!app.admin_write||!app.writes_allowed()||!authorized()?{return Err(denied())}
+fn restart_locked(app:&App,c:&Connection,authorized:&impl Fn()->std::result::Result<bool,ApiError>)->std::result::Result<(),ApiError>{
+ sync_authorized(app,authorized)?;
+ if !archive_ready(){return Err(invalid())}
+ let (client,port)=client()?;
+ sync_authorized(app,authorized)?;
+ let r=client.post(format!("http://127.0.0.1:{port}/api/restart")).timeout(Duration::from_secs(4)).send().map_err(|_|upstream())?;
+ if response(r)?["success"]!=true{return Err(upstream())}
+ // The request was acknowledged, not necessarily completed. LOCK serializes
+ // transfers/restarts; no later revision can be inserted while clearing markers.
+ if restart_table_exists(c).map_err(internal)?{
+  let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+  cache.writer().execute("DELETE FROM camera_frigate_restart",[]).map_err(internal)?;
+ }
+ Ok(())
+}
+fn sync_revision_locked(app:&App,c:&Connection,b:&Change,authorized:&impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+ sync_authorized(app,authorized)?;
+ let row=current_row(c,b)?;
+ let mut error=None;
+ if row.saved_revision!=row.revision{
+  if let Err(e)=transfer_locked(app,c,b,authorized){
+   if matches!(e.0,StatusCode::UNAUTHORIZED|StatusCode::FORBIDDEN){return Err(e)}
+   error=Some("Настройки сохранены в TuyaServer. Frigate не подтвердил передачу; повторите синхронизацию.");
+  }
+ }
+ let row=current_row(c,b)?;
+ let pending=row.saved_revision!=row.revision;
+ let mut restart_requested=false;
+ if !pending&&restart_pending(c,&b.id).map_err(internal)?&&error.is_none(){
+  match restart_locked(app,c,authorized){
+   Ok(())=>restart_requested=true,
+   Err(e) if matches!(e.0,StatusCode::UNAUTHORIZED|StatusCode::FORBIDDEN)=>return Err(e),
+   Err(_)=>error=Some("Настройки переданы Frigate, но запрос перезапуска не подтверждён; повторите синхронизацию.")
+  }
+ }
+ sync_authorized(app,authorized)?;
+ let row=current_row(c,b)?;
+ let pending=row.saved_revision!=row.revision;
+ let restart_required=!pending&&restart_pending(c,&b.id).map_err(internal)?;
+ Ok(Json(json!({"id":row.id,"revision":row.revision,"saved_revision":row.saved_revision,"saved":!pending,"pending":pending,"restart_required":restart_required,"restart_requested":restart_requested,"sync_error":error})))
+}
+pub(in crate::http) async fn mutate_and_sync(
+ app:Shared, authenticate:impl Fn(&App,&Connection)->std::result::Result<crate::auth::PublicAccount,ApiError>+Send+'static,
+ mutate:impl FnOnce(&App,&Connection,&crate::auth::PublicAccount)->ApiResult+Send+'static
+)->ApiResult{
+ work(app,move|app,db|{
+  let c=db.connection();
+  let actor=authenticate(app,c)?;
+  if actor.role!="admin"||!app.production||!app.admin_write||!app.writes_allowed(){return Err(denied())}
+  let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+  let mut result={
+   let _serial=app.camera_write_guard()?;
+   let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
+   let tx=cache.writer().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(internal)?;
+   let actor_now=authenticate(app,&tx)?;
+   if actor_now!=actor||actor_now.role!="admin"{return Err(denied())}
+   let result=mutate(app,&tx,&actor_now)?;
+   tx.commit().map_err(internal)?;
+   result.0
+  };
+  let b=Change{id:result["id"].as_str().ok_or_else(invalid)?.to_owned(),revision:result["revision"].as_i64().ok_or_else(invalid)?};
+  let status=sync_revision_locked(app,c,&b,&||Ok(authenticate(app,c)?==actor))?.0;
+  for key in ["saved_revision","saved","pending","restart_required","restart_requested","sync_error"]{result[key]=status[key].clone();}
+  Ok(Json(result))
+ }).await
+}
+pub(in crate::http) fn apply_in(app:&App,c:&Connection,b:Change,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+ sync_authorized(app,&authorized)?;
  let _lock=LOCK.try_lock().map_err(|_|conflict())?;
- if !archive_ready(){return Err(invalid())}let (client,port)=client()?;
- let r=client.post(format!("http://127.0.0.1:{port}/api/restart")).send().map_err(|_|upstream())?;
- if !r.status().is_success(){return Err(upstream())}
- Ok(Json(json!({"restart_requested":true})))
+ sync_revision_locked(app,c,&b,&authorized)
+}
+pub(in crate::http) fn restart_in(app:&App,c:&Connection,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+ sync_authorized(app,&authorized)?;
+ let _lock=LOCK.try_lock().map_err(|_|conflict())?;
+ restart_locked(app,c,&authorized)?;
+ sync_authorized(app,&authorized)?;
+ Ok(Json(json!({"restart_requested":true,"restart_required":false})))
 }
 async fn web_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{work(app,move|app,db|{let u=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;read_in(app,db.connection(),&u)}).await}
 async fn web_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Save>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|save_in(app,c,u,b)).await}
 async fn web_archive(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{super::settings::mutate_camera(app,h,move|app,c,u|archive_in(app,c,u,b)).await}
 async fn web_apply(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Change>)->ApiResult{post_header(&h)?;work(app,move|app,db|{let c=db.connection();apply_in(app,c,b,||Ok(principal(app,c,&h)?.is_some_and(|u|u.role=="admin")))}).await}
-async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
+async fn web_restart(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{post_header(&h)?;work(app,move|app,db|restart_in(app,db.connection(),||Ok(principal(app,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 static PTZ_CONTROL:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
 async fn web_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{ptz_for(app,h,b,false).await}
 async fn mobile_ptz(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::PtzMove>)->ApiResult{ptz_for(app,h,b,true).await}
@@ -475,6 +590,17 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
    if stage==2{c.execute_batch(IDENTITY).unwrap();c.execute("INSERT INTO camera_identity VALUES(?1,'02:aa:bb:cc:dd:ee')",[&r.id]).unwrap();}
    let projected=list(&c).ok().unwrap().0;assert_eq!(projected["cameras"][0],public(&get_row(&c,&r.id).unwrap().unwrap()));assert!(!projected.to_string().contains("secret"));
   }
+ }
+ #[test]fn restart_marker_is_separate_from_saved_revision(){
+  let c=Connection::open_in_memory().unwrap();c.execute_batch(TABLE).unwrap();let r=fixture();
+  c.execute("INSERT INTO camera_registry VALUES(?1,1,'Fixture','10.10.10.3',554,'/stream','',X'00',1,'off',1,0,1)",[&r.id]).unwrap();
+  assert!(!restart_pending(&c,&r.id).unwrap());
+  let public_row=||list(&c).ok().unwrap().0["cameras"][0].clone();
+  assert_eq!(public_row()["restart_required"],false);assert_eq!(public_row()["pending"],false);
+  c.execute_batch(RESTART_TABLE).unwrap();c.execute("INSERT INTO camera_frigate_restart VALUES(?1,1)",[&r.id]).unwrap();
+  assert_eq!(public_row()["restart_required"],true);assert_eq!(public_row()["pending"],false);
+  c.execute("UPDATE camera_registry SET revision=2 WHERE id=?1",[&r.id]).unwrap();
+  assert_eq!(public_row()["restart_required"],false);assert_eq!(public_row()["pending"],true);
  }
  #[test]fn registry_schema(){let c=Connection::open_in_memory().unwrap();assert!(!exists(&c).unwrap());c.execute_batch(TABLE).unwrap();assert!(exists(&c).unwrap());assert!(get_row(&c,&fixture().id).unwrap().is_none());}
 }

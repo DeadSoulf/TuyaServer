@@ -26,16 +26,16 @@ fn account_write_guard(app:&App)->std::result::Result<Option<std::sync::MutexGua
     if !app.writes_allowed(){return Err(denied())}
     app.write_serial.as_ref().map(|lock|lock.metadata(std::time::Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; изменения аккаунта не сохранены. Повторите позже"))).transpose()
 }
-enum WriteKind{Immediate,Camera,Account}
+enum WriteKind{Immediate,Account}
 pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,WriteKind::Immediate,f).await}
 pub(super) async fn mutate_preferences(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,false,WriteKind::Account,f).await}
-pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,true,WriteKind::Camera,f).await}
+pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{super::cameras::mutate_and_sync(app,move|a,c|account(a,c,&h),f).await}
 async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,kind:WriteKind,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{
         let user=account(app,db.connection(),&h)?;
         if admin_only{is_admin(&user)?}
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
-        let _serial=match kind{WriteKind::Camera=>app.camera_write_guard()?,WriteKind::Account=>account_write_guard(app)?,WriteKind::Immediate=>app.write_guard()?};
+        let _serial=match kind{WriteKind::Account=>account_write_guard(app)?,WriteKind::Immediate=>app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
         let u=account(app,&tx,&h)?;

@@ -201,8 +201,9 @@ mod tests{
         ];
         let neighbors=vec![json!({"address":"192.168.1.4","mac":"02:11:22:33:44:55","verified":false}),json!({"address":"192.168.1.7","source":"arp_cache","verified":false})];
         let (devices,streams,other,truncated)=classify(rows,neighbors);
-        assert!(!truncated);assert_eq!(devices.len(),2);assert_eq!(streams.len(),1);assert_eq!(other.len(),3);
-        assert_eq!(streams[0]["mac"],"02:11:22:33:44:55");assert_eq!(other[0]["device_kind"],"intercom_or_access");
+        assert!(!truncated);assert_eq!(devices.len(),2);assert_eq!(streams.len(),2);assert_eq!(other.len(),2);
+        assert!(streams.iter().any(|r|r["address"]=="192.168.1.4" && r["mac"]=="02:11:22:33:44:55"));
+        assert!(streams.iter().any(|r|r["device_kind"]=="intercom_or_access" && r["classification"]=="stream_candidate"));
     }
     #[test]fn lan_merge_preserves_onvif_and_prefers_evidence(){
         let known=json!({"address":"192.168.1.2","protocol":"onvif","onvif_port":80,"verified":false});

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-18",
+  "updated": "2026-12-20",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -469,6 +469,15 @@
       "status": "implemented",
       "depends_on": [],
       "evidence": "18.12: Android 0.5.52 (кандидат): нижнее меню использует общую поверхность карточек с радиусом 16 dp, тонкой обводкой и 6 dp зазором от содержимого; clipToOutline исключает прямоугольные углы. Иконки, подписи, активный цвет, цели нажатия 64 dp, прямые переходы, swipe 0.5.50 и accessibility action сохранены. Статические Android map/device/compact header/rounded nav PASS; gradle_retry_test 7/7, git diff --check PASS. Android CI, подписанная публикация и внешний вид на телефоне пока не подтверждены. Core, Noise и рабочие службы не менялись."
+    },
+    {
+      "id": "TS-45",
+      "title": "Автоматическая синхронизация настроек камер и перезапуск Frigate",
+      "owner": "video",
+      "priority": "high",
+      "status": "tested",
+      "depends_on": [],
+      "evidence": "20.12: Core 1.1.60 / Android 0.5.64 (кандидат). После сохранения, архивирования и изменения детекции сервер передаёт конфигурацию Frigate, после подтверждения запрашивает перезапуск. Предусмотрены отдельные состояния pending/restart_required/restart_requested и повтор сохранённой ревизии без повторной передачи после успешного PUT. Web и Android показывают состояние и предупреждение о кратком перерыве записи. Тесты разработчиков: 12/12 camera unit, два loopback mock smoke, Web и Android статические проверки PASS. Интегрированный cargo test --locked --lib: 189 PASS, 0 FAIL, 1 ignored; Core 1.1.60 debug build и интеграционный camera_manager_smoke PASS; независимое review: без критических/высоких замечаний. Подписанный CI-выпуск и приёмка на рабочей камере пока не подтверждены."
     }
   ]
 }

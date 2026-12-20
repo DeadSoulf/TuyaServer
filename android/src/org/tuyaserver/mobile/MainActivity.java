@@ -751,7 +751,7 @@ public final class MainActivity extends Activity {
   JSONArray a=arr(extra,"modules");if(a.length()==0){caption(content,"Загрузка интеграций…");return;}
   for(int i=0;i<a.length();i++){JSONObject m=a.optJSONObject(i);if(m==null)continue;LinearLayout c=card(m.optString("name"));caption(c,"builtin".equals(m.optString("mode"))?"Встроен":"Ограниченные возможности");JSONArray caps=arr(m,"capabilities");
    for(int j=0;j<caps.length();j++)caption(c,capability(caps.optString(j)));
-   if("frigate".equals(m.optString("id"))){caption(c,"Внешний модуль · только чтение");if(admin())c.addView(button("Открыть камеры →",()->selectPage(CAMERAS)));c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));c.addView(button("Проверить зарегистрированные камеры",()->cameraVerifyRegistry()));c.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
+   if("frigate".equals(m.optString("id"))){caption(c,"Внешний видеомодуль");if(admin())c.addView(button("Открыть камеры →",()->selectPage(CAMERAS)));c.addView(button("Камеры · проверить связь",()->frigateCheck()));c.addView(button("Найти камеры в локальной сети",()->onvifDiscover()));c.addView(button("Проверить зарегистрированные камеры",()->cameraVerifyRegistry()));c.addView(button("Проверить новую камеру",()->cameraVerifyDraft()));}else c.addView(button("Устройства →",()->{filter="";search="";selectPage(DEVICES);}));
   }
  }
  boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}
@@ -822,22 +822,74 @@ public final class MainActivity extends Activity {
   EditText sub=new EditText(this);sub.setSingleLine(true);sub.setHint("Дополнительный путь (необязательно)");panel.addView(sub);
   EditText login=new EditText(this);login.setSingleLine(true);login.setHint("Логин камеры");login.setSaveEnabled(false);panel.addView(login);
   EditText password=new EditText(this);password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль камеры");password.setSaveEnabled(false);panel.addView(password);
-  TextView info=text("После сохранения камера появится в реестре. Видеопоток можно проверить отдельно.",14,MUTED);panel.addView(info);
+  TextView info=text("При сохранении TuyaServer передаст настройки в Frigate и запросит его перезапуск. Просмотр и запись всех камер кратковременно прервутся.",14,MUTED);panel.addView(info);
   ScrollView scroll=new ScrollView(this);scroll.addView(panel);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить камеру").setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-  cameraDialog=dialog;final int g=generation;
-  dialog.setOnDismissListener(x->{password.setText("");login.setText("");if(cameraDialog==dialog)cameraDialog=null;});
+  cameraDialog=dialog;final int g=generation;final boolean[] refreshOnClose={false};
+  dialog.setOnDismissListener(x->{password.setText("");login.setText("");if(cameraDialog==dialog){cameraDialog=null;if(refreshOnClose[0]&&g==generation&&visible&&admin()&&cameraPage())load();}});
   dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
    if(busy||cameraDialog!=dialog||g!=generation||!visible||!admin()||token==null)return;
    String title=name.getText().toString().trim(),main=path.getText().toString().trim(),extra=sub.getText().toString().trim();
    int n;try{n=Integer.parseInt(port.getText().toString().trim());}catch(Exception e){n=0;}
    if(title.isEmpty()||n<1||n>65535||!main.startsWith("/")||main.startsWith("//")||(!extra.isEmpty()&&(!extra.startsWith("/")||extra.startsWith("//")))){info.setText("Проверьте название, порт и RTSP-пути.");return;}
    JSONObject body=new JSONObject();try{body.put("id","");body.put("revision",0);body.put("name",title);body.put("address",ip);body.put("port",n);body.put("main_path",main);body.put("sub_path",extra);body.put("username",login.getText().toString());body.put("password",password.getText().toString());body.put("enabled",true);body.put("mode","off");body.put("days",7);body.put("transport","rtsp_tcp");}catch(Exception e){info.setText("Не удалось подготовить параметры.");return;}
-   final Api client=api;final String auth=token;busy=true;info.setText("Сохранение…");
-   executor.execute(()->{String message;boolean ok=false;try{JSONObject result=client.post("/cameras",auth,body);ok=result.optString("id").startsWith("cam_");message=ok?"Камера сохранена.":"Сервер не подтвердил сохранение.";}catch(Exception e){message="Не удалось добавить камеру. Проверьте параметры и доступ к серверу.";}finally{body.remove("password");body.remove("username");}
-    final boolean success=ok;final String result=message;handler.post(()->{busy=false;if(g!=generation)return;if(cameraDialog==dialog&&visible){info.setText(result);if(success){dialog.dismiss();load();}}});});
+   final Api client=api;final String auth=token;busy=true;info.setText("Сохранение и синхронизация…");
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);dialog.setCancelable(false);
+   executor.execute(()->{String message;JSONObject saved=null;boolean uncertain=false;try{
+    JSONObject result=client.post("/cameras",auth,body);
+    if(CameraSyncStatus.validTarget(result.optString("id"),result.optLong("revision",-1))){saved=result;message="Камера сохранена. "+cameraSyncState(result).message;}
+    else{uncertain=true;message="Сохранение не подтверждено. Проверьте реестр перед повторным добавлением.";}
+   }catch(Api.Failure e){
+    uncertain=e.status!=400;
+    message=uncertain?"Сохранение не подтверждено. Проверьте реестр перед повторным добавлением.":"Сервер отклонил параметры камеры. Проверьте введённые данные.";
+   }catch(Exception e){uncertain=true;message="Ответ не получен. Проверьте реестр перед повторным добавлением.";}
+   finally{body.remove("password");body.remove("username");}
+    final JSONObject accepted=saved;final boolean inspect=uncertain||accepted!=null;final String result=message;
+    handler.post(()->{
+     if(g!=generation||client!=api||!auth.equals(token))return;busy=false;
+     if(cameraDialog!=dialog||!visible){if(inspect&&visible&&cameraPage()&&admin())load();return;}
+     info.setText(result);dialog.setCancelable(true);
+     Button positive=dialog.getButton(AlertDialog.BUTTON_POSITIVE),negative=dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+     positive.setEnabled(true);negative.setEnabled(true);
+     if(inspect){
+      refreshOnClose[0]=true;password.setText("");login.setText("");
+      for(EditText field:new EditText[]{name,port,path,sub,login,password})field.setEnabled(false);
+      if(accepted!=null&&cameraSyncRetryable(accepted)){
+       positive.setText("Повторить синхронизацию");positive.setOnClickListener(click->cameraRetrySync(accepted));negative.setText("Закрыть");
+      }else{positive.setText("Закрыть");positive.setOnClickListener(click->dialog.dismiss());negative.setVisibility(View.GONE);}
+     }
+    });});
   }));
   dialog.show();
+ }
+ private static Boolean cameraSyncFlag(JSONObject row,String key){Object value=row.opt(key);return value instanceof Boolean?(Boolean)value:null;}
+ static CameraSyncStatus.State cameraSyncState(JSONObject row){return CameraSyncStatus.from(cameraSyncFlag(row,"pending"),cameraSyncFlag(row,"restart_required"),cameraSyncFlag(row,"restart_requested"));}
+ static boolean cameraSyncIncomplete(JSONObject row){return Boolean.TRUE.equals(cameraSyncFlag(row,"pending"))||Boolean.TRUE.equals(cameraSyncFlag(row,"restart_required"));}
+ static boolean cameraSyncRetryable(JSONObject row){return CameraSyncStatus.retryable(row.optString("id"),row.optLong("revision",-1),cameraSyncFlag(row,"pending"),cameraSyncFlag(row,"restart_required"));}
+ void cameraRetrySync(JSONObject row){
+  if(busy||!admin()||token==null||!visible||!cameraPage()||!cameraSyncRetryable(row))return;
+  final Api client=api;final String auth=token,id=row.optString("id");final long revision=row.optLong("revision",-1);final int g=generation;
+  final JSONObject body;try{body=new JSONObject().put("id",id).put("revision",revision);}catch(JSONException e){return;}
+  closeCameraDialog();final boolean[] refreshOnClose={false};
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Синхронизация камеры · "+row.optString("name","Камера"))
+   .setMessage(cameraSyncState(row).message+"\n\nПовторить синхронизацию сохранённых параметров? Если потребуется перезапуск Frigate, просмотр и запись всех камер кратковременно прервутся.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Повторить",null).create();
+  cameraDialog=dialog;dialog.setOnDismissListener(x->{if(cameraDialog==dialog){cameraDialog=null;if(refreshOnClose[0]&&g==generation&&visible&&admin()&&cameraPage())load();}});
+  dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   if(busy||cameraDialog!=dialog||g!=generation||client!=api||!auth.equals(token)||!visible||!admin())return;
+   busy=true;refreshOnClose[0]=true;dialog.setCancelable(false);dialog.setMessage("Синхронизация…");
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+   executor.execute(()->{String message;
+    try{JSONObject result=client.post("/cameras/apply",auth,body);message=id.equals(result.optString("id"))&&revision==result.optLong("revision",-1)?cameraSyncState(result).message:"Ответ о синхронизации не подтверждён. Обновите список камер.";}
+    catch(Exception e){message="Синхронизация не подтверждена. Обновите список камер перед повтором.";}
+    final String result=message;handler.post(()->{
+     if(g!=generation||client!=api||!auth.equals(token))return;busy=false;
+     if(cameraDialog!=dialog||!visible){if(visible&&cameraPage()&&admin())load();return;}
+     dialog.setMessage(result);dialog.setCancelable(true);Button positive=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+     positive.setEnabled(true);positive.setText("Закрыть");positive.setOnClickListener(click->dialog.dismiss());dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setVisibility(View.GONE);
+    });
+   });
+  }));dialog.show();
  }
  void onvifDiscover(){
   if(busy||!admin()||token==null)return;Api client=api;String auth=token;JSONObject[] result={null};int g=generation;
@@ -866,11 +918,13 @@ public final class MainActivity extends Activity {
   request(()->data[0]=client.get("/cameras",auth),()->{
    if(g!=generation||!visible||!admin()||!cameraPage()||data[0]==null)return;
    closeCameraDialog();LinearLayout panel=vertical();panel.setPadding(dp(20),dp(14),dp(20),dp(14));
-   caption(panel,"Проверка использует сохранённые параметры. Настройки и Frigate не изменяются.");
+   caption(panel,"Проверка видеопотока использует сохранённые параметры и не меняет настройки. Если автоматическая синхронизация не завершилась, её можно повторить отдельно.");
    JSONArray rows=arr(data[0],"cameras");
    for(int i=0;i<rows.length();i++){
     JSONObject row=rows.optJSONObject(i);if(row==null||!row.optString("id").matches("cam_[0-9a-f]{32}"))continue;
     panel.addView(button(row.optString("name")+" · "+row.optString("address")+":"+row.optInt("port"),()->cameraVerifySaved(row)));
+    if(cameraSyncIncomplete(row))caption(panel,cameraSyncState(row).message);
+    if(cameraSyncRetryable(row))panel.addView(button("Повторить синхронизацию · "+row.optString("name","Камера"),()->cameraRetrySync(row)));
    }
    if(rows.length()==0)caption(panel,"Камеры не зарегистрированы.");
    ScrollView scroll=new ScrollView(this);scroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка видеопотоков").setView(scroll).setNegativeButton("Закрыть",null).create();

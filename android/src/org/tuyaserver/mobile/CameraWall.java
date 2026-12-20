@@ -33,7 +33,7 @@ final class CameraWall {
  private String signature(){
   StringBuilder b=new StringBuilder().append(mode).append(wide).append(a.generation).append(a.optionalError);
   JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
-  for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","mode","transport","detect_objects"})b.append(r.optString(k)).append('\u0001');}
+  for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","restart_required","revision","mode","transport","detect_objects"})b.append(r.optString(k)).append('\u0001');}
   if(a.extra!=null)b.append(a.extra.optBoolean("ptz_control_enabled"));return b.toString();
  }
  boolean canKeep(){return active()&&signature!=null&&a.extra!=null&&a.optionalError.isEmpty()&&signature.equals(signature());}
@@ -92,6 +92,7 @@ final class CameraWall {
   }
   labels.add("Сведения о камере");actions.add(()->details(row,state,name));
   labels.add("Проверить видеопотоки");actions.add(()->a.cameraVerifySaved(row));
+  if(a.admin()&&MainActivity.cameraSyncRetryable(row)){labels.add("Повторить синхронизацию");actions.add(()->a.cameraRetrySync(row));}
   menu(name,labels,actions);
  }
  private void details(JSONObject row,JSONObject state,String name){
@@ -103,7 +104,7 @@ final class CameraWall {
     +"\nДетекция · "+(detection==null||detection.isNull("enabled")?"нет данных":detection.optBoolean("enabled")?"включена":"выключена")
     +"\nЧастота детекции · "+(detection==null||detection.isNull("fps")?"—":detection.optString("fps")+" FPS")
     +"\nДетекция в настройках · "+(row.optBoolean("detect_objects")?"включена":"выключена")
-    +(row.optBoolean("pending")?"\nЕсть неприменённые настройки":"");
+    +(a.admin()&&MainActivity.cameraSyncIncomplete(row)?"\n"+MainActivity.cameraSyncState(row).message:"");
   AlertDialog d=new AlertDialog.Builder(a).setTitle(name).setMessage(details).setPositiveButton("Закрыть",null).create();
   a.cameraDialog=d;d.setOnDismissListener(x->{if(a.cameraDialog==d)a.cameraDialog=null;});d.show();
  }

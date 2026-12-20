@@ -59,8 +59,8 @@ with tempfile.TemporaryDirectory(prefix='camera-path-check-') as td:
     req('/api/cameras',dict(body,address='192.168.100.11',main_path='/replacement',sub_path=''),cookie,400)
     req('/api/cameras',dict(body,port=555),cookie,400)
     req('/api/cameras',dict(body,main_path=main),cookie,400)
-    updated=req('/api/cameras',body,cookie)[0];assert updated['main_path']=='stored:'
-    req('/api/cameras',body,cookie,409)
+    updated=req('/api/cameras',body,cookie)[0];assert updated['main_path']=='stored:' and updated['revision']==body['revision'] and updated['pending']
+    req('/api/cameras',dict(body,revision=0),cookie,409)
     mobile_list=req('/api/v1/cameras',bearer=mobile)[0];assert 'synthetic_query' not in json.dumps(mobile_list)
     body.update(revision=updated['revision'],sub_path='')
     updated=req('/api/v1/cameras',body,bearer=mobile)[0];assert updated['sub_path']=='' and not updated['has_substream']
