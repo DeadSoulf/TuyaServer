@@ -12,7 +12,7 @@ pub(crate) struct Tariff{
     #[serde(default,skip_serializing_if="Option::is_none")]pub mode:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub dual:Option<Dual>,
 }
-impl Default for Tariff{fn default()->Self{Self{value:None,currency:"RUB".into(),mode:None,dual:None}}}
+impl Default for Tariff{fn default()->Self{Self{value:None,currency:"RUB".into(),mode:None,dual:None,saved_single:None,saved_dual:None}}}
 fn rate(v:f64)->bool{v.is_finite()&&(0. ..=100000.).contains(&v)}
 fn clock(s:&str)->Option<i64>{
     let b=s.as_bytes();if b.len()!=5||b[2]!=b':'||![0,1,3,4].iter().all(|i|b[*i].is_ascii_digit()){return None}
@@ -21,7 +21,7 @@ fn clock(s:&str)->Option<i64>{
 }
 impl Tariff{
     pub(crate) fn valid(&self)->bool{
-        self.currency=="RUB"&&self.value.is_none_or(rate)&&match (self.mode.as_deref(),&self.dual){
+        self.currency=="RUB"&&self.value.is_none_or(rate)&&self.saved_single.is_none_or(rate)&&self.saved_dual.as_ref().is_none_or(|d|rate(d.day_rate)&&rate(d.night_rate)&&clock(&d.day_start).zip(clock(&d.night_start)).is_some_and(|(a,b)|a!=b))&&match (self.mode.as_deref(),&self.dual){
             (None|Some("single"),None)=>true,
             (Some("dual"),Some(d))=>self.value.is_none()&&rate(d.day_rate)&&rate(d.night_rate)&&clock(&d.day_start).zip(clock(&d.night_start)).is_some_and(|(a,b)|a!=b),
             _=>false
