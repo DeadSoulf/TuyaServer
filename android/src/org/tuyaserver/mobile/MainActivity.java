@@ -757,7 +757,7 @@ public final class MainActivity extends Activity {
   choices.addView(button("Участок",()->{popup.dismiss();chooseMapObject(plans,"Участок");}));
   popup.setOnDismissListener(()->mapPopupVisible=false);
   View anchor=bottomNav!=null?bottomNav:root;
-  popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));
+  anchor.post(()->{if(tab==MAP&&!mapObjectChosen&&mapPopupVisible&&anchor.getWindowToken()!=null)popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));else mapPopupVisible=false;});
  }
  void chooseMapObject(JSONArray plans,String space){
   ArrayList<Long> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
