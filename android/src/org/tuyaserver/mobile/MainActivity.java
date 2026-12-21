@@ -750,8 +750,14 @@ public final class MainActivity extends Activity {
  boolean mapPopupVisible=false;
  void chooseMapPopup(JSONArray plans){
   if(mapPopupVisible)return;mapPopupVisible=true;
-  new AlertDialog.Builder(this).setItems(new String[]{"Квартира","Участок"},(d,i)->chooseMapObject(plans,i==0?"Квартира":"Участок"))
-   .setOnDismissListener(d->mapPopupVisible=false).show();
+  LinearLayout choices=vertical();choices.setPadding(dp(8),dp(8),dp(8),dp(8));
+  android.widget.PopupWindow popup=new android.widget.PopupWindow(choices,dp(200),-2,true);
+  choices.setBackground(surface(false));popup.setBackgroundDrawable(surface(false));popup.setOutsideTouchable(true);popup.setElevation(dp(8));
+  choices.addView(button("Квартира",()->{popup.dismiss();chooseMapObject(plans,"Квартира");}));
+  choices.addView(button("Участок",()->{popup.dismiss();chooseMapObject(plans,"Участок");}));
+  popup.setOnDismissListener(()->mapPopupVisible=false);
+  View anchor=bottomNav!=null?bottomNav:root;
+  popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));
  }
  void chooseMapObject(JSONArray plans,String space){
   ArrayList<Long> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
