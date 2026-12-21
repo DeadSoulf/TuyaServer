@@ -405,7 +405,7 @@ public final class MainActivity extends Activity {
    }
    if(selected==ENERGY){out[3]=a.get("/energy",t);
     String meter=out[2].optString("root_id","");
-    if(!meter.isEmpty())try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);}catch(Api.Failure e){if(e.status==401)throw e;}catch(Exception ignored){}
+    if(!meter.isEmpty())try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period="+energyPeriod,t);}catch(Api.Failure e){if(e.status==401)throw e;}catch(Exception ignored){}
    }
    else if(selected==CLIMATE)out[3]=a.get("/climate",t);
    else if(selected==INTEGRATIONS)out[4]=a.get("/modules",t);
@@ -672,6 +672,14 @@ public final class MainActivity extends Activity {
   else if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
   dialog.show();
  }
+ void setEnergyPeriod(String period){
+  if(busy||token==null||energy==null)return;
+  String id=energy.optString("root_id","");if(id.isEmpty())return;
+  final JSONObject[] out=new JSONObject[1];Api a=api;String t=token;
+  request(()->out[0]=a.get("/energy/history?did="+Uri.encode(id)+"&metric=usage&period="+period,t),()->{
+   energyPeriod=period;energyGraph=out[0];render();
+  },false);
+ }
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
   LinearLayout summary=card("Энергомонитор");
@@ -681,11 +689,15 @@ public final class MainActivity extends Activity {
   if(root==null&&meters.length()==1)root=meters.optJSONObject(0);
   if(root!=null){
    JSONObject periods=obj(root,"periods");JSONObject today=periods.optJSONObject("today");
-   if(today!=null)metric(summary,"Потребление сегодня",number(today.opt("kwh"))+" кВт·ч");
+   String[] sk={"today","week","month","year"},sl={"Сегодня","Неделя","Месяц","Год"};
+   for(int i=0;i<sk.length;i++){JSONObject p=periods.optJSONObject(sk[i]);if(p!=null)metric(summary,sl[i],number(p.opt("kwh"))+" кВт·ч");}
+   JSONObject cost=obj(energy,"summary");if(cost.length()>0)caption(summary,"Сводка: "+cost.toString());
   }else caption(summary,"Основной вводной счётчик не определён.");
   LinearLayout graph=card("График потребления");
   if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
   else caption(graph,"История потребления пока недоступна.");
+  LinearLayout periodsBar=new LinearLayout(this);String[] labels={"Сутки","Неделя","Месяц","Год"},keys={"day","week","month","year"};
+  for(int i=0;i<keys.length;i++){final String period=keys[i];Button b=button(labels[i]+(period.equals(energyPeriod)?" ✓":""),()->setEnergyPeriod(period));periodsBar.addView(b,new LinearLayout.LayoutParams(0,-2,1));}graph.addView(periodsBar);
   if(root!=null){
    LinearLayout meter=card("Вводной счётчик");
    deviceArt(meter,root);
