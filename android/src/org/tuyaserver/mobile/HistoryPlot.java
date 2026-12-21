@@ -23,7 +23,7 @@ final class HistoryPlot extends View{
   p.setColor(MainActivity.GOLD);p.setStrokeWidth(2*density);float px=0,py=0;long previous=Long.MIN_VALUE;
   for(int i=0;i<a.length();i++){JSONObject x=a.optJSONObject(i);if(x==null)continue;long ts=x.optLong("bucket");double v=x.optDouble("value");if(!Double.isFinite(v)||ts<start-bucket||ts>end)continue;
    float xx=l+(r-l)*(float)Math.max(0,Math.min(1,(double)(ts-start)/(end-start))),yy=t+(b-t)*(float)((max-v)/(max-min));
-   if(previous!=Long.MIN_VALUE&&bucket>0&&ts-previous<=bucket&&ts>previous)c.drawLine(px,py,xx,yy,p);c.drawCircle(xx,yy,2*density,p);px=xx;py=yy;previous=ts;
+   if(previous!=Long.MIN_VALUE&&bucket>0&&ts-previous<=bucket&&ts>previous)c.drawLine(px,py,xx,yy,p);px=xx;py=yy;previous=ts;
    }
   p.setColor(MainActivity.MUTED);p.setTextSize(12*sp);
   java.text.SimpleDateFormat format=new java.text.SimpleDateFormat(end-start<=172800L?"HH:mm":"dd.MM",java.util.Locale.ROOT);
