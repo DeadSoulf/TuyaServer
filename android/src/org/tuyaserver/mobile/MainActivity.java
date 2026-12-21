@@ -689,7 +689,7 @@ public final class MainActivity extends Activity {
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
   LinearLayout summary=card("Энергомонитор");
-  JSONObject tariff=obj(preferences,"tariff"),dual=obj(tariff,"dual");
+  JSONObject tariff=obj(obj(preferences,"prefs"),"tariff"),dual=obj(tariff,"dual");
   String mode=tariff.optString("mode","single");
   metric(summary,"Режим тарифа","dual".equals(mode)?"Двухтарифный":"Однотарифный");
   JSONArray meters=arr(energy,"devices");JSONObject root=null;
