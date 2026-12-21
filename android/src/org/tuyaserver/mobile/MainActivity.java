@@ -780,7 +780,7 @@ public final class MainActivity extends Activity {
    if(apartment=="Квартира".equals(space)){ids.add(p.optLong("id"));names.add(name);}
   }
   if(ids.isEmpty()){new AlertDialog.Builder(this).setTitle(space).setMessage("Для этого объекта пока нет планов. Добавьте план в веб-интерфейсе.").setPositiveButton("OK",null).show();return;}
-  if(ids.size()==1){mapSpace=space;mapObjectChosen=true;openPlan(ids.get(0));return;}
+  // Always allow explicit selection of the available building or floor, even if there is only one plan.
   new AlertDialog.Builder(this).setTitle(space+" · планы и этажи")
    .setItems(names.toArray(new String[0]),(d,i)->{mapSpace=space;mapObjectChosen=true;openPlan(ids.get(i));})
    .setNegativeButton("Назад",null).show();
