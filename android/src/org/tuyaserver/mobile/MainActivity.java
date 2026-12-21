@@ -708,7 +708,7 @@ public final class MainActivity extends Activity {
   if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
   else caption(graph,"История потребления пока недоступна.");
   LinearLayout periodsBar=new LinearLayout(this);String[] labels={"Сутки","Неделя","Месяц","Год"},keys={"day","week","month","year"};
-  for(int i=0;i<keys.length;i++){final String period=keys[i];Button b=button(labels[i],()->setEnergyPeriod(period));b.setTextSize(12);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setPadding(dp(3),0,dp(3),0);if(period.equals(energyPeriod))b.setTextColor(GOLD);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),1);lp.leftMargin=dp(4);lp.rightMargin=dp(4);periodsBar.addView(b,lp);}graph.addView(periodsBar);
+  for(int i=0;i<keys.length;i++){final String period=keys[i];Button b=button(labels[i],()->setEnergyPeriod(period));b.setTextSize(12);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setPadding(dp(3),0,dp(3),0);if(period.equals(energyPeriod))b.setTextColor(GOLD);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),1);lp.leftMargin=dp(4);lp.rightMargin=dp(4);periodsBar.addView(b,lp);}LinearLayout.LayoutParams periodsParams=new LinearLayout.LayoutParams(-1,-2);periodsParams.bottomMargin=dp(12);graph.addView(periodsBar,periodsParams);
   if(root!=null){
    LinearLayout meter=card("Вводной счётчик");
    deviceArt(meter,root);
@@ -781,6 +781,7 @@ public final class MainActivity extends Activity {
   }
   if(ids.isEmpty()){new AlertDialog.Builder(this).setTitle(space).setMessage("Для этого объекта пока нет планов. Добавьте план в веб-интерфейсе.").setPositiveButton("OK",null).show();return;}
   // Always allow explicit selection of the available building or floor, even if there is only one plan.
+  if(ids.size()==1){mapSpace=space;mapObjectChosen=true;openPlan(ids.get(0));return;}
   new AlertDialog.Builder(this).setTitle(space+" · планы и этажи")
    .setItems(names.toArray(new String[0]),(d,i)->{mapSpace=space;mapObjectChosen=true;openPlan(ids.get(i));})
    .setNegativeButton("Назад",null).show();
