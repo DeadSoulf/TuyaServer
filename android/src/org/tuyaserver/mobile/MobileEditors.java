@@ -32,7 +32,7 @@ final class MobileEditors {
   EditText num(String title,String value){return field(title,value,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED);}
   CheckBox check(String title,boolean checked){CheckBox b=new CheckBox(a);b.setText(title);b.setTextColor(MainActivity.TEXT);b.setChecked(checked);box.addView(b);return b;}
   Spinner choose(String title,String[] labels,String[] values,String current){note(title);Spinner p=new Spinner(a);ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_spinner_item,labels);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);p.setAdapter(adapter);android.graphics.drawable.GradientDrawable selectorBg=new android.graphics.drawable.GradientDrawable();selectorBg.setColor(0xff262629);selectorBg.setCornerRadius(a.dp(14));p.setBackground(selectorBg);p.setPadding(a.dp(12),a.dp(10),a.dp(12),a.dp(10));p.setTag(values);for(int i=0;i<values.length;i++)if(values[i].equals(current))p.setSelection(i);box.addView(p);return p;}
-  void show(String title,Save save){AlertDialog d=new AlertDialog.Builder(a).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();d.setOnShowListener(v->d.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(w->{if(!ready()){toast("Дождитесь окончания запроса");return;}try{save.run();d.dismiss();}catch(Exception ex){toast("Проверьте заполнение полей");}}));d.show();}
+  void show(String title,Save save){AlertDialog d=new AlertDialog.Builder(a).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();d.setOnShowListener(v->d.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(w->{if(!ready()){toast("Дождитесь окончания запроса");return;}try{save.run();d.dismiss();}catch(Exception ex){toast("Проверьте заполнение полей");}}));d.show();if(d.getWindow()!=null)d.getWindow().setBackgroundDrawable(a.surface(false));}
  }
  String str(EditText e){return e.getText().toString().trim();}
  double number(EditText e){double v=Double.parseDouble(str(e).replace(',','.'));if(!Double.isFinite(v))throw new IllegalArgumentException();return v;}
@@ -94,7 +94,7 @@ final class MobileEditors {
   EditText day=f.num("Дневной тариф, ₽/кВт·ч",value(dual,"day_rate","")),night=f.num("Ночной тариф, ₽/кВт·ч",value(dual,"night_rate",""));
   EditText dayStart=f.text("Начало дневного (ЧЧ:ММ)",value(dual,"day_start","07:00")),nightStart=f.text("Начало ночного (ЧЧ:ММ)",value(dual,"night_start","23:00"));
   f.note("Время по часовому поясу сервера. Укажите разные времена начала. Стоимость — оценка по текущим тарифам.");
-  f.show("Личные настройки",()->{if(choice(mode).equals("dual")){
+  f.show("Настройки тарифов и энергомонитора",()->{if(choice(mode).equals("dual")){
    double d=number(day),n=number(night);String ds=str(dayStart),ns=str(nightStart);
    if(d<0||n<0||d>100000||n>100000||!ds.matches("([01][0-9]|2[0-3]):[0-5][0-9]")||!ns.matches("([01][0-9]|2[0-3]):[0-5][0-9]")||ds.equals(ns))throw new IllegalArgumentException();
    p.put("tariff",json("value",JSONObject.NULL,"currency","RUB","mode","dual","dual",json("day_rate",d,"night_rate",n,"day_start",ds,"night_start",ns)));
