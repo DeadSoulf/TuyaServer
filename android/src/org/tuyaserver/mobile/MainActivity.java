@@ -735,19 +735,24 @@ public final class MainActivity extends Activity {
   JSONArray plans=arr(extra,"plans");
   if(plans.length()==0){caption(card("План дома"),extra==null?"Загрузка…":"Нет сохранённого плана. Настройте его в веб-интерфейсе.");return;}
   if(!mapObjectChosen){
-   LinearLayout picker=card("Выберите объект");
-   picker.addView(button("Квартира",()->chooseMapObject(plans,"Квартира")));
-   picker.addView(button("Участок",()->chooseMapObject(plans,"Участок")));
+   chooseMapPopup(plans);
    return;
   }
   LinearLayout map=card("");
-  map.addView(button("← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;render();}));
+  map.addView(button("← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;chooseMapPopup(arr(extra,"plans"));}));
+  map.addView(button("Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace)));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
   MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});
   mapView=view;
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
   map.addView(button("Вписать",()->view.fit()));
+ }
+ boolean mapPopupVisible=false;
+ void chooseMapPopup(JSONArray plans){
+  if(mapPopupVisible)return;mapPopupVisible=true;
+  new AlertDialog.Builder(this).setItems(new String[]{"Квартира","Участок"},(d,i)->chooseMapObject(plans,i==0?"Квартира":"Участок"))
+   .setOnDismissListener(d->mapPopupVisible=false).show();
  }
  void chooseMapObject(JSONArray plans,String space){
   ArrayList<Long> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
@@ -758,9 +763,9 @@ public final class MainActivity extends Activity {
    if(apartment=="Квартира".equals(space)){ids.add(p.optLong("id"));names.add(name);}
   }
   if(ids.isEmpty()){new AlertDialog.Builder(this).setTitle(space).setMessage("Для этого объекта пока нет планов. Добавьте план в веб-интерфейсе.").setPositiveButton("OK",null).show();return;}
-  if(ids.size()==1){mapObjectChosen=true;openPlan(ids.get(0));return;}
+  if(ids.size()==1){mapSpace=space;mapObjectChosen=true;openPlan(ids.get(0));return;}
   new AlertDialog.Builder(this).setTitle(space+" · планы и этажи")
-   .setItems(names.toArray(new String[0]),(d,i)->{mapObjectChosen=true;openPlan(ids.get(i));})
+   .setItems(names.toArray(new String[0]),(d,i)->{mapSpace=space;mapObjectChosen=true;openPlan(ids.get(i));})
    .setNegativeButton("Назад",null).show();
  }
  void chooseMapSpace(JSONArray plans){
