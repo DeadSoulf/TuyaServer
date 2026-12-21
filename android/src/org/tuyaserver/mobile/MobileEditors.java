@@ -22,6 +22,7 @@ final class MobileEditors {
  void toast(String s){Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
  void confirm(String title,Runnable action){new AlertDialog.Builder(a).setTitle(title).setMessage("Изменение сохранится на сервере.").setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",(d,w)->{if(ready())action.run();}).show();}
  void write(String path,JSONObject data){a.writeMetadata(path,data,null);}
+ AlertDialog pendingTariffDialog;
  final class Form{
   final LinearLayout box=a.vertical();
   final ScrollView scroll=new ScrollView(a);
@@ -32,7 +33,7 @@ final class MobileEditors {
   EditText num(String title,String value){return field(title,value,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED);}
   CheckBox check(String title,boolean checked){CheckBox b=new CheckBox(a);b.setText(title);b.setTextColor(MainActivity.TEXT);b.setChecked(checked);box.addView(b);return b;}
   Spinner choose(String title,String[] labels,String[] values,String current){note(title);Spinner p=new Spinner(a);ArrayAdapter<String> adapter=new ArrayAdapter<>(a,android.R.layout.simple_spinner_item,labels);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);p.setAdapter(adapter);android.graphics.drawable.GradientDrawable selectorBg=new android.graphics.drawable.GradientDrawable();selectorBg.setColor(0xff262629);selectorBg.setCornerRadius(a.dp(14));p.setBackground(selectorBg);p.setPadding(a.dp(12),a.dp(10),a.dp(12),a.dp(10));p.setTag(values);for(int i=0;i<values.length;i++)if(values[i].equals(current))p.setSelection(i);box.addView(p);return p;}
-  void show(String title,Save save){AlertDialog d=new AlertDialog.Builder(a).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();d.setOnShowListener(v->d.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(w->{if(!ready()){toast("Дождитесь окончания запроса");return;}try{save.run();d.dismiss();}catch(Exception ex){toast("Проверьте заполнение полей");}}));d.show();if(d.getWindow()!=null)d.getWindow().setBackgroundDrawable(a.surface(false));}
+  void show(String title,Save save){AlertDialog d=new AlertDialog.Builder(a).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();d.setOnShowListener(v->d.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(w->{if(!ready()){toast("Дождитесь окончания запроса");return;}try{save.run();if(!"Настройки тарифов и энергомонитора".equals(title))d.dismiss();}catch(Exception ex){toast("Проверьте заполнение полей");}}));d.show();if("Настройки тарифов и энергомонитора".equals(title))pendingTariffDialog=d;if(d.getWindow()!=null)d.getWindow().setBackgroundDrawable(a.surface(false));}
  }
  String str(EditText e){return e.getText().toString().trim();}
  double number(EditText e){double v=Double.parseDouble(str(e).replace(',','.'));if(!Double.isFinite(v))throw new IllegalArgumentException();return v;}
@@ -83,7 +84,7 @@ final class MobileEditors {
   },false);
  }
  JSONObject prefDraft(){return copy(obj(a.preferences,"prefs"));}
- void savePrefs(JSONObject draft,long revision){write("/personal-preferences",json("revision",revision,"prefs",draft));}
+ void savePrefs(JSONObject draft,long revision){a.writeMetadata("/personal-preferences",json("revision",revision,"prefs",draft),()->{if(pendingTariffDialog!=null){pendingTariffDialog.dismiss();pendingTariffDialog=null;}});}
  boolean inGroup(String group,String id){JSONArray gs=arr(obj(a.preferences,"prefs"),"groups");for(int i=0;i<gs.length();i++){JSONObject g=at(gs,i);if(group.equals(g.optString("id"))){JSONArray keys=arr(g,"keys");for(int j=0;j<keys.length();j++)if(id.equals(keys.optString(j)))return true;}}return false;}
  void preferences(){
   if(!ready()||a.preferences==null||!a.preferences.optBoolean("writable"))return;
