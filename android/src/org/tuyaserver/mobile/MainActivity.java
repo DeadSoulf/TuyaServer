@@ -1184,6 +1184,17 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);b.setLayoutParams(lp);
   return b;
  }
+ void loadUsers(){
+  if(!admin()||busy||token==null)return;
+  final JSONObject[] out=new JSONObject[1];Api a=api;String t=token;
+  request(()->out[0]=a.get("/users",t),()->{
+   JSONArray rows=arr(out[0],"users");String[] names=new String[rows.length()];
+   for(int i=0;i<rows.length();i++){JSONObject u=rows.optJSONObject(i);names[i]=u==null?"Пользователь":u.optString("username",u.optString("name","Пользователь"));}
+   new AlertDialog.Builder(this).setTitle("Пользователи").setItems(names,(d,i)->new AlertDialog.Builder(this)
+    .setTitle(names[i]).setMessage("Редактирование прав будет доступно после подтверждения серверного API.").setPositiveButton("Закрыть",null).show())
+    .setPositiveButton("Закрыть",null).show();
+  },false);
+ }
  void renderSettings(){
   if(settingsSection==0){
    LinearLayout profile=card("Профиль");caption(profile,user+" · "+role);
@@ -1230,6 +1241,7 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
    }
    case 3:{
     LinearLayout c=card("Безопасность");
+    if(admin())c.addView(settingsButton("Пользователи",android.R.drawable.ic_menu_myplaces,()->openSettingsSection(6)));
     caption(c,vault.exists()?"Сохранённый вход защищён Android Keystore":"Сохранённый вход выключен");
     c.addView(settingsButton(vault.hasBio()?"Отпечаток пальца включён":"Включить отпечаток пальца",android.R.drawable.ic_lock_lock,()->unlockMethods.enableBio()));
     if(!vault.exists())caption(c,"Для быстрого входа выйдите и авторизуйтесь с включённым запоминанием входа.");
@@ -1238,6 +1250,15 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
      caption(c,"Отпечаток: "+(vault.hasBio()?"включён":"выключен")+" · Графический ключ: "+(vault.hasPattern()?"включён":"выключен"));
      c.addView(settingsButton("Заблокировать",android.R.drawable.ic_menu_more,()->lockNow()));
     }
+    break;
+   }
+   case 6:{
+    if(!admin())break;
+    LinearLayout c=card("Пользователи");
+    caption(c,"Учётные записи и права доступа хранятся на сервере.");
+    c.addView(settingsButton("Загрузить список пользователей",android.R.drawable.ic_menu_view,()->loadUsers()));
+    c.addView(settingsButton("Добавить пользователя",android.R.drawable.ic_input_add,()->new AlertDialog.Builder(this)
+     .setTitle("Добавление пользователя").setMessage("Создание учётной записи станет доступно после проверки серверного API управления пользователями.").setPositiveButton("Понятно",null).show()));
     break;
    }
    case 4:{
