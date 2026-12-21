@@ -101,7 +101,7 @@ final class CameraVideo {
    panel.addView(a.button("Обновить архив",this::loadArchive));
   }
   ScrollView scroll=new ScrollView(a);scroll.addView(panel);
-  dialog=new AlertDialog.Builder(a).setTitle(title+(live?" · онлайн":" · архив")).setView(scroll).setNegativeButton("Закрыть",null).create();
+  dialog=new AlertDialog.Builder(a).setView(scroll).setNegativeButton("Закрыть",null).create();
   dialog.setOnDismissListener(x->close());
  }
  void show(){a.cameraDialog=dialog;dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setLayout(-1,-1);if(!live){setToday();loadArchive();}else if(surfaceReady&&player==null)openLive();}
