@@ -1,13 +1,7 @@
-# Регламент единого стиля TuyaServer Android
+# Android UI style rules
 
-Статус: обязательное требование ко всем изменениям интерфейса.
-
-1. Любой новый или изменяемый экран, кнопка, карточка, меню, диалог, переключатель, график и элемент управления должны визуально соответствовать существующему стилю приложения.
-2. Скругления углов, отступы, размеры, типографика, цвета и состояния элементов должны использовать общие компоненты и дизайн-токены; не вводить произвольные квадратные системные элементы.
-3. Стандартные Android AlertDialog, Button, PopupWindow и другие виджеты допустимы только после применения общего оформления приложения. Всплывающие меню должны быть компактными и привязанными к вызывающему элементу, когда это предусмотрено навигацией.
-4. Новые элементы проверять на экранах с разными размерами и темами. Сравнивать с существующими элементами приложения.
-5. Перед выпуском APK проводить визуальную проверку новых и изменённых экранов; успешная компиляция сама по себе не подтверждает соответствие стилю.
-6. При изменении интерфейса не терять существующие функции, настройки, привязки устройств и сохранённые данные.
-7. При противоречии между системным стилем Android и оформлением TuyaServer приоритет имеет согласованный стиль TuyaServer.
-
-Примеры контрольных мест: всплывающее меню «Квартира / Участок» возле значка «Дом»; переключатель периодов «Сутки / Неделя / Месяц / Год»; элементы просмотра камеры.
+- All new and modified screens must use the currently approved visual language, including rounded corners, spacing, colors, typography, interactive states, and accessibility.
+- Shared components and design tokens are the source of truth; do not introduce unstyled system dialogs or buttons.
+- When a new design is approved, update the shared tokens/components and migrate existing screens consistently. Exceptions require explicit approval.
+- Before APK release, review the camera wall, property popup, energy chart, tariff settings, and navigation visually on a device or emulator. A passing compiler alone is insufficient.
+- Preserve stored plan IDs, sensor/camera positions, and server-backed settings while updating visual components.
