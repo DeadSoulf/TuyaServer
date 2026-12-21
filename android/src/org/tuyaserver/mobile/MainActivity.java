@@ -683,14 +683,22 @@ public final class MainActivity extends Activity {
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
   LinearLayout summary=card("Энергомонитор");
-  if(admin())summary.addView(button("Настройки тарифов и энергомонитора",()->editors.preferences()));
+  JSONObject tariff=obj(preferences,"tariff"),dual=obj(tariff,"dual");
+  String mode=tariff.optString("mode","single");
+  metric(summary,"Режим тарифа","dual".equals(mode)?"Двухтарифный":"Однотарифный");
+  if("dual".equals(mode)){
+   metric(summary,"Дневной тариф",number(dual.opt("day_rate"))+" ₽/кВт·ч");
+   metric(summary,"Ночной тариф",number(dual.opt("night_rate"))+" ₽/кВт·ч");
+   caption(summary,"День с "+dual.optString("day_start","07:00")+" · ночь с "+dual.optString("night_start","23:00"));
+  }else metric(summary,"Тариф",number(tariff.opt("value"))+" ₽/кВт·ч");
+  if(admin())summary.addView(button("Настроить тарифы и энергомонитор",()->editors.preferences()));
   JSONArray meters=arr(energy,"devices");JSONObject root=null;
   String rootId=energy.optString("root_id","");
   for(int i=0;i<meters.length();i++){JSONObject d=meters.optJSONObject(i);if(d!=null&&rootId.equals(d.optString("id")))root=d;}
   if(root==null&&meters.length()==1)root=meters.optJSONObject(0);
   if(root!=null){
    JSONObject periods=obj(root,"periods");JSONObject today=periods.optJSONObject("today");
-   if(today!=null)metric(summary,"Сегодня",number(today.opt("kwh"))+" кВт·ч");
+   if(today!=null)metric(summary,"Потребление сегодня",number(today.opt("kwh"))+" кВт·ч");
   }else caption(summary,"Основной вводной счётчик не определён.");
   LinearLayout graph=card("График потребления");
   if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
