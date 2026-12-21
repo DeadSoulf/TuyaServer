@@ -714,7 +714,7 @@ public final class MainActivity extends Activity {
   ArrayList<String> planNames=new ArrayList<>();ArrayList<Long> planIds=new ArrayList<>();String currentName="Выбрать план";
   for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p==null)continue;planIds.add(p.optLong("id"));planNames.add(p.optString("name"));if(p.optLong("id")==planId)currentName=p.optString("name");}
   LinearLayout map=card("");
-  if(planIds.size()>1)map.addView(button(currentName+" ▾",()->new AlertDialog.Builder(this).setTitle("Планы и этажи").setItems(planNames.toArray(new String[0]),(dialog,i)->openPlan(planIds.get(i))).show()));
+  if(planIds.size()>1)map.addView(button(currentName+" ▾",()->chooseMapSpace(plans)));
   else if(mapData!=null){TextView title=text(mapData.optString("name"),16,TEXT);map.addView(title);}
   if(mapData==null){caption(map,"Загрузка плана…");return;}
   MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});
@@ -722,6 +722,26 @@ public final class MainActivity extends Activity {
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
   map.addView(button("Вписать",()->view.fit()));
+ }
+ void chooseMapSpace(JSONArray plans){
+  // Existing plan IDs remain authoritative; grouping never renames or migrates saved plans.
+  ArrayList<String> spaces=new ArrayList<>();ArrayList<ArrayList<Long>> ids=new ArrayList<>();
+  ArrayList<ArrayList<String>> names=new ArrayList<>();
+  for(int i=0;i<plans.length();i++){
+   JSONObject p=plans.optJSONObject(i);if(p==null||p.optLong("id")<=0)continue;
+   String name=p.optString("name","");String lower=name.toLowerCase(java.util.Locale.ROOT);
+   String space=(lower.contains("квартир")||lower.contains("apartment"))?"Квартира":"Дача";
+   int at=spaces.indexOf(space);
+   if(at<0){at=spaces.size();spaces.add(space);ids.add(new ArrayList<Long>());names.add(new ArrayList<String>());}
+   ids.get(at).add(p.optLong("id"));names.get(at).add(name);
+  }
+  if(spaces.isEmpty())return;
+  new AlertDialog.Builder(this).setTitle("Мои объекты").setItems(spaces.toArray(new String[0]),(dialog,selected)->{
+   ArrayList<Long> selectedIds=ids.get(selected);ArrayList<String> selectedNames=names.get(selected);
+   new AlertDialog.Builder(this).setTitle(spaces.get(selected)+" · планы и этажи")
+    .setItems(selectedNames.toArray(new String[0]),(d,i)->openPlan(selectedIds.get(i)))
+    .setNegativeButton("Назад",(d,i)->chooseMapSpace(plans)).show();
+  }).show();
  }
  void openPlan(long id){
   if(busy||(tab!=MAP)||id<=0)return;Api a=api;String t=token;JSONObject[] out=new JSONObject[1];
