@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
- Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);GradientDrawable bg=new GradientDrawable();bg.setColor(0xff262629);bg.setCornerRadius(dp(16));b.setBackground(bg);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
+ Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);GradientDrawable bg=new GradientDrawable();bg.setColor(0xff262629);bg.setCornerRadius(dp(16));b.setBackground(bg);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setPadding(dp(12),dp(8),dp(12),dp(8));LinearLayout.LayoutParams spacing=new LinearLayout.LayoutParams(-1,-2);spacing.topMargin=dp(4);spacing.bottomMargin=dp(4);b.setLayoutParams(spacing);b.setOnClickListener(v->click.run());return b;}
  void addSpacedButton(LinearLayout parent,String label,Runnable action){
   Button b=button(label,action);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
