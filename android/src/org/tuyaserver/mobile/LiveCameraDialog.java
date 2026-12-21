@@ -27,7 +27,7 @@ final class LiveCameraDialog {
   actions.addView(toggle,new LinearLayout.LayoutParams(0,-2,1));
   actions.addView(a.button("Архив",()->a.openCameraVideo(id,name,false,false)),new LinearLayout.LayoutParams(0,-2,1));panel.addView(actions);
   org.json.JSONArray rows=a.arr(a.extra,"cameras");for(int i=0;i<rows.length();i++){org.json.JSONObject row=rows.optJSONObject(i);if(row!=null&&id.equals(row.optString("id"))&&supportsPtz(a,row)){addPtz(panel,actions,row);break;}}
-  dialog=new AlertDialog.Builder(a).setTitle(name).setView(panel).setNegativeButton("Закрыть",null).create();
+  dialog=new AlertDialog.Builder(a).setView(panel).setNegativeButton("Закрыть",null).create();
   stream=new GridStream(a,video,cover,info,id,sub,hasSub,a.cameraWall.focused,a.cameraWall.frames,()->!closed&&a.livePreview==this&&a.cameraDialog==dialog&&dialog.isShowing(),()->{close();a.entryScreen("Сессия или доступ к камере изменились.");});
   // Listener installed after final fields are initialized.
   quality.setOnClickListener(v->{switchQuality();quality.setText(this.sub?"HD":"SD");});
