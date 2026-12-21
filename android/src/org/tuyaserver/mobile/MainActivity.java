@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
- Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(ColorStateList.valueOf(0xff262629));b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
+ Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);GradientDrawable bg=new GradientDrawable();bg.setColor(0xff262629);bg.setCornerRadius(dp(16));b.setBackground(bg);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
  float desiredTextWidth(TextView view){return (float)Math.ceil(android.text.Layout.getDesiredWidth(view.getText(),view.getPaint()))+view.getCompoundPaddingLeft()+view.getCompoundPaddingRight();}
  LinearLayout compactHeader(final TextView heading,final TextView info){
   LinearLayout header=new LinearLayout(this){
@@ -683,15 +683,14 @@ public final class MainActivity extends Activity {
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
   LinearLayout summary=card("Энергомонитор");
+  if(admin())summary.addView(button("Настройки тарифов и энергомонитора",()->editors.preferences()));
   JSONArray meters=arr(energy,"devices");JSONObject root=null;
   String rootId=energy.optString("root_id","");
   for(int i=0;i<meters.length();i++){JSONObject d=meters.optJSONObject(i);if(d!=null&&rootId.equals(d.optString("id")))root=d;}
   if(root==null&&meters.length()==1)root=meters.optJSONObject(0);
   if(root!=null){
    JSONObject periods=obj(root,"periods");JSONObject today=periods.optJSONObject("today");
-   String[] sk={"today","week","month","year"},sl={"Сегодня","Неделя","Месяц","Год"};
-   for(int i=0;i<sk.length;i++){JSONObject p=periods.optJSONObject(sk[i]);if(p!=null)metric(summary,sl[i],number(p.opt("kwh"))+" кВт·ч");}
-   JSONObject cost=obj(energy,"summary");if(cost.length()>0)caption(summary,"Сводка: "+cost.toString());
+   if(today!=null)metric(summary,"Сегодня",number(today.opt("kwh"))+" кВт·ч");
   }else caption(summary,"Основной вводной счётчик не определён.");
   LinearLayout graph=card("График потребления");
   if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
