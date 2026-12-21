@@ -89,17 +89,17 @@ final class MobileEditors {
  void preferences(){
   if(!ready()||a.preferences==null||!a.preferences.optBoolean("writable"))return;
   JSONObject p=prefDraft();long revision=a.preferences.optLong("revision");Form f=new Form();
-  JSONObject tariff=obj(p,"tariff"),dual=obj(tariff,"dual");
+  JSONObject tariff=obj(p,"tariff"),dual=obj(tariff,"dual");if(dual.length()==0)dual=obj(tariff,"saved_dual");
   Spinner mode=f.choose("Режим тарифа",new String[]{"Однотарифный","Двухтарифный"},new String[]{"single","dual"},tariff.optString("mode","single"));
-  EditText rate=f.num("Один тариф, ₽/кВт·ч (пусто — не задан)",value(tariff,"value",""));
+  EditText rate=f.num("Один тариф, ₽/кВт·ч (пусто — не задан)",value(tariff,"value",value(tariff,"saved_single","")));
   EditText day=f.num("Дневной тариф, ₽/кВт·ч",value(dual,"day_rate","")),night=f.num("Ночной тариф, ₽/кВт·ч",value(dual,"night_rate",""));
   EditText dayStart=f.text("Начало дневного (ЧЧ:ММ)",value(dual,"day_start","07:00")),nightStart=f.text("Начало ночного (ЧЧ:ММ)",value(dual,"night_start","23:00"));
   f.note("Время по часовому поясу сервера. Укажите разные времена начала. Стоимость — оценка по текущим тарифам.");
   f.show("Настройки тарифов и энергомонитора",()->{if(choice(mode).equals("dual")){
    double d=number(day),n=number(night);String ds=str(dayStart),ns=str(nightStart);
    if(d<0||n<0||d>100000||n>100000||!ds.matches("([01][0-9]|2[0-3]):[0-5][0-9]")||!ns.matches("([01][0-9]|2[0-3]):[0-5][0-9]")||ds.equals(ns))throw new IllegalArgumentException();
-   p.put("tariff",json("value",JSONObject.NULL,"currency","RUB","mode","dual","dual",json("day_rate",d,"night_rate",n,"day_start",ds,"night_start",ns)));
-  }else{Object v=str(rate).isEmpty()?JSONObject.NULL:number(rate);if(v instanceof Double&&((Double)v<0||(Double)v>100000))throw new IllegalArgumentException();p.put("tariff",json("value",v,"currency","RUB","mode","single"));}savePrefs(p,revision);});
+   p.put("tariff",json("value",JSONObject.NULL,"currency","RUB","mode","dual","dual",json("day_rate",d,"night_rate",n,"day_start",ds,"night_start",ns),"saved_single",str(rate).isEmpty()?JSONObject.NULL:number(rate),"saved_dual",json("day_rate",d,"night_rate",n,"day_start",ds,"night_start",ns)));
+  }else{Object v=str(rate).isEmpty()?JSONObject.NULL:number(rate);if(v instanceof Double&&((Double)v<0||(Double)v>100000))throw new IllegalArgumentException();JSONObject savedDual=json("day_rate",str(day).isEmpty()?0:number(day),"night_rate",str(night).isEmpty()?0:number(night),"day_start",str(dayStart),"night_start",str(nightStart));p.put("tariff",json("value",v,"currency","RUB","mode","single","saved_single",v,"saved_dual",savedDual));}savePrefs(p,revision);});
  }
  void groups(){
   if(!ready()||a.preferences==null)return;JSONArray gs=arr(obj(a.preferences,"prefs"),"groups");String[] labels=new String[gs.length()+1];labels[0]="+ Новая группа";for(int i=0;i<gs.length();i++)labels[i+1]=at(gs,i).optString("name");
