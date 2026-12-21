@@ -165,9 +165,7 @@ final class CameraWall {
   }
   frame.setContentDescription(name+", "+note+(enabled?", открыть камеру":""));
   card.addView(frame,new LinearLayout.LayoutParams(-1,-2));
-  LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);title.setPadding(dp(10),dp(8),dp(8),0);
-  TextView dot=a.text("●",11,enabled?0xffeab771:MUTED);dot.setContentDescription(enabled?"Включена":"Отключена");
-  title.addView(dot);TextView text=a.text(name,14,TEXT);text.setSingleLine();text.setEllipsize(TextUtils.TruncateAt.END);text.setPadding(dp(6),0,0,0);title.addView(text,weight());card.addView(title);
+  // Camera names remain available in accessibility descriptions and camera settings.
   LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.CENTER_VERTICAL);
   TextView archive=action("Архив","Архив · "+name,()->a.openCameraVideo(id,name,false,false));archive.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);archive.setPadding(dp(10),0,0,0);
   actions.addView(archive,weight());
