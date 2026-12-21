@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
- JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;boolean mapObjectChosen=false;JSONObject energyGraph;MapCanvas mapView;
+ JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;boolean mapObjectChosen=false;String mapSpace="Участок";String energyPeriod="week";JSONObject energyGraph;MapCanvas mapView;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
  boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
@@ -702,8 +702,8 @@ public final class MainActivity extends Activity {
    LinearLayout meter=card("Вводной счётчик");
    deviceArt(meter,root);
    JSONObject periods=obj(root,"periods");
-   String[] keys={"today","month","year"},labels={"Сегодня","Месяц","Год"};
-   for(int i=0;i<keys.length;i++){JSONObject p=periods.optJSONObject(keys[i]);if(p!=null)metric(meter,labels[i],number(p.opt("kwh"))+" кВт·ч");}
+   String[] meterKeys={"today","month","year"},meterLabels={"Сегодня","Месяц","Год"};
+   for(int i=0;i<meterKeys.length;i++){JSONObject p=periods.optJSONObject(meterKeys[i]);if(p!=null)metric(meter,meterLabels[i],number(p.opt("kwh"))+" кВт·ч");}
   }
  }
  void renderCatalog(String domain){
