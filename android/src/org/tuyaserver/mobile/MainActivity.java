@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
  static final String[] PAGES={"Обзор","Устройства","Энергомониторинг","Климат","Избранное","Карта дома","Автоматизация","Интеграции","Журнал событий","Настройки","Диагностика","Дом","Яндекс","Камеры"};
  static final int OVERVIEW=0,DEVICES=1,ENERGY=2,CLIMATE=3,FAVORITES=4,MAP=5,AUTOMATION=6,INTEGRATIONS=7,EVENTS=8,SETTINGS=9,DIAGNOSTICS=10,HOME=11,YANDEX=12,CAMERAS=13;
  final HomePanel home=new HomePanel(this); JSONObject weekUsage; long weekLoadedAt; String weekMeter="";
- JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;MapCanvas mapView;
+ JSONObject catalog,extra,mapData,preferences,automationCatalog;JSONArray mapCameras=new JSONArray(); final MobileEditors editors=new MobileEditors(this);String optionalError="",filter="",search="";long planId=0;boolean mapObjectChosen=false;JSONObject energyGraph;MapCanvas mapView;
  ScrollView scroll;TextView sectionTitle;LinearLayout results;boolean rerendering=false;
  boolean admin(){return "admin".equals(role);}
  boolean adminPage(int p){return p==MAP||p==AUTOMATION||p==EVENTS||p==DIAGNOSTICS;}
@@ -364,7 +364,7 @@ public final class MainActivity extends Activity {
  void selectPage(int page){
   if(home.dragging())return;
   if(adminPage(page)&&!admin())return;
-  if(tab!=page){cameraWall.clear();closeCameraDialog();tab=page;mapView=null;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
+  if(tab!=page){if(page==MAP){mapObjectChosen=false;planId=0;}cameraWall.clear();closeCameraDialog();tab=page;mapView=null;home.expanded="";home.clearDetail();catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();optionalError="";dashboard();}
   if(!busy)load();
  }
  interface Task{void run()throws Exception;}
@@ -403,7 +403,10 @@ public final class MainActivity extends Activity {
      else try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);fetchedWeek[0]=true;}catch(Api.Failure e){if(e.status==401)throw e;}catch(Exception ignored){}
     }
    }
-   if(selected==ENERGY)out[3]=a.get("/energy",t);
+   if(selected==ENERGY){out[3]=a.get("/energy",t);
+    String meter=out[2].optString("root_id","");
+    if(!meter.isEmpty())try{out[7]=a.get("/energy/history?did="+Uri.encode(meter)+"&metric=usage&period=week",t);}catch(Api.Failure e){if(e.status==401)throw e;}catch(Exception ignored){}
+   }
    else if(selected==CLIMATE)out[3]=a.get("/climate",t);
    else if(selected==INTEGRATIONS)out[4]=a.get("/modules",t);
    else if(selected==YANDEX)out[4]=optional(a,t,"/yandex/status",err);
@@ -432,10 +435,10 @@ public final class MainActivity extends Activity {
     // A newer server revision invalidates the cached plan before rendering.
     if(mapData!=null){boolean current=false;JSONArray plans=arr(out[4],"plans");for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p!=null&&p.optLong("id")==planId&&p.optLong("revision")==mapData.optLong("revision"))current=true;}if(!current)mapData=null;}
    }else mapCameras=new JSONArray();
-   boolean sameMapList=selected==MAP&&extra!=null&&out[4]!=null&&extra.toString().equals(out[4].toString());energy=out[2];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
+   boolean sameMapList=selected==MAP&&extra!=null&&out[4]!=null&&extra.toString().equals(out[4].toString());energy=out[2];if(selected==ENERGY)energyGraph=out[7];catalog=out[3];extra=out[4];preferences=out[5];automationCatalog=out[6];optionalError=err[0];
    if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}
    status.setText("●  На связи · "+user);if(sameMapList&&mapData!=null&&mapView!=null&&mapView.isAttachedToWindow()){mapView.updateDevices(mapSources());return;}render();home.ensureDetail();
-   if((selected==MAP)&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
+   if((selected==MAP)&&mapObjectChosen&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
     JSONArray plans=arr(extra,"plans");long choice=plans.optJSONObject(0).optLong("id");
     for(int i=0;i<plans.length();i++)if(plans.optJSONObject(i).optLong("id")==planId)choice=planId;
     openPlan(choice);
@@ -671,17 +674,25 @@ public final class MainActivity extends Activity {
  }
  void renderEnergy(){
   if(energy==null){caption(content,"Обновите данные энергомониторинга.");return;}
-  LinearLayout c=card("Потребление и стоимость");JSONObject config=obj(energy,"tariff_config"),dual=obj(config,"dual");boolean two="dual".equals(config.optString("mode"));
-  if(two)caption(c,"День с "+dual.optString("day_start")+" — "+rubles(dual.opt("day_rate"))+"/кВт·ч; ночь с "+dual.optString("night_start")+" — "+rubles(dual.opt("night_rate"))+"/кВт·ч. Часовой пояс: "+energy.optString("timezone"));
-  else caption(c,"Текущий тариф: "+rubles(energy.opt("tariff"))+" / кВт·ч.");
-  caption(c,"Оценка по текущему тарифу только учтённых интервалов.");
-  if(preferences!=null&&preferences.optBoolean("writable"))c.addView(button("Настроить тарифы",()->editors.preferences()));
-  if(!"RUB".equals(energy.optString("currency")))caption(c,"Для тарифа в рублях обновите сервер до 1.1.5.");
-  JSONArray a=arr(energy,"devices");for(int i=0;i<a.length();i++){JSONObject d=a.optJSONObject(i);if(d==null)continue;
-   LinearLayout e=card(d.optString("name")+(d.optString("id").equals(energy.optString("root_id"))?" · основной ввод":""));deviceArt(e,d);JSONObject periods=obj(d,"periods");
-   String[] keys={"today","month","year"},names={"Сегодня","Месяц","Год"};for(int j=0;j<3;j++){JSONObject p=periods.optJSONObject(keys[j]);if(p!=null){metric(e,names[j],number(p.opt("kwh"))+" кВт·ч");caption(e,"Стоимость "+rubles(p.opt("estimated_cost"))+" · покрытие "+number(p.opt("coverage_percent"))+"%");if(two){caption(e,"День: "+number(p.opt("day_kwh"))+" кВт·ч · "+rubles(p.opt("day_cost")));caption(e,"Ночь: "+number(p.opt("night_kwh"))+" кВт·ч · "+rubles(p.opt("night_cost")));}}}
-  }if(a.length()==0)caption(c,"Нет доступных счётчиков.");
-  renderCatalog("energy");
+  LinearLayout summary=card("Энергомонитор");
+  JSONArray meters=arr(energy,"devices");JSONObject root=null;
+  String rootId=energy.optString("root_id","");
+  for(int i=0;i<meters.length();i++){JSONObject d=meters.optJSONObject(i);if(d!=null&&rootId.equals(d.optString("id")))root=d;}
+  if(root==null&&meters.length()==1)root=meters.optJSONObject(0);
+  if(root!=null){
+   JSONObject periods=obj(root,"periods");JSONObject today=periods.optJSONObject("today");
+   if(today!=null)metric(summary,"Потребление сегодня",number(today.opt("kwh"))+" кВт·ч");
+  }else caption(summary,"Основной вводной счётчик не определён.");
+  LinearLayout graph=card("График потребления");
+  if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
+  else caption(graph,"История потребления пока недоступна.");
+  if(root!=null){
+   LinearLayout meter=card("Вводной счётчик");
+   deviceArt(meter,root);
+   JSONObject periods=obj(root,"periods");
+   String[] keys={"today","month","year"},labels={"Сегодня","Месяц","Год"};
+   for(int i=0;i<keys.length;i++){JSONObject p=periods.optJSONObject(keys[i]);if(p!=null)metric(meter,labels[i],number(p.opt("kwh"))+" кВт·ч");}
+  }
  }
  void renderCatalog(String domain){
   JSONArray a=arr(catalog,"devices");
@@ -711,17 +722,34 @@ public final class MainActivity extends Activity {
   mapView=null;
   JSONArray plans=arr(extra,"plans");
   if(plans.length()==0){caption(card("План дома"),extra==null?"Загрузка…":"Нет сохранённого плана. Настройте его в веб-интерфейсе.");return;}
-  ArrayList<String> planNames=new ArrayList<>();ArrayList<Long> planIds=new ArrayList<>();String currentName="Выбрать план";
-  for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p==null)continue;planIds.add(p.optLong("id"));planNames.add(p.optString("name"));if(p.optLong("id")==planId)currentName=p.optString("name");}
+  if(!mapObjectChosen){
+   LinearLayout picker=card("Выберите объект");
+   picker.addView(button("Квартира",()->chooseMapObject(plans,"Квартира")));
+   picker.addView(button("Участок",()->chooseMapObject(plans,"Участок")));
+   return;
+  }
   LinearLayout map=card("");
-  if(planIds.size()>1)map.addView(button(currentName+" ▾",()->chooseMapSpace(plans)));
-  else if(mapData!=null){TextView title=text(mapData.optString("name"),16,TEXT);map.addView(title);}
+  map.addView(button("← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;render();}));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
   MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});
   mapView=view;
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
   map.addView(button("Вписать",()->view.fit()));
+ }
+ void chooseMapObject(JSONArray plans,String space){
+  ArrayList<Long> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
+  for(int i=0;i<plans.length();i++){
+   JSONObject p=plans.optJSONObject(i);if(p==null||p.optLong("id")<=0)continue;
+   String name=p.optString("name","");String lower=name.toLowerCase(java.util.Locale.ROOT);
+   boolean apartment=lower.contains("квартир")||lower.contains("apartment");
+   if(apartment=="Квартира".equals(space)){ids.add(p.optLong("id"));names.add(name);}
+  }
+  if(ids.isEmpty()){new AlertDialog.Builder(this).setTitle(space).setMessage("Для этого объекта пока нет планов. Добавьте план в веб-интерфейсе.").setPositiveButton("OK",null).show();return;}
+  if(ids.size()==1){mapObjectChosen=true;openPlan(ids.get(0));return;}
+  new AlertDialog.Builder(this).setTitle(space+" · планы и этажи")
+   .setItems(names.toArray(new String[0]),(d,i)->{mapObjectChosen=true;openPlan(ids.get(i));})
+   .setNegativeButton("Назад",null).show();
  }
  void chooseMapSpace(JSONArray plans){
   // Existing plan IDs remain authoritative; grouping never renames or migrates saved plans.
