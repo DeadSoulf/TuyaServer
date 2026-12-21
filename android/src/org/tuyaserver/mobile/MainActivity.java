@@ -235,6 +235,12 @@ public final class MainActivity extends Activity {
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
  Button button(String s,Runnable click){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);GradientDrawable bg=new GradientDrawable();bg.setColor(0xff262629);bg.setCornerRadius(dp(16));b.setBackground(bg);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setOnClickListener(v->click.run());return b;}
+ void addSpacedButton(LinearLayout parent,String label,Runnable action){
+  Button b=button(label,action);
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.topMargin=dp(6);lp.bottomMargin=dp(6);
+  parent.addView(b,lp);
+ }
  float desiredTextWidth(TextView view){return (float)Math.ceil(android.text.Layout.getDesiredWidth(view.getText(),view.getPaint()))+view.getCompoundPaddingLeft()+view.getCompoundPaddingRight();}
  LinearLayout compactHeader(final TextView heading,final TextView info){
   LinearLayout header=new LinearLayout(this){
@@ -704,7 +710,7 @@ public final class MainActivity extends Activity {
   if(energyGraph!=null)graph.addView(new HistoryPlot(this,energyGraph,"кВт·ч"),new LinearLayout.LayoutParams(-1,dp(250)));
   else caption(graph,"История потребления пока недоступна.");
   LinearLayout periodsBar=new LinearLayout(this);String[] labels={"Сутки","Неделя","Месяц","Год"},keys={"day","week","month","year"};
-  for(int i=0;i<keys.length;i++){final String period=keys[i];Button b=button(labels[i]+(period.equals(energyPeriod)?" ✓":""),()->setEnergyPeriod(period));periodsBar.addView(b,new LinearLayout.LayoutParams(0,-2,1));}graph.addView(periodsBar);
+  for(int i=0;i<keys.length;i++){final String period=keys[i];Button b=button(labels[i],()->setEnergyPeriod(period));b.setTextSize(12);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));b.setPadding(dp(3),0,dp(3),0);if(period.equals(energyPeriod))b.setTextColor(GOLD);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),1);lp.leftMargin=dp(4);lp.rightMargin=dp(4);periodsBar.addView(b,lp);}graph.addView(periodsBar);
   if(root!=null){
    LinearLayout meter=card("Вводной счётчик");
    deviceArt(meter,root);
@@ -746,8 +752,8 @@ public final class MainActivity extends Activity {
    return;
   }
   LinearLayout map=card("");
-  map.addView(button("← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;chooseMapPopup(arr(extra,"plans"));}));
-  map.addView(button("Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace)));
+  addSpacedButton(map,"← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;chooseMapPopup(arr(extra,"plans"));});
+  addSpacedButton(map,"Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
   MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});
   mapView=view;
@@ -761,8 +767,8 @@ public final class MainActivity extends Activity {
   LinearLayout choices=vertical();choices.setPadding(dp(8),dp(8),dp(8),dp(8));
   android.widget.PopupWindow popup=new android.widget.PopupWindow(choices,dp(200),-2,true);
   choices.setBackground(surface(false));popup.setBackgroundDrawable(surface(false));popup.setOutsideTouchable(true);popup.setElevation(dp(8));
-  choices.addView(button("Квартира",()->{popup.dismiss();chooseMapObject(plans,"Квартира");}));
-  choices.addView(button("Участок",()->{popup.dismiss();chooseMapObject(plans,"Участок");}));
+  addSpacedButton(choices,"Квартира",()->{popup.dismiss();chooseMapObject(plans,"Квартира");});
+  addSpacedButton(choices,"Участок",()->{popup.dismiss();chooseMapObject(plans,"Участок");});
   popup.setOnDismissListener(()->mapPopupVisible=false);
   View anchor=bottomNav!=null?bottomNav:root;
   anchor.post(()->{if(tab==MAP&&!mapObjectChosen&&mapPopupVisible&&anchor.getWindowToken()!=null)popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));else mapPopupVisible=false;});
