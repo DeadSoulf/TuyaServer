@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-20",
+  "updated": "2026-12-22",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -10,7 +10,7 @@
       "priority": "high",
       "status": "installed",
       "depends_on": [],
-      "evidence": "12.12: Core и Noise 1.1.32, SHA-256/Ed25519 Noise проверены ранее доверенным ключом, служба active, TCP 8181 доступен, файлы идентичности и список клиентов не изменились, Core PID и /api/health OK. Полный вход с телефона после обновления не проверен. 13.12: Core и Noise 1.1.45 установлены с проверкой подписей, ключи и список клиентов сохранены."
+      "evidence": "12.12: Core и Noise 1.1.32, SHA-256/Ed25519 Noise проверены ранее доверенным ключом, служба active, TCP 8181 доступен, файлы идентичности и список клиентов не изменились, Core PID и /api/health OK. Полный вход с телефона после обновления не проверен. 13.12: Core и Noise 1.1.45 установлены с проверкой подписей, ключи и список клиентов сохранены. 22.12: read-only production /api/health confirms Core 1.1.60, service and Noise active, ports 8080/8181 listening. Candidate 1.1.61: github_update and unified_update isolated fixtures PASS. Daily backup service failed (backup deadline exceeded); do not install without verified backup/rehearsal and owner confirmation."
     },
     {
       "id": "TS-02",
@@ -39,7 +39,7 @@
       "priority": "high",
       "status": "released",
       "depends_on": [],
-      "evidence": "Тег android-v0.5.29 существует. Точная установленная версия отдельно не измерена. 13.12: Android 0.5.35 опубликован, SHA-256 APK совпал. Установка на телефоне не проверена. 14.12: Android 0.5.46 — адаптивная иконка (API 26+) и круглая векторная fallback-иконка (API 24–25), золотой дом и кольцо на графитовом фоне. Версии manifest/AppUpdate синхронизированы; сборка, подпись, публикация и проверка на телефоне не подтверждены. Серверная часть не изменялась."
+      "evidence": "Тег android-v0.5.29 существует. Точная установленная версия отдельно не измерена. 13.12: Android 0.5.35 опубликован, SHA-256 APK совпал. Установка на телефоне не проверена. 14.12: Android 0.5.46 — адаптивная иконка (API 26+) и круглая векторная fallback-иконка (API 24–25), золотой дом и кольцо на графитовом фоне. Версии manifest/AppUpdate синхронизированы; сборка, подпись, публикация и проверка на телефоне не подтверждены. Серверная часть не изменялась. 22.12: Android 0.5.72 published (target 64777c6); candidate 0.5.73 code 80, immutable new tag expected from CI. Physical installed version not reverified."
     },
     {
       "id": "TS-05",
@@ -432,7 +432,7 @@
       "priority": "high",
       "status": "partial",
       "depends_on": [],
-      "evidence": "15.12: Core/Web 1.1.53 (кандидат): список пользователей и назначенных прав вынесен первым блоком в Настройки, отдельная загрузка и кнопка обновления; счётчики просмотра, управления, камер из SQLite, детальный редактор прав, явное состояние пустого списка/ошибки. ACL не расширены, создание и сохранение прежними API. Добавлены проверки GET /api/users после создания и назначения прав, запрета viewer. JS syntax PASS; CI/установка не подтверждены. Read-only проверка рабочего Core 1.1.52: в рабочей users и family_access нет дополнительных аккаунтов или назначений; причина отсутствия записей не установлена. 15.12: кандидат Core 1.1.55, TS-40: действующий Core 1.1.54 ответил health OK; в user_save обнаружен мгновенный try_lock общего контроллера, конкурирующий с фоновым опросом. Создание/изменение аккаунта, смена пароля и сохранение ACL теперь ждут существующую metadata-блокировку до 8 секунд; приоритет физических команд, freeze, проверки прав и транзакции сохранены. Изолированные тесты Controller: 7/7 PASS. Добавлен тест account_guard_waits_for_poll_and_respects_freeze; полная Rust-сборка и API-тесты CI ещё не подтверждены. Рабочие службы и БД не изменялись."
+      "evidence": "15.12: Core/Web 1.1.53 (кандидат): список пользователей и назначенных прав вынесен первым блоком в Настройки, отдельная загрузка и кнопка обновления; счётчики просмотра, управления, камер из SQLite, детальный редактор прав, явное состояние пустого списка/ошибки. ACL не расширены, создание и сохранение прежними API. Добавлены проверки GET /api/users после создания и назначения прав, запрета viewer. JS syntax PASS; CI/установка не подтверждены. Read-only проверка рабочего Core 1.1.52: в рабочей users и family_access нет дополнительных аккаунтов или назначений; причина отсутствия записей не установлена. 15.12: кандидат Core 1.1.55, TS-40: действующий Core 1.1.54 ответил health OK; в user_save обнаружен мгновенный try_lock общего контроллера, конкурирующий с фоновым опросом. Создание/изменение аккаунта, смена пароля и сохранение ACL теперь ждут существующую metadata-блокировку до 8 секунд; приоритет физических команд, freeze, проверки прав и транзакции сохранены. Изолированные тесты Controller: 7/7 PASS. Добавлен тест account_guard_waits_for_poll_and_respects_freeze; полная Rust-сборка и API-тесты CI ещё не подтверждены. Рабочие службы и БД не изменялись. 22.12: Candidate Core 1.1.61 / Android 0.5.73 on base 691f9af: shared admin-only Web/Mobile account creation/list and revisioned camera grants, X-Tuya-Request and mobile bearer, default deny and preserved unrelated grants, lifecycle-safe Android editor; concurrent metadata reservation waits within existing timeout, freeze/command priority unchanged. Rust --locked --lib: 190 PASS, 0 FAIL, 1 ignored; debug build PASS; independent static review after fixes: no blockers. Final video API/mobile ACL fixture PASS (235.42 s; 3/3 selected fixtures PASS, no skips); signed CI publication pending; phone and production not changed."
     },
     {
       "id": "TS-41",

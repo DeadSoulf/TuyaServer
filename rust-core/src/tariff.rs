@@ -11,6 +11,8 @@ pub(crate) struct Tariff{
     pub value:Option<f64>,pub currency:String,
     #[serde(default,skip_serializing_if="Option::is_none")]pub mode:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub dual:Option<Dual>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub saved_single:Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub saved_dual:Option<Dual>,
 }
 impl Default for Tariff{fn default()->Self{Self{value:None,currency:"RUB".into(),mode:None,dual:None,saved_single:None,saved_dual:None}}}
 fn rate(v:f64)->bool{v.is_finite()&&(0. ..=100000.).contains(&v)}

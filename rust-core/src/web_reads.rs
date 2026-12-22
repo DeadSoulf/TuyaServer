@@ -1,11 +1,11 @@
 //! Read-only web API, ACL projection and live-data freshness.
 use super::*;
 #[derive(Clone,Copy)]enum Read{Modules,Cost,Devices,Zigbee,Live,Favorites,Order,Preferences,Events,Users,Diagnostics,Energy,Climate,Yandex,Consumption}
-async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
+async fn read(app:Shared,h:HeaderMap,which:Read,mobile:bool)->ApiResult{
     work(app,move|app,db|{
         // Session, role and resource projection all use a single SQLite read snapshot.
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
-        let u=principal(app,&tx,&h)?.ok_or_else(unauth)?;
+        let u=if mobile{app.sessions.principal(&tx,&token(&h)?).map_err(internal)?.ok_or_else(unauth)?}else{principal(app,&tx,&h)?.ok_or_else(unauth)?};
         let policy=Policy::load(&tx,&u.username).map_err(internal)?;
         if matches!(which,Read::Events|Read::Users|Read::Diagnostics)&&u.role!="admin"{return Err(denied())}
         let value=match which{
@@ -52,7 +52,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
         tx.commit().map_err(internal)?;Ok(Json(value))
     }).await
 }
-macro_rules! handler{($name:ident,$v:ident)=>{pub(super) async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v).await}}}
+macro_rules! handler{($name:ident,$v:ident)=>{pub(super) async fn $name(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::$v,false).await}}}
 handler!(modules,Modules);handler!(cost,Cost);handler!(devices,Devices);handler!(zigbee,Zigbee);handler!(live,Live);handler!(favorites,Favorites);handler!(order,Order);handler!(preferences,Preferences);handler!(events,Events);handler!(users,Users);handler!(diagnostics,Diagnostics);handler!(energy,Energy);handler!(consumption,Consumption);handler!(climate,Climate);handler!(yandex,Yandex);
 async fn history(app:Shared,h:HeaderMap,q:HistoryQuery,domain:Domain)->ApiResult{
     work(app,move|app,db|{
@@ -161,3 +161,5 @@ pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->
         assert!(!zigbee_read_fresh(&c,"g","climate",9000,10160).unwrap());
     }
 }
+
+pub(super) async fn users_mobile(State(app):State<Shared>,h:HeaderMap)->ApiResult{read(app,h,Read::Users,true).await}

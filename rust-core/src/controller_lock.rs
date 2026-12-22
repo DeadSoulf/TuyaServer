@@ -21,9 +21,16 @@ impl Controller{
     // explicit command/update reservation. Physical commands retain priority.
     pub(crate) fn metadata(&self,limit:Duration)->Option<MutexGuard<'_,()>>{
         if self.frozen.load(Ordering::Acquire){return None}
-        if self.metadata_waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return None}
-        let _reservation=Reservation(&self.metadata_waiting);
         let deadline=Instant::now()+limit;
+        loop {
+            if self.frozen.load(Ordering::Acquire){return None}
+            if self.metadata_waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok(){break}
+            let left=deadline.saturating_duration_since(Instant::now());
+            if left.is_zero(){return None}
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+            if Instant::now()>=deadline{return None}
+        }
+        let _reservation=Reservation(&self.metadata_waiting);
         loop{
             if self.frozen.load(Ordering::Acquire){return None}
             if !self.reserved.load(Ordering::Acquire){
@@ -91,6 +98,18 @@ impl Controller{
             drop(poll);waiter.join().unwrap();
         });
         assert!(!c.metadata_waiting.load(Ordering::Acquire));assert!(c.try_lock().is_ok());
+    }
+    #[test]fn concurrent_metadata_waiters_serialize_without_immediate_conflict(){
+        let c=Controller::default();let poll=c.try_lock().unwrap();
+        std::thread::scope(|s|{
+            let first=s.spawn(||{let _g=c.metadata(Duration::from_secs(2)).expect("first metadata waits");std::thread::sleep(Duration::from_millis(30));});
+            let deadline=Instant::now()+Duration::from_secs(1);
+            while !c.metadata_waiting.load(Ordering::Acquire){assert!(Instant::now()<deadline);std::thread::yield_now()}
+            let second=s.spawn(||c.metadata(Duration::from_secs(2)).is_some());
+            std::thread::sleep(Duration::from_millis(30));drop(poll);
+            first.join().unwrap();assert!(second.join().unwrap());
+        });
+        assert!(!c.metadata_waiting.load(Ordering::Acquire));
     }
     #[test]fn explicit_command_precedes_waiting_metadata(){
         let c=Controller::default();let poll=c.try_lock().unwrap();

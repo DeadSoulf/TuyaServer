@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-20",
-  "source_base": "c54d319f2f9bfe2a69e267e4b278d670acb0e53b",
+  "observed_date": "2026-12-22",
+  "source_base": "691f9af498f902b303ddb9551f577cbb36920dec",
   "production": {
-    "core": "1.1.59",
+    "core": "1.1.60",
     "noise": "active; version not reverified",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 5,
-    "soak": "Core 1.1.59 active, HTTPS health OK, 0 service restarts; sixth camera pending Frigate sync"
+    "soak": "Core and Noise active; health OK; current camera count and completed soak not reverified; daily backup failed: backup deadline exceeded"
   },
   "android": {
-    "published": "0.5.63",
+    "published": "0.5.72",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "0.5.63 (owner confirmed)"
+    "installed_version": "0.5.63 (past owner confirmation; not reverified 22.12)"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",
-    "active_workers": "none_after_first_wave",
+    "active_workers": "none after independent read-only review",
     "limit": 3
   },
   "notes": [
@@ -76,7 +76,8 @@
     "18.12: Android 0.5.52 (кандидат): нижнее меню использует общую поверхность карточек с радиусом 16 dp, тонкой обводкой и 6 dp зазором от содержимого; clipToOutline исключает прямоугольные углы. Иконки, подписи, активный цвет, цели нажатия 64 dp, прямые переходы, swipe 0.5.50 и accessibility action сохранены. Статические Android map/device/compact header/rounded nav PASS; gradle_retry_test 7/7, git diff --check PASS. Android CI, подписанная публикация и внешний вид на телефоне пока не подтверждены. Core, Noise и рабочие службы не менялись.",
     "20.12, TS-45: владелец подтвердил автоматический перезапуск Frigate после изменения камеры, краткий перерыв видеопотоков и записи допустим. Диагностика: оба H.264 потока шестой панели декодируются; её настройки не переданы в активный Frigate. Подготовлен Core 1.1.60 / Android 0.5.64 с автоматической передачей и запросом перезапуска, состояниями ошибки/повтора; рабочие службы не менялись.",
     "TS-45: 189/189 исполняемых Rust unit tests PASS, один LAN-тест ignored; mock camera manager и camera path smoke PASS; Android и Web static checks PASS. Новый APK локально не собран из-за отсутствия SDK/JDK; CI и production acceptance ожидаются.",
-    "TS-45: итоговый Core 1.1.60 debug build и camera_manager_smoke с подставным loopback Frigate PASS, проверены Web/Mobile, ошибки передачи/перезапуска, повтор, отсутствие writer-lock при HTTP и отзыв авторизации. Production Frigate не перезапускался."
+    "TS-45: итоговый Core 1.1.60 debug build и camera_manager_smoke с подставным loopback Frigate PASS, проверены Web/Mobile, ошибки передачи/перезапуска, повтор, отсутствие writer-lock при HTTP и отзыв авторизации. Production Frigate не перезапускался.",
+    "22.12: Candidate Core 1.1.61 / Android 0.5.73: mobile accounts and camera ACL, bounded metadata contention fix, tariff saved_single/saved_dual compile repair. Cargo lib 190 PASS/1 ignored; debug build PASS; isolated github_update and unified_update PASS; final static review no blockers. Final video API/mobile ACL fixture PASS; all 3 selected fixtures PASS, no skips; signed CI/phone/production installation not confirmed. Older V2 1.1.59 logs: 188 PASS/1 ignored and release build PASS, not acceptance of current V2 architecture."
   ],
   "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
 }

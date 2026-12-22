@@ -228,9 +228,9 @@ public final class MainActivity extends Activity {
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){cameraWall.clear();closeCameraDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
- @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();unlockMethods.cancel();}
- @Override protected void onDestroy(){cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
+ @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();closeAccountDialog();unlockMethods.cancel();}
+ @Override protected void onDestroy(){closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -273,8 +273,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   executor.execute(()->{
@@ -1219,15 +1219,91 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);b.setLayoutParams(lp);
   return b;
  }
+ AlertDialog accountDialog;
+ void closeAccountDialog(){if(accountDialog!=null){AlertDialog old=accountDialog;accountDialog=null;old.dismiss();}}
+ boolean accountReady(int g,Api a,String t){return visible&&admin()&&!busy&&generation==g&&a==api&&t!=null&&t.equals(token);}
+ void showAccountDialog(AlertDialog dialog,Runnable clear){
+  closeAccountDialog();accountDialog=dialog;
+  dialog.setOnDismissListener(d->{if(clear!=null)clear.run();if(accountDialog==dialog)accountDialog=null;});
+  dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setBackgroundDrawable(surface(false));
+ }
  void loadUsers(){
-  if(!admin()||busy||token==null)return;
-  final JSONObject[] out=new JSONObject[1];Api a=api;String t=token;
+  final int g=generation;final Api a=api;final String t=token;
+  if(!accountReady(g,a,t))return;
+  final JSONObject[] out=new JSONObject[1];
   request(()->out[0]=a.get("/users",t),()->{
-   JSONArray rows=arr(out[0],"users");String[] names=new String[rows.length()];
-   for(int i=0;i<rows.length();i++){JSONObject u=rows.optJSONObject(i);names[i]=u==null?"Пользователь":u.optString("username",u.optString("name","Пользователь"));}
-   new AlertDialog.Builder(this).setTitle("Пользователи").setItems(names,(d,i)->new AlertDialog.Builder(this)
-    .setTitle(names[i]).setMessage("Редактирование прав будет доступно после подтверждения серверного API.").setPositiveButton("Закрыть",null).show())
-    .setPositiveButton("Закрыть",null).show();
+   if(!accountReady(g,a,t))return;
+   try{
+    JSONArray rows=out[0].getJSONArray("users");String[] names=new String[rows.length()];
+    for(int i=0;i<rows.length();i++)names[i]=rows.getJSONObject(i).getString("username");
+    AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Пользователи").setItems(names,(d,i)->{
+     if(!accountReady(g,a,t))return;
+     JSONObject u=rows.optJSONObject(i);if(u!=null&&!u.optBoolean("owner")&&!names[i].equals(user))editAccount(u);
+    }).setPositiveButton("Закрыть",null).create();
+    showAccountDialog(dialog,null);
+   }catch(JSONException e){status.setText("Список пользователей не подтверждён сервером");}
+  },false);
+ }
+ void editAccount(JSONObject existing){
+  boolean create=existing==null;final int g=generation;final Api a=api;final String t=token;
+  if(!accountReady(g,a,t))return;
+  LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(8),dp(20),dp(8));
+  EditText login=new EditText(this),password=new EditText(this);
+  login.setHint("Логин");login.setSingleLine(true);login.setSaveEnabled(false);
+  login.setText(create?"":existing.optString("username"));login.setEnabled(create);
+  password.setHint(create?"Пароль":"Новый пароль (необязательно)");password.setSingleLine(true);password.setSaveEnabled(false);password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  panel.addView(login);panel.addView(password);
+  String[] roles={"viewer","operator","admin"};RadioGroup choices=new RadioGroup(this);
+  for(int i=0;i<roles.length;i++){RadioButton r=new RadioButton(this);r.setId(100+i);r.setText(new String[]{"Просмотр","Управление","Администратор"}[i]);choices.addView(r);if(roles[i].equals(create?"viewer":existing.optString("role")))choices.check(100+i);}
+  panel.addView(choices);CheckBox enabled=new CheckBox(this);enabled.setText("Аккаунт активен");enabled.setChecked(create||existing.optBoolean("enabled"));panel.addView(enabled);
+  ScrollView accountScroll=new ScrollView(this);accountScroll.addView(panel);
+  AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(create?"Добавить пользователя":"Изменить пользователя").setView(accountScroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null);
+  if(!create&&!"admin".equals(existing.optString("role")))builder.setNeutralButton("Камеры",(d,w)->{if(accountReady(g,a,t))editCameraGrants(existing.optString("username"));});
+  AlertDialog dialog=builder.create();showAccountDialog(dialog,()->password.setText(""));
+  dialog.getButton(-1).setOnClickListener(v->{
+   if(accountDialog!=dialog||!accountReady(g,a,t))return;
+   String name=login.getText().toString().trim().toLowerCase(Locale.ROOT),pass=password.getText().toString();int idx=choices.getCheckedRadioButtonId()-100;
+   if(!name.matches("[a-z0-9][a-z0-9_.-]{2,39}")||name.equals("admin")){login.setError("Логин: 3–40 латинских символов");return;}
+   if(idx<0||idx>2)return;
+   if((create||!pass.isEmpty())&&(pass.length()<(idx==2?15:6)||pass.length()>256)){password.setError("Недопустимая длина пароля");return;}
+   try{JSONObject body=new JSONObject().put("username",name).put("password",pass).put("role",roles[idx]).put("enabled",enabled.isChecked()).put("create",create);
+    dialog.dismiss();
+    request(()->{if(!a.post("/users",t,body).optBoolean("ok"))throw new java.io.IOException("Сохранение не подтверждено");
+     JSONArray saved=a.get("/users",t).getJSONArray("users");boolean verified=false;
+     for(int i=0;i<saved.length();i++){JSONObject row=saved.getJSONObject(i);if(name.equals(row.optString("username"))&&roles[idx].equals(row.optString("role"))&&row.optBoolean("enabled")==body.getBoolean("enabled"))verified=true;}
+     if(!verified)throw new java.io.IOException("Аккаунт не подтверждён сервером");
+    },()->{if(accountReady(g,a,t)){if(idx!=2)editCameraGrants(name);else loadUsers();}},true);
+   }catch(JSONException e){login.setError("Некорректные данные");}
+  });
+ }
+ void editCameraGrants(String name){
+  final Api a=api;final String t=token;final int g=generation;if(!accountReady(g,a,t))return;
+  JSONObject[] out=new JSONObject[1];
+  String familyPath="/family-access?username="+Uri.encode(name).replace(".","%2E");
+  request(()->out[0]=a.get(familyPath,t),()->{
+   if(!accountReady(g,a,t))return;
+   try{
+    JSONObject data=out[0],grants=data.getJSONObject("grants");JSONArray devices=data.getJSONArray("devices");
+    long revision=data.getLong("revision");if(!name.equals(data.getString("username"))||revision<0)throw new JSONException("Invalid account");
+    ArrayList<String> ids=new ArrayList<>(),labels=new ArrayList<>();
+    for(int i=0;i<devices.length();i++){JSONObject d=devices.getJSONObject(i);String id=d.getString("source");if(id.startsWith("camera:")){if(ids.contains(id))throw new JSONException("Duplicate camera");ids.add(id);labels.add(d.getString("name"));}}
+    boolean[] checked=new boolean[ids.size()];for(int i=0;i<checked.length;i++)checked[i]="view".equals(grants.optString(ids.get(i)));
+    AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Доступ к камерам: "+name).setMultiChoiceItems(labels.toArray(new String[0]),checked,(d,i,on)->checked[i]=on).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+    showAccountDialog(dialog,null);
+    dialog.getButton(-1).setOnClickListener(v->{
+     if(accountDialog!=dialog||!accountReady(g,a,t))return;
+     try{JSONObject next=new JSONObject();Iterator<String> keys=grants.keys();while(keys.hasNext()){String key=keys.next();String level=grants.getString(key);if(!key.startsWith("camera:"))next.put(key,level);}
+      for(int i=0;i<checked.length;i++){if(checked[i])next.put(ids.get(i),"view");}
+      JSONObject body=new JSONObject().put("username",name).put("revision",revision).put("grants",next);
+      dialog.dismiss();
+      request(()->{if(!a.post("/family-access",t,body).optBoolean("ok"))throw new java.io.IOException("Права не сохранены");
+       JSONObject verify=a.get(familyPath,t);JSONObject saved=verify.getJSONObject("grants");
+       if(!name.equals(verify.getString("username"))||verify.getLong("revision")<=revision||saved.length()!=next.length())throw new java.io.IOException("Права не подтверждены");
+       Iterator<String> expected=next.keys();while(expected.hasNext()){String key=expected.next();if(!next.getString(key).equals(saved.getString(key)))throw new java.io.IOException("Права не подтверждены");}
+      },()->{if(accountReady(g,a,t))loadUsers();},true);
+     }catch(JSONException e){status.setText("Некорректные права");}
+    });
+   }catch(JSONException e){status.setText("Права доступа не подтверждены сервером");}
   },false);
  }
  void renderSettings(){
@@ -1292,8 +1368,7 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
     LinearLayout c=card("Пользователи");
     caption(c,"Учётные записи и права доступа хранятся на сервере.");
     c.addView(settingsButton("Загрузить список пользователей",android.R.drawable.ic_menu_view,()->loadUsers()));
-    c.addView(settingsButton("Добавить пользователя",android.R.drawable.ic_input_add,()->new AlertDialog.Builder(this)
-     .setTitle("Добавление пользователя").setMessage("Создание учётной записи станет доступно после проверки серверного API управления пользователями.").setPositiveButton("Понятно",null).show()));
+    c.addView(settingsButton("Добавить пользователя",android.R.drawable.ic_input_add,()->editAccount(null)));
     break;
    }
    case 4:{

@@ -86,10 +86,11 @@ try:
         env={"PATH":"/usr/bin:/bin","TUYA_RUST_PRODUCTION":"1","TUYA_RUST_COMBINED":"1","TUYA_RUST_COMBINED_WRITE":"1","TUYA_PREVIEW_ADMIN_WRITE":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_BIND_IPV4":"127.0.0.1","TUYA_RUST_HTTPS_HOSTS":"fixture.invalid","TUYA_NETWORKS":"","TUYA_FRIGATE_PORT":str(fixture.server_port)}
         with (p/"log").open("w") as log:
             proc=subprocess.Popen([str(binary),"serve-production",str(data/"tuyaserver.sqlite3"),str(port),str(cert),str(key),str(data/"master.key"),"--exclusive"],env=env,stdout=log,stderr=log)
-            def req(path,body=None,cookie=None,code=200,extra=None):
+            def req(path,body=None,cookie=None,code=200,extra=None,marker=True):
                 headers=dict(extra or {})
                 if cookie:headers["Cookie"]=cookie
                 if body is not None:headers.update({"Content-Type":"application/json","X-Tuya-Request":"1","Origin":url})
+                if not marker:headers.pop("X-Tuya-Request",None)
                 r=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
                 try:x=urllib.request.urlopen(r,context=ctx,timeout=45)
                 except urllib.error.HTTPError as e:x=e
@@ -165,7 +166,17 @@ try:
                 new_user={"username":"camera_guest","role":"viewer","enabled":True,"password":"aB7xQ2","create":True}
                 req("/api/users",dict(new_user,password="short"),cookie=cookie,code=400)
                 req("/api/users",dict(new_user,role="admin"),cookie=cookie,code=400)
-                req("/api/users",new_user,cookie=cookie)
+                req("/api/v1/users",code=401)
+                req("/api/v1/users",cookie=cookie,code=401)
+                req("/api/v1/users",extra=vh,code=403)
+                req("/api/v1/users",new_user,cookie=cookie,code=401)
+                req("/api/v1/users",new_user,extra=vh,code=403)
+                req("/api/v1/users",new_user,extra=bearer,code=403,marker=False)
+                req("/api/v1/users",new_user,extra=bearer)
+                req("/api/v1/users",new_user,extra=bearer,code=409)
+                users=json.loads(req("/api/v1/users",extra=bearer)[0])["users"]
+                assert any(row["username"]==new_user["username"] and row["enabled"] for row in users)
+                assert all("password" not in row for row in users)
                 def guest():
                     return {"Authorization":"Bearer "+json.loads(req("/api/v1/auth/login",{"username":new_user["username"],"password":new_user["password"]})[0])["access_token"]}
                 def guest_cookie():
@@ -179,7 +190,17 @@ try:
                 grant={"username":new_user["username"],"revision":family["revision"],"grants":{"camera:"+camera:"view"}}
                 req("/api/family-access",dict(grant,grants={"camera:"+camera:"control"}),cookie=cookie,code=400)
                 req("/api/family-access",dict(grant,grants={"camera:nonexistent":"view"}),cookie=cookie,code=400)
-                req("/api/family-access",grant,cookie=cookie)
+                mobile_family_path=family_path.replace("/api/","/api/v1/")
+                assert json.loads(req(mobile_family_path,extra=bearer)[0])==family
+                req(mobile_family_path,extra=vh,code=403)
+                req("/api/v1/family-access",grant,cookie=cookie,code=401)
+                req("/api/v1/family-access",grant,extra=vh,code=403)
+                req("/api/v1/family-access",grant,extra=bearer,code=403,marker=False)
+                req("/api/v1/family-access",dict(grant,grants={"camera:"+camera:"control"}),extra=bearer,code=400)
+                req("/api/v1/family-access",dict(grant,grants={"camera:nonexistent":"view"}),extra=bearer,code=400)
+                req("/api/v1/family-access",grant,extra=bearer)
+                req("/api/v1/family-access",grant,extra=bearer,code=409)
+                assert json.loads(req(mobile_family_path,extra=bearer)[0])["grants"]==grant["grants"]
                 req(mq,extra=vh,code=401)
                 vh=guest();vc=guest_cookie()
                 for prefix,kwargs in [("/api",{"cookie":vc}),("/api/v1",{"extra":vh})]:
@@ -197,7 +218,13 @@ try:
                 req(f"/api/v1/video/{other}/live?stream=main",extra=vh,code=403)
                 req(f"/api/v1/video/{other}/live-clip?stream=main",extra=vh,code=403)
                 req("/api/cameras/ptz",{"id":camera,"revision":1,"onvif_port":80,"username":"fixture","password":"fixture","direction":"left","confirmed":True},cookie=vc,code=403)
-                family=json.loads(req(family_path,cookie=cookie)[0])
+                family=json.loads(req(mobile_family_path,extra=bearer)[0])
+                both={"camera:"+camera:"view","camera:"+other:"view"}
+                req("/api/v1/family-access",dict(grant,revision=family["revision"],grants=both),extra=bearer)
+                req(mq,extra=vh,code=401);req(q,cookie=vc,code=401)
+                vh=guest()
+                assert {r["id"] for r in json.loads(req("/api/v1/cameras",extra=vh)[0])["cameras"]}=={camera,other}
+                family=json.loads(req(mobile_family_path,extra=bearer)[0])
                 req("/api/family-access",dict(grant,revision=family["revision"],grants={}),cookie=cookie)
                 req(mq,extra=vh,code=401);req(q,cookie=vc,code=401)
                 req(mq,extra=guest(),code=403)

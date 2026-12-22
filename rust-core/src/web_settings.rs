@@ -19,6 +19,7 @@ struct ZoneQuery{options:Option<String>}
 pub(super) fn bad()->ApiError{ApiError(StatusCode::BAD_REQUEST,"Некорректные настройки")}
 pub(super) fn conflict()->ApiError{ApiError(StatusCode::CONFLICT,"Настройки изменились. Обновите страницу.")}
 fn account(app:&App,c:&Connection,h:&HeaderMap)->std::result::Result<PublicAccount,ApiError>{principal(app,c,h)?.ok_or_else(unauth)}
+fn account_transport(app:&App,c:&Connection,h:&HeaderMap,mobile:bool)->std::result::Result<PublicAccount,ApiError>{if mobile{app.sessions.principal(c,&token(h)?).map_err(internal)?.ok_or_else(unauth)}else{account(app,c,h)}}
 fn is_admin(u:&PublicAccount)->std::result::Result<(),ApiError>{if u.role!="admin"{Err(denied())}else{Ok(())}}
 // Account/ACL changes must remain serialized with physical commands, but
 // should wait for an in-flight poll instead of failing on its first lock.
@@ -27,18 +28,18 @@ fn account_write_guard(app:&App)->std::result::Result<Option<std::sync::MutexGua
     app.write_serial.as_ref().map(|lock|lock.metadata(std::time::Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; изменения аккаунта не сохранены. Повторите позже"))).transpose()
 }
 enum WriteKind{Immediate,Account}
-pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,admin_only,WriteKind::Immediate,f).await}
-pub(super) async fn mutate_preferences(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,false,WriteKind::Account,f).await}
+pub(super) async fn mutate(app:Shared,h:HeaderMap,admin_only:bool,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,false,admin_only,WriteKind::Immediate,f).await}
+pub(super) async fn mutate_preferences(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{mutate_with_guard(app,h,false,false,WriteKind::Account,f).await}
 pub(super) async fn mutate_camera(app:Shared,h:HeaderMap,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{super::cameras::mutate_and_sync(app,move|a,c|account(a,c,&h),f).await}
-async fn mutate_with_guard(app:Shared,h:HeaderMap,admin_only:bool,kind:WriteKind,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
+async fn mutate_with_guard(app:Shared,h:HeaderMap,mobile:bool,admin_only:bool,kind:WriteKind,f:impl FnOnce(&App,&Connection,&PublicAccount)->ApiResult+Send+'static)->ApiResult{
     work(app,move|app,db|{
-        let user=account(app,db.connection(),&h)?;
+        let user=account_transport(app,db.connection(),&h,mobile)?;
         if admin_only{is_admin(&user)?}
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
         let _serial=match kind{WriteKind::Account=>account_write_guard(app)?,WriteKind::Immediate=>app.write_guard()?};
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
-        let u=account(app,&tx,&h)?;
+        let u=account_transport(app,&tx,&h,mobile)?;
         if admin_only{is_admin(&u)?}
         let result=f(app,&tx,&u)?;
         tx.commit().map_err(internal)?;Ok(result)
@@ -108,10 +109,12 @@ fn valid_account_password(role:&str,password:&str)->bool{
     let min=if role=="admin"{15}else{6};
     (min..=256).contains(&password.chars().count())&&!password.chars().any(char::is_control)
 }
-async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)->ApiResult{
+async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<User>)->ApiResult{user_save_in(app,h,b,false).await}
+async fn user_save_mobile(State(app):State<Shared>,h:HeaderMap,Json(b):Json<User>)->ApiResult{post_header(&h)?;user_save_in(app,h,b,true).await}
+async fn user_save_in(app:Shared,h:HeaderMap,mut b:User,mobile:bool)->ApiResult{
     // Scrypt runs within bounded blocking worker before acquiring SQLite writer.
     work(app,move|app,db|{
-        let u=account(app,db.connection(),&h)?;is_admin(&u)?;
+        let u=account_transport(app,db.connection(),&h,mobile)?;is_admin(&u)?;
         if !app.admin_write||!app.writes_allowed(){return Err(denied())}
         b.username=b.username.trim().to_ascii_lowercase();
         if !username(&b.username)||b.username=="admin"||b.username==u.username||!matches!(b.role.as_str(),"admin"|"operator"|"viewer")||
@@ -121,7 +124,7 @@ async fn user_save(State(app):State<Shared>,h:HeaderMap,Json(mut b):Json<User>)-
         let _serial=account_write_guard(app)?;
         let mut cache=crate::cache::Cache::open(&app.db).map_err(internal)?;
         let tx=cache.writer().transaction_with_behavior(TransactionBehavior::Immediate).map_err(internal)?;
-        let actor=account(app,&tx,&h)?;is_admin(&actor)?;if actor.username==b.username{return Err(denied())}
+        let actor=account_transport(app,&tx,&h,mobile)?;is_admin(&actor)?;if actor.username==b.username{return Err(denied())}
         let old:Option<String>=tx.query_row("SELECT role FROM users WHERE username=?1",[&b.username],|r|r.get(0)).optional().map_err(internal)?;
         if b.create{
             if old.is_some(){return Err(conflict())}
@@ -195,10 +198,12 @@ fn member(c:&Connection,name:&str)->std::result::Result<(String,i64),ApiError>{
     let r:Option<(String,i64)>=c.query_row("SELECT role,revision FROM users WHERE username=?1",[name],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
     r.filter(|(role,_)|matches!(role.as_str(),"operator"|"viewer")).ok_or_else(bad)
 }
-async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->ApiResult{
+async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->ApiResult{family_get_in(app,h,q,false).await}
+async fn family_get_mobile(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->ApiResult{family_get_in(app,h,q,true).await}
+async fn family_get_in(app:Shared,h:HeaderMap,q:Who,mobile:bool)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;
-        let u=account(app,&tx,&h)?;is_admin(&u)?;
+        let u=account_transport(app,&tx,&h,mobile)?;is_admin(&u)?;
         let (role,revision)=member(&tx,&q.username)?;
         let p=Policy::load(&tx,&u.username).map_err(internal)?;
         let wifi=inventory::wifi(&tx,&p)?;let zig=inventory::zigbee(&tx,&p)?;
@@ -218,8 +223,10 @@ async fn family_get(State(app):State<Shared>,h:HeaderMap,Query(q):Query<Who>)->A
         tx.commit().map_err(internal)?;Ok(Json(v))
     }).await
 }
-async fn family_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)->ApiResult{
-    mutate_with_guard(app,h,true,WriteKind::Account,move|app,c,u|{
+async fn family_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)->ApiResult{family_save_in(app,h,b,false).await}
+async fn family_save_mobile(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Grants>)->ApiResult{post_header(&h)?;family_save_in(app,h,b,true).await}
+async fn family_save_in(app:Shared,h:HeaderMap,b:Grants,mobile:bool)->ApiResult{
+    mutate_with_guard(app,h,mobile,true,WriteKind::Account,move|app,c,u|{
         let (role,rev)=member(c,&b.username)?;
         if b.username==u.username||b.grants.len()>2000||b.revision<0{return Err(bad())}
         if b.revision!=rev{return Err(conflict())}
@@ -266,6 +273,7 @@ pub(in crate::http) use site::{SiteSave,SiteDelete,mobile_plans,mobile_plan,site
 use personal::{personal_get,personal_save};
 use site::{site_list,site_get,site_save,site_remove};
 
+pub(in crate::http) fn mobile_account_routes()->Router<Shared>{Router::new().route("/api/v1/users",get(super::reads::users_mobile).post(user_save_mobile)).route("/api/v1/family-access",get(family_get_mobile).post(family_save_mobile))}
 pub(super) fn routes()->Router<Shared>{
     Router::new().route("/api/site-plans",get(site_list)).route("/api/site-plans/{id}",get(site_get)).route("/api/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024))).route("/api/site-plans/remove",post(site_remove)).route("/api/personal-preferences",get(personal_get).post(personal_save)).route("/api/device-order",post(order_save)).route("/api/card-preferences",post(card_save)).route("/api/favorites",post(favorite))
         .route("/api/account/password",post(password_change)).route("/api/users",post(user_save)).route("/api/family-access",get(family_get).post(family_save))
