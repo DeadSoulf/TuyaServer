@@ -15,7 +15,7 @@ use tuyaserver_core::noise_pairing::{self,KEY_SIZE};
 const MAX_FRAME:usize=32768;
 const CHUNK:usize=16384;
 const MAX_RESPONSE:usize=5*1024*1024;
-const MAX_CLIENTS:usize=8;
+const MAX_CLIENTS:usize=24;
 const MAX_LIVE_CLIENTS:usize=5;
 const DEFAULT_PORT:u16=8181;
 
@@ -386,8 +386,10 @@ fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert
     if request.len()>8192{bail!("Request exceeds limit")}
     let c:Call=serde_json::from_slice(&request)?;
     if c.stream{return execute_live(c,cert,backend,&mut sock,&mut transport,live)}
+    let ptz_phase=if c.path=="/api/v1/cameras/ptz" { Some(c.body.as_ref().and_then(|b|b.get("phase")).and_then(|v|v.as_str()).map(|v|match v{"start"=>"start","keep"=>"keep","stop"=>"stop",_=>"step"}).unwrap_or("step")) } else {None};
     let started=Instant::now();
     let (status,content_type,body)=execute(c,cert,backend)?;
+    if let Some(phase)=ptz_phase {eprintln!("Noise PTZ phase={} status={} elapsed_ms={}",phase,status,started.elapsed().as_millis());}
     let backend_ms=started.elapsed().as_millis();
     let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len(),persistent:index<63})?;
     let response_deadline=Instant::now()+Duration::from_secs(40);
