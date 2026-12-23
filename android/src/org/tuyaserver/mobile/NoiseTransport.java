@@ -69,7 +69,10 @@ final class NoiseTransport {
  private static CipherStatePair sessionCipher;
  private static String sessionBase,sessionRoute;
  private static long sessionLast;
+ private static final java.util.concurrent.ScheduledExecutorService idleTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"NoiseIdle");t.setDaemon(true);return t;});
+ private static java.util.concurrent.ScheduledFuture<?> idleClose;
  private static void closeSession(){
+  if(idleClose!=null){idleClose.cancel(false);idleClose=null;}
   if(sessionCipher!=null)sessionCipher.destroy();
   if(sessionSocket!=null)try{sessionSocket.close();}catch(IOException ignored){}
   sessionSocket=null;sessionCipher=null;sessionIn=null;sessionOut=null;sessionBase=null;sessionRoute=null;
@@ -94,6 +97,7 @@ final class NoiseTransport {
    if(sessionSocket==null){
     Socket socket=connect(uri,store,base,8000);
     sessionSocket=socket;
+    socket.setKeepAlive(true);
    long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
@@ -133,6 +137,15 @@ final class NoiseTransport {
     store.verifiedIp(base,socket.getInetAddress().getHostAddress());
     sessionLast=System.nanoTime();
     if(!header.optBoolean("persistent",false))closeSession();
+    else {
+     final Socket expected=sessionSocket;
+     if(idleClose!=null)idleClose.cancel(false);
+     idleClose=idleTimer.schedule(()->{
+      synchronized(NoiseTransport.class){
+       if(sessionSocket==expected&&System.nanoTime()-sessionLast>=TimeUnit.SECONDS.toNanos(8))closeSession();
+      }
+     },8,TimeUnit.SECONDS);
+    }
     return new Reply(status,type,body);
   }catch(Exception e){closeSession();throw e;}
   }finally{
