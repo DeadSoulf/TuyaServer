@@ -19,4 +19,8 @@ for flag in BAD_LOGIN BAD_CHANNEL BAD_START BAD_STOP; do
   esac
   unset "$flag"
 done
+if DELAY_START=1 run right >"$tmp/log"; then exit 1;fi
+[[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 2 ]]
+LOSE_FIRST=1 run right >"$tmp/log"
+[[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 2 ]]
 echo PASS

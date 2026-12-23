@@ -44,6 +44,7 @@ def catalogue(binary):
         Test("camera_path", (py, TESTS+"camera_path_smoke.py", core, UI), 240, True),
         Test("video_api", (py, TESTS+"video_api_smoke.py", core, UI), 240, True),
         Test("ptz_api", (py, TESTS+"ptz_api_smoke.py", core, UI), 150, True, True),
+        Test("hikvision_api", (py, TESTS+"ptz_api_smoke.py", core, UI, "--hikvision"), 150, True, True),
         Test("device_order", (py, TESTS+"device_order_smoke.py", core, UI), 300, True),
         Test("github_update", (py, TESTS+"github_update_smoke.py", core), 120),
         Test("unified_update", (py, "deploy/test-unified-update.py"), 60),
@@ -67,7 +68,7 @@ def select(args, quick, fixtures):
     if args.suite == "web":
         return quick
     if args.suite == "camera":
-        return quick + fixtures[:5]
+        return quick + fixtures[:6]
     if args.suite == "fixtures":
         return quick + fixtures
     # Conservative selection: no baseline, any unknown/core/deploy/CI change,

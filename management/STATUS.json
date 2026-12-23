@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
   "observed_date": "2026-12-23",
-  "source_base": "0c2134848761a3f40dbeca2c2d65212e11a31753",
+  "source_base": "fa92f10bbb0231225055cc7531bdda4b110625bf",
   "production": {
-    "core": "1.1.61",
-    "noise": "1.1.61",
+    "core": "1.1.62",
+    "noise": "1.1.62",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "23.12 sample PASS: 6/6, SQLite ok, zero restarts. 24h pending."
+    "soak": "23.12: 1.1.61 sampling stopped at authorized update. New 1.1.62 sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
-    "published": "0.5.73",
+    "published": "0.5.74",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "0.5.63 (past owner confirmation; not reverified 22.12)"
+    "installed_version": "0.5.73 (owner report); 0.5.74 not confirmed"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",
@@ -79,7 +79,8 @@
     "TS-45: итоговый Core 1.1.60 debug build и camera_manager_smoke с подставным loopback Frigate PASS, проверены Web/Mobile, ошибки передачи/перезапуска, повтор, отсутствие writer-lock при HTTP и отзыв авторизации. Production Frigate не перезапускался.",
     "22.12: Candidate Core 1.1.61 / Android 0.5.73: mobile accounts and camera ACL, bounded metadata contention fix, tariff saved_single/saved_dual compile repair. Cargo lib 190 PASS/1 ignored; debug build PASS; isolated github_update and unified_update PASS; final static review no blockers. Final video API/mobile ACL fixture PASS; all 3 selected fixtures PASS, no skips; signed CI/phone/production installation not confirmed. Older V2 1.1.59 logs: 188 PASS/1 ignored and release build PASS, not acceptance of current V2 architecture.",
     "22.12 final: Android 0.5.73 and Core/Noise 1.1.61 published on exact d7f58dc (CI 51006655290 and 51006655360 both success); optimized local build PASS, full test_runner fixtures 26/26 PASS, no skips. Backup capture/verify/rehearsal PASS 39 files; staged signed package SHA-256 matches GitHub and pinned verifier PASS. Production not installed; no physical phone/PTZ acceptance. Full V2 architecture not complete.",
-    "23.12: Owner confirmed user creation and camera assignment. Hikvision SDK login and channel 1 verified via read-only CLI. Physical PTZ pending."
+    "23.12: Owner confirmed user creation and camera assignment. Hikvision SDK login and channel 1 verified via read-only CLI. Physical PTZ pending.",
+    "23.12: Signed Core + Noise 1.1.62 installed with owner consent after pinned verification and successful restore rehearsal. Local x86_64 SDK helper built separately, private directory. CLI login and channel PASS. One authorized right step and Stop returned success. ISAPI reported all-zero position before/after, physical movement unverified. No further movement authorized."
   ],
   "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
 }

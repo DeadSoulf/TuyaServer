@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic ONVIF fixture. Never contacts cameras or physical devices.
+"""Synthetic ONVIF or --hikvision helper fixture. Never contacts cameras or physical devices.
 A fresh nested network namespace is mandatory; CI may explicitly skip if unavailable."""
 import http.server,json,os,pathlib,socket,sqlite3,ssl,subprocess,sys,tempfile,threading,time,urllib.error,urllib.request,xml.etree.ElementTree as ET
 binary,ui=map(lambda x:pathlib.Path(x).resolve(),sys.argv[1:3])
@@ -9,7 +9,7 @@ if os.environ.get("TS_PTZ_TEST_NAMESPACE")!="1":
         if "--skip-if-unavailable" in sys.argv:
             print("SKIP: isolated PTZ namespace unavailable");sys.exit(0)
         raise RuntimeError("namespace unavailable")
-    subprocess.run(["/usr/bin/unshare","-Urn",sys.executable,str(pathlib.Path(__file__).resolve()),str(binary),str(ui)],env=env,check=True);sys.exit(0)
+    subprocess.run(["/usr/bin/unshare","-Urn",sys.executable,str(pathlib.Path(__file__).resolve()),str(binary),str(ui),*sys.argv[3:]],env=env,check=True);sys.exit(0)
 assert os.readlink("/proc/self/ns/net")!=os.environ.get("TS_PTZ_PARENT_NS")
 subprocess.run(["/usr/sbin/ip","link","set","lo","up"],check=True)
 subprocess.run(["/usr/sbin/ip","addr","add","192.168.100.10/32","dev","lo"],check=True)
@@ -52,6 +52,13 @@ try:
         with socket.socket() as sock:sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
         url=f"https://127.0.0.1:{port}";ctx=ssl.create_default_context(cafile=str(cert))
         env={"PATH":"/usr/bin:/bin","TUYA_RUST_PRODUCTION":"1","TUYA_RUST_COMBINED":"1","TUYA_RUST_COMBINED_WRITE":"1","TUYA_PREVIEW_ADMIN_WRITE":"1","TUYA_PREVIEW_WEB_UI":str(ui),"TUYA_RUST_BIND_IPV4":"127.0.0.1","TUYA_RUST_HTTPS_HOSTS":"fixture.invalid","TUYA_NETWORKS":"192.168.100.0/24","TUYA_CAMERA_PTZ":"1"}
+        native="--hikvision" in sys.argv
+        if native:
+            bound="cam_"+"1"*32
+            helper=p/"mock"
+            helper.write_text('#!/bin/sh\nread u;read p;[ "$u:$p:$1:$2" = "synthetic:fixture:192.168.100.10:left" ] || exit 2\necho call >> "$0.calls"\n[ ! -f "$0.fail" ]\n')
+            helper.chmod(0o700)
+            env.update(TUYA_HIKVISION_PTZ_CAMERA_ID=bound,TUYA_HIKVISION_PTZ_HELPER=str(helper))
         with (p/"log").open("w") as log:
             proc=subprocess.Popen([str(binary),"serve-production",str(data/"tuyaserver.sqlite3"),str(port),str(cert),str(key),str(data/"master.key"),"--exclusive"],env=env,stdout=log,stderr=log)
             def req(path,body=None,cookie=None,status=200,bearer=None):
@@ -72,6 +79,11 @@ try:
                 saved=req("/api/cameras",{"id":"","revision":0,"name":"PTZ fixture","address":"192.168.100.10","port":554,"main_path":"/fixture","sub_path":"","username":"synthetic","password":"fixture","enabled":True,"mode":"off","days":1,"transport":"rtsp_tcp"},cookie)[0]
                 # Mark only this synthetic registry row applied; no Frigate involved.
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:c.execute("UPDATE camera_registry SET saved_revision=revision WHERE id=?",(saved["id"],))
+                if native:
+                    with sqlite3.connect(data/"tuyaserver.sqlite3") as c:
+                        for table in ("camera_registry","camera_options"):
+                            c.execute(f"UPDATE {table} SET id=? WHERE id=?",(bound,saved["id"]))
+                    saved["id"]=bound
                 body={"id":saved["id"],"revision":saved["revision"],"onvif_port":fixture.server_port,"username":"synthetic","password":"fixture","direction":"left","confirmed":True}
                 req("/api/cameras/ptz",body,status=401)
                 mobile=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
@@ -79,12 +91,23 @@ try:
                 req("/api/cameras/ptz",body,bearer=mobile,status=401)
                 req("/api/cameras/ptz",dict(body,confirmed=False),cookie,400)
                 req("/api/cameras/ptz",dict(body,revision=0),cookie,409)
-                wrong_profile=True;req("/api/cameras/ptz",body,cookie,409);assert moves==[]
-                time.sleep(3.1);wrong_profile=False
-                result=req("/api/cameras/ptz",body,cookie)[0];assert result["acknowledged"] and not result["position_verified"];assert len(moves)==1
-                req("/api/cameras/ptz",body,cookie,409);assert len(moves)==1
-                time.sleep(3.1);fail_move=True;req("/api/v1/cameras/ptz",body,status=502,bearer=mobile);assert len(moves)==2
-                print("PTZ API PASS: isolated exact profile, opt-in, confirmation, revision, one finite step, cooldown, uncertain response not retried")
+                if native:
+                    body.update(username="",password="")
+                    result=req("/api/v1/cameras/ptz",body,bearer=mobile)[0]
+                    assert result["protocol"]=="hcnetsdk" and result["acknowledged"] and not result["position_verified"]
+                    req("/api/v1/cameras/ptz",body,status=409,bearer=mobile)
+                    time.sleep(3.1)
+                    (p/"mock.fail").touch()
+                    req("/api/v1/cameras/ptz",body,status=502,bearer=mobile)
+                    assert (p/"mock.calls").read_text().splitlines()==["call","call"] and not moves
+                    print("HCNetSDK mobile API PASS: vault, binding, cooldown, failure, no fallback")
+                else:
+                    wrong_profile=True;req("/api/cameras/ptz",body,cookie,409);assert moves==[]
+                    time.sleep(3.1);wrong_profile=False
+                    result=req("/api/cameras/ptz",body,cookie)[0];assert result["acknowledged"] and not result["position_verified"];assert len(moves)==1
+                    req("/api/cameras/ptz",body,cookie,409);assert len(moves)==1
+                    time.sleep(3.1);fail_move=True;req("/api/v1/cameras/ptz",body,status=502,bearer=mobile);assert len(moves)==2
+                    print("PTZ API PASS: isolated exact profile, opt-in, confirmation, revision, one finite step, cooldown, uncertain response not retried")
             finally:
                 proc.terminate()
                 try:proc.wait(timeout=8)

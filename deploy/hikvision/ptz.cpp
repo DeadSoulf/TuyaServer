@@ -1,6 +1,7 @@
 #include "HCNetSDK.h"
 #include <arpa/inet.h>
 #include <chrono>
+#include <atomic>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -26,18 +27,46 @@ int main(int argc,char** argv){
   std::strncpy(login.sDeviceAddress,argv[1],sizeof login.sDeviceAddress-1); login.wPort=8000; login.byLoginMode=0;
   if(!NET_DVR_Init()){wipe(&login,sizeof login);return 3;}
   NET_DVR_SetConnectTime(2000,1); NET_DVR_SetReconnect(0,0);
-  LONG id=NET_DVR_Login_V40(&login,&info); wipe(&login,sizeof login);
-  if(id<0){std::cerr<<"login error "<<NET_DVR_GetLastError()<<'\n';NET_DVR_Cleanup();return 4;}
+  LONG id=NET_DVR_Login_V40(&login,&info);
+  if(id<0){wipe(&login,sizeof login);std::cerr<<"login error "<<NET_DVR_GetLastError()<<'\n';NET_DVR_Cleanup();return 4;}
   int result=0; LONG channel=info.struDeviceV30.byStartChan;
   if(channel!=1||info.struDeviceV30.byChanNum<1){std::cerr<<"channel not verified\n";result=5;}
   else if(cmd){
     struct sigaction sa{}; sa.sa_handler=stop_signal; sigemptyset(&sa.sa_mask); sigaction(SIGTERM,&sa,nullptr);sigaction(SIGINT,&sa,nullptr);
-    if(!stopping){BOOL started=NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,0,2); auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(200);
-      while(started&&!stopping&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      BOOL stopped=NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,1,2);
-      if(!started||!stopped){std::cerr<<"PTZ start or stop unconfirmed\n";result=6;}
-    }else result=6;
+    // Reserve a second SDK session before starting. Its Stop must never
+    // wait for a response on the session that sent Start.
+    NET_DVR_DEVICEINFO_V40 guardInfo{};
+    LONG guard=NET_DVR_Login_V40(&login,&guardInfo);
+    wipe(&login,sizeof login);
+    if(guard<0 || guard==id || guardInfo.struDeviceV30.byStartChan!=1 ||
+       !guardInfo.struDeviceV30.byChanNum || stopping) result=6;
+    else {
+      using namespace std::chrono;
+      std::atomic<int> start{0};
+      bool stopped=false;
+      std::thread watchdog([&]{
+        while(start.load()==0)std::this_thread::yield();
+        auto end=steady_clock::now()+milliseconds(200);
+        while(!stopping && start.load()!=-1 && steady_clock::now()<end)
+          std::this_thread::sleep_for(milliseconds(2));
+        for(int i=0;i<3 && !stopped;++i)
+          stopped=NET_DVR_PTZControlWithSpeed_Other(guard,channel,cmd,1,2);
+      });
+      start.store(1);
+      const auto before=steady_clock::now();
+      bool started=!stopping && NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,0,2);
+      bool late=steady_clock::now()-before>=milliseconds(200);
+      start.store(started?2:-1);
+      watchdog.join();
+      if(late || !stopped){
+        bool finalStop=NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,1,2);
+        stopped=finalStop;
+      }
+      if(!started||!stopped||late){std::cerr<<"PTZ timing or response unconfirmed\n";result=6;}
+    }
+    if(guard>=0 && guard!=id && !NET_DVR_Logout(guard))result=7;
   }
+  wipe(&login,sizeof login);
   if(!NET_DVR_Logout(id)&&!result)result=7;
   if(!NET_DVR_Cleanup()&&!result)result=7;
   if(!result)std::cout<<"OK channel=1\n";

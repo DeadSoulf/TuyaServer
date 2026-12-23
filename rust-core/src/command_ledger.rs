@@ -118,6 +118,12 @@ pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -
     }
     let events:i64=tx.query_row("SELECT count(*) FROM automation_ingress_v1",[],|r|r.get(0))?;
     let total:i64=tx.query_row("SELECT count(*) FROM automation_command_v1",[],|r|r.get(0))?;
+    // Keep deduplication records, but free capacity for new work. Never
+    // recycle a dispatching command, even when its outcome is overdue.
+    tx.execute("UPDATE automation_command_v1 SET state='rejected',changed=?1
+        WHERE state='prepared' AND changed<=?1 AND event_id IN
+        (SELECT id FROM automation_ingress_v1 WHERE received<?2)",
+        params![now,now.saturating_sub(MAX_AGE)])?;
     let pending:i64=tx.query_row("SELECT count(*) FROM automation_command_v1 WHERE state IN ('prepared','dispatching')",[],|r|r.get(0))?;
     if events>=MAX_EVENTS || total+plans.len() as i64>MAX_COMMANDS || pending+plans.len() as i64>MAX_PENDING {
         bail!("automation ledger full");
@@ -133,21 +139,46 @@ pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -
     Ok(Receipt{event_id:id,reused:false})
 }
 
-/// Commit a single claim before any external I/O. The future integration must
-/// configure durable SQLite commits (synchronous FULL or stronger). Returns false if not
-/// claimable. The integration must hold the controller lock, check current ACL,
-/// rule/profile and device, and issue at most one attempt after true.
-pub fn claim(c: &mut Connection, id: i64, now: i64) -> Result<bool> {
+/// The caller holds the controller lock through I/O. Verify current source,
+/// rule, revision, target, action and permissions against the same SQLite
+/// snapshot as the claim. An error rolls back. A denial is terminal.
+pub fn claim_checked(
+    c: &mut Connection, id: i64, now: i64,
+    allowed: impl FnOnce(&Connection, &Event<'_>, &Plan<'_>) -> Result<bool>,
+) -> Result<bool> {
     if now < 0 { bail!("invalid clock"); }
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let n=tx.execute("UPDATE automation_command_v1 SET state='dispatching',changed=?2
-        WHERE id=?1 AND state='prepared' AND changed<=?2 AND EXISTS
-        (SELECT 1 FROM automation_ingress_v1 e WHERE e.id=event_id AND e.received BETWEEN ?3 AND ?2)
-        AND NOT EXISTS (SELECT 1 FROM automation_command_v1 x
-        WHERE x.event_id=automation_command_v1.event_id AND x.id<automation_command_v1.id
-        AND x.state!='confirmed')",params![id,now,now.saturating_sub(MAX_AGE)])?;
+    let sync:i64=tx.query_row("PRAGMA synchronous",[],|row|row.get(0))?;
+    if sync < 2 { bail!("durable commit required"); }
+    let row=tx.query_row("SELECT e.source,e.stable_id,e.device,e.button,e.kind,e.received,
+        a.rule_id,a.revision,a.target,a.action FROM automation_command_v1 a
+        JOIN automation_ingress_v1 e ON e.id=a.event_id
+        WHERE a.id=?1 AND a.state='prepared' AND a.changed<=?2
+        AND e.received BETWEEN ?3 AND ?2 AND NOT EXISTS
+        (SELECT 1 FROM automation_command_v1 x WHERE x.event_id=a.event_id
+         AND x.id<a.id AND x.state!='confirmed')",
+        params![id,now,now.saturating_sub(MAX_AGE)],|r|Ok((
+            r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+            r.get::<_,u8>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?,
+            r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,String>(8)?,r.get::<_,String>(9)?
+        ))).optional()?;
+    let Some((source,stable_id,device,button,kind,received,rule_id,revision,target,action))=row
+        else { return Ok(false) };
+    let event=Event{source:&source,stable_id:&stable_id,device:&device,button,kind:&kind,received};
+    let plan=Plan{rule_id,revision,target:&target,action:&action};
+    let ok=allowed(&tx,&event,&plan)?;
+    let state=if ok {"dispatching"} else {"rejected"};
+    if tx.execute("UPDATE automation_command_v1 SET state=?3,changed=?2
+        WHERE id=?1 AND state='prepared'",params![id,now,state])?!=1 {
+        bail!("claim not recorded");
+    }
     tx.commit()?;
-    Ok(n==1)
+    Ok(ok)
+}
+
+#[cfg(test)]
+fn claim(c:&mut Connection,id:i64,now:i64)->Result<bool>{
+    claim_checked(c,id,now,|_,_,_|Ok(true))
 }
 
 /// Reject unclaimed work, e.g. after revocation or stale rule validation.
@@ -257,5 +288,39 @@ mod tests {
         accept(&mut c,&event("fixture","2"),&[plan("relay:a")],102).unwrap();
         assert!(!claim(&mut c,3,401).unwrap());
         assert!(reject_prepared(&mut c,3,401).unwrap());
+    }
+
+    #[test]
+    fn permission_revocation_is_terminal_and_errors_do_not_dispatch() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        let e=event("fixture","permission");
+        accept(&mut c,&e,&[plan("relay:a")],101).unwrap();
+        assert!(claim_checked(&mut c,1,102,|_,_,_|bail!("ACL unavailable")).is_err());
+        assert_eq!(state(&c,1),"prepared");
+        assert!(!claim_checked(&mut c,1,103,|_,received,planned|{
+            assert_eq!(received,&e);
+            assert_eq!(planned,&plan("relay:a"));
+            Ok(false)
+        }).unwrap());
+        assert_eq!(state(&c,1),"rejected");
+        assert!(!claim(&mut c,1,104).unwrap());
+    }
+
+    #[test]
+    fn stale_work_frees_capacity_without_releasing_unknown_delivery() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        let old=event("fixture","old");
+        accept(&mut c,&old,&[plan("relay:a"),plan("relay:b")],101).unwrap();
+        c.execute_batch("PRAGMA synchronous=NORMAL").unwrap();
+        assert!(claim(&mut c,1,102).is_err());
+        c.execute_batch("PRAGMA synchronous=FULL").unwrap();
+        assert!(claim(&mut c,1,102).unwrap());
+        let next=Event{received:401,..event("fixture","next")};
+        accept(&mut c,&next,&[],401).unwrap();
+        assert_eq!(state(&c,1),"dispatching");
+        assert_eq!(state(&c,2),"rejected");
+        assert!(accept(&mut c,&old,&[],402).unwrap().reused);
     }
 }
