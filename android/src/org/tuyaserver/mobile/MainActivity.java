@@ -847,7 +847,8 @@ public final class MainActivity extends Activity {
   if(!overlay)closeCameraDialog();final AlertDialog parent=overlay?cameraDialog:null;final int g=generation;final Api client=api;final String auth=token,id=row.optString("id");
   LinearLayout panel=vertical();panel.setPadding(dp(16),dp(10),dp(16),dp(10));
   EditText port=new EditText(this),login=new EditText(this),password=new EditText(this);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт ONVIF");login.setSingleLine(true);login.setHint("Логин ONVIF");password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль ONVIF");
-  panel.addView(port);panel.addView(login);panel.addView(password);TextView info=text("Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
+  final boolean hik="hcnetsdk".equals(row.optString("ptz_protocol"));
+  if(!hik){panel.addView(port);panel.addView(login);panel.addView(password);}TextView info=text(hik?"Hikvision · сохранённые данные. Подтвердите один шаг.":"Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("PTZ · "+row.optString("name","Камера")).setView(panel).setNegativeButton("Закрыть",null).create();
   java.util.ArrayList<Button> buttons=new java.util.ArrayList<>();boolean[] running={false};AlertDialog[] confirmation={null};
   String[] directions={"left","right","up","down","zoom_in","zoom_out"},labels={"←","→","↑","↓","Зум +","Зум −"};
@@ -855,11 +856,11 @@ public final class MainActivity extends Activity {
    final String direction=directions[i],label=labels[i];
    Button b=button(label,()->{
     if(running[0]||confirmation[0]!=null||cameraDialog!=(overlay?parent:dialog)||!visible||!admin()||generation!=g||!auth.equals(token))return;
-    final int pn;try{pn=Integer.parseInt(port.getText().toString());if(pn<1||pn>65535||login.length()==0||password.length()==0)throw new Exception();}catch(Exception e){info.setText("Укажите порт и действующие данные ONVIF.");return;}
+    final int pn;try{pn=Integer.parseInt(port.getText().toString());if(pn<1||pn>65535||(!hik&&(login.length()==0||password.length()==0)))throw new Exception();}catch(Exception e){info.setText("Укажите порт и действующие данные ONVIF.");return;}
     AlertDialog ask=new AlertDialog.Builder(this).setTitle("Подтверждение PTZ").setMessage("Выполнить один шаг "+label+"?").setNegativeButton("Отмена",null).setPositiveButton("Выполнить",(ignored,w)->{
      if(running[0]||cameraDialog!=(overlay?parent:dialog)||!visible||!admin()||generation!=g||!auth.equals(token))return;
      final JSONObject body;try{body=new JSONObject().put("id",id).put("revision",row.optLong("revision")).put("onvif_port",pn).put("username",login.getText().toString()).put("password",password.getText().toString()).put("direction",direction).put("confirmed",true);}catch(JSONException e){return;}
-     password.setText("");running[0]=true;for(Button x:buttons)x.setEnabled(false);info.setText("Проверка профиля и команда…");
+     password.setText("");running[0]=true;for(Button x:buttons)x.setEnabled(false);info.setText(hik?"Hikvision · выполнение…":"Проверка профиля и команда…");
      executor.execute(()->{String message;try{JSONObject r=client.post("/cameras/ptz",auth,body);message=r.optBoolean("acknowledged")?"Запрос подтверждён. Проверьте положение камеры.":"Результат неизвестен — проверьте камеру.";}catch(Exception e){message="Команда не подтверждена. Проверьте положение перед повтором.";}finally{body.remove("password");}
       final String result=message;handler.post(()->{if(cameraDialog==(overlay?parent:dialog)&&visible&&admin()&&generation==g&&auth.equals(token)){running[0]=false;for(Button x:buttons)x.setEnabled(true);info.setText(result);}});
      });

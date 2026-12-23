@@ -63,3 +63,4 @@ pub mod camera_migration;
 
 /// Vendor-neutral Video Core v2 (initial driver contract).
 pub mod video_core;
+pub mod hikvision;

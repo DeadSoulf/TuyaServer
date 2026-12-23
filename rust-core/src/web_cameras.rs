@@ -188,7 +188,19 @@ pub(in crate::http) fn status_for(c:&Connection,u:&crate::auth::PublicAccount,va
 pub(in crate::http) fn read_in(app:&App,c:&Connection,u:&crate::auth::PublicAccount)->ApiResult{
  if !app.production{return Err(denied())}
  let mut value=list(c)?.0;
- if u.role=="admin"{value["ptz_control_enabled"]=json!(streams::ptz_enabled(app));return Ok(Json(value))}
+ if u.role=="admin"{
+  let enabled=streams::ptz_enabled(app);
+  value["ptz_control_enabled"]=json!(enabled);
+  if let Ok(id)=std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID"){
+   let ready=std::env::var_os("TUYA_HIKVISION_PTZ_HELPER").map(std::path::PathBuf::from).is_some_and(|p|p.is_absolute()&&p.is_file());
+   for row in value["cameras"].as_array_mut().into_iter().flatten(){
+    let selected=row["id"].as_str()==Some(id.as_str());
+    row["ptz_supported"]=json!(enabled&&selected&&ready&&row["enabled"]==true&&row["archived"]==false&&row["pending"]==false);
+    if selected {row["ptz_protocol"]=json!("hcnetsdk");}
+   }
+  }
+  return Ok(Json(value))
+ }
  let mut rows=vec![];
  for row in value["cameras"].as_array().into_iter().flatten(){
   if let Some(id)=row["id"].as_str(){if view_allowed(c,u,id).map_err(internal)?{

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -172,7 +172,7 @@
       "depends_on": [
         "TS-11"
       ],
-      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены. 13.12 candidate 1.1.46: opt-in, explicit confirmed single RelativeMove for unique exact RTSP ONVIF profile, WS-Security; isolated synthetic PTZ API PASS. Default off; physical tests and other PTZ modes pending. 13.12 candidate 1.1.47 / Android 0.5.37 mobile PTZ, shared opt-in and exact-profile one-step control, both audiences fixture PASS. Physical acceptance pending."
+      "evidence": "Проверить capabilities, авторизацию, безопасные ограниченные команды и STOP; только fixture. 10bc52a: ONVIF PTZ GetConfigurationOptions read-only, проверка нормализованных диапазонов pan/tilt/zoom, control_available=false. Команды движения/STOP, fixture авторизации, CI и приёмка остаются. Web показывает заявленные ONVIF-возможности без кнопок управления; физические команды не добавлены. 13.12 candidate 1.1.46: opt-in, explicit confirmed single RelativeMove for unique exact RTSP ONVIF profile, WS-Security; isolated synthetic PTZ API PASS. Default off; physical tests and other PTZ modes pending. 13.12 candidate 1.1.47 / Android 0.5.37 mobile PTZ, shared opt-in and exact-profile one-step control, both audiences fixture PASS. Physical acceptance pending. 23.12: HCNetSDK probe login/channel 1 PASS, mocked six directions + Stop PASS, physical acceptance pending."
     },
     {
       "id": "TS-17",
@@ -387,7 +387,7 @@
       "depends_on": [
         "TS-01"
       ],
-      "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден. 13.12: Добавлен management/soak.py с контролем кадров, разовый замер 1.1.41 успешен. Суточный результат не получен. 13.12: Начало 13.12.2026 05:25:54 UTC на 1.1.45, первый замер без ошибок. Завершение проверять по событию finish."
+      "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден. 13.12: Добавлен management/soak.py с контролем кадров, разовый замер 1.1.41 успешен. Суточный результат не получен. 13.12: Начало 13.12.2026 05:25:54 UTC на 1.1.45, первый замер без ошибок. Завершение проверять по событию finish. 23.12: 1.1.61 single sample PASS, 6/6 cameras. Await 24h finish."
     },
     {
       "id": "TS-36",

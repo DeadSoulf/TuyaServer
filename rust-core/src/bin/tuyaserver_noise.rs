@@ -457,3 +457,15 @@ fn run()->Result<()>{
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("TuyaServer Noise: {e:#}");std::process::exit(1)}}
+
+#[test]
+fn ptz_is_an_authenticated_non_streaming_post() {
+    let mut call=Call{method:"POST".into(),path:"/api/v1/cameras/ptz".into(),
+        token:Some("A".repeat(43)),body:Some(serde_json::json!({"direction":"left","confirmed":true})),stream:false};
+    assert!(valid_call(&call).is_ok());
+    call.stream=true;
+    assert!(valid_call(&call).is_err());
+    call.stream=false;
+    call.path="/api/cameras/ptz".into();
+    assert!(valid_call(&call).is_err());
+}

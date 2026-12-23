@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-22",
-  "source_base": "d7f58dc64f51fcff159ed8a107bd6fc0c09043fe",
+  "observed_date": "2026-12-23",
+  "source_base": "0c2134848761a3f40dbeca2c2d65212e11a31753",
   "production": {
-    "core": "1.1.60",
-    "noise": "active; version not reverified",
+    "core": "1.1.61",
+    "noise": "1.1.61",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
-    "cameras_receiving": 5,
-    "soak": "Core/Noise active; Core 1.1.60 health OK; daily backup failed earlier but fresh manual backup and restore rehearsal of 39 files PASS. Signed 1.1.61 staged, pinned trust PASS, no installation request; awaiting owner approval."
+    "cameras_receiving": 6,
+    "soak": "23.12 sample PASS: 6/6, SQLite ok, zero restarts. 24h pending."
   },
   "android": {
     "published": "0.5.73",
@@ -78,7 +78,8 @@
     "TS-45: 189/189 исполняемых Rust unit tests PASS, один LAN-тест ignored; mock camera manager и camera path smoke PASS; Android и Web static checks PASS. Новый APK локально не собран из-за отсутствия SDK/JDK; CI и production acceptance ожидаются.",
     "TS-45: итоговый Core 1.1.60 debug build и camera_manager_smoke с подставным loopback Frigate PASS, проверены Web/Mobile, ошибки передачи/перезапуска, повтор, отсутствие writer-lock при HTTP и отзыв авторизации. Production Frigate не перезапускался.",
     "22.12: Candidate Core 1.1.61 / Android 0.5.73: mobile accounts and camera ACL, bounded metadata contention fix, tariff saved_single/saved_dual compile repair. Cargo lib 190 PASS/1 ignored; debug build PASS; isolated github_update and unified_update PASS; final static review no blockers. Final video API/mobile ACL fixture PASS; all 3 selected fixtures PASS, no skips; signed CI/phone/production installation not confirmed. Older V2 1.1.59 logs: 188 PASS/1 ignored and release build PASS, not acceptance of current V2 architecture.",
-    "22.12 final: Android 0.5.73 and Core/Noise 1.1.61 published on exact d7f58dc (CI 51006655290 and 51006655360 both success); optimized local build PASS, full test_runner fixtures 26/26 PASS, no skips. Backup capture/verify/rehearsal PASS 39 files; staged signed package SHA-256 matches GitHub and pinned verifier PASS. Production not installed; no physical phone/PTZ acceptance. Full V2 architecture not complete."
+    "22.12 final: Android 0.5.73 and Core/Noise 1.1.61 published on exact d7f58dc (CI 51006655290 and 51006655360 both success); optimized local build PASS, full test_runner fixtures 26/26 PASS, no skips. Backup capture/verify/rehearsal PASS 39 files; staged signed package SHA-256 matches GitHub and pinned verifier PASS. Production not installed; no physical phone/PTZ acceptance. Full V2 architecture not complete.",
+    "23.12: Owner confirmed user creation and camera assignment. Hikvision SDK login and channel 1 verified via read-only CLI. Physical PTZ pending."
   ],
   "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
 }

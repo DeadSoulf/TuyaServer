@@ -44,7 +44,7 @@ final class LiveCameraDialog {
   EditText port=new EditText(a),login=new EditText(a),password=new EditText(a);
   port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт");login.setSingleLine(true);login.setHint("ONVIF логин");password.setSingleLine(true);password.setHint("Пароль");password.setInputType(129);
   credentials.addView(port,new LinearLayout.LayoutParams(0,-2,1));credentials.addView(login,new LinearLayout.LayoutParams(0,-2,2));credentials.addView(password,new LinearLayout.LayoutParams(0,-2,2));controls.addView(credentials);credentials.setVisibility(android.view.View.GONE);
-  TextView status=a.text("PTZ · сохранённые данные камеры",12,MainActivity.TEXT);controls.addView(status);
+  TextView status=a.text("hcnetsdk".equals(row.optString("ptz_protocol"))?"Hikvision · управление через сервер":"PTZ · сохранённые данные камеры",12,MainActivity.TEXT);controls.addView(status);
   final Api client=a.api;final String auth=a.token;final int generation=a.generation;
   java.util.ArrayList<Button> buttons=new java.util.ArrayList<>();boolean[] busy={false};
   String[][] directions={{"","up","zoom_in"},{"left","down","right"},{"","","zoom_out"}};
@@ -56,7 +56,7 @@ final class LiveCameraDialog {
     int pn;try{pn=Integer.parseInt(port.getText().toString());if(pn<1||pn>65535)throw new Exception();}catch(Exception e){status.setText("Проверьте порт");return;}
     org.json.JSONObject body=new org.json.JSONObject();try{body.put("id",row.optString("id")).put("revision",row.optLong("revision")).put("onvif_port",pn).put("username",login.getText().toString()).put("password",password.getText().toString()).put("direction",direction).put("confirmed",true);}catch(org.json.JSONException e){return;}
     busy[0]=true;for(Button x:buttons)x.setEnabled(false);status.setText("Выполнение…");
-    a.executor.execute(()->{String message;try{message=client.post("/cameras/ptz",auth,body).optBoolean("acknowledged")?"Команда подтверждена":"Проверьте положение камеры";}catch(Exception e){message="Команда не подтверждена. Проверьте поддержку PTZ и положение камеры.";}finally{body.remove("password");}final String result=message;a.handler.post(()->{if(!closed&&a.livePreview==this&&a.generation==generation&&auth.equals(a.token)){busy[0]=false;for(Button x:buttons)x.setEnabled(true);status.setText(result);}});});
+    a.executor.execute(()->{String message;try{message=client.post("/cameras/ptz",auth,body).optBoolean("acknowledged")?"Команда подтверждена. Проверьте положение камеры.":"Проверьте положение камеры";}catch(Exception e){message="Нет подтверждения. Проверьте, остановилась ли камера. Не повторяйте команду сразу.";}finally{body.remove("password");}final String result=message;a.handler.post(()->{if(!closed&&a.livePreview==this&&a.generation==generation&&auth.equals(a.token)){busy[0]=false;for(Button x:buttons)x.setEnabled(true);status.setText(result);}});});
    });buttons.add(b);line.addView(b,new LinearLayout.LayoutParams(0,a.dp(42),1));
   }controls.addView(line);}panel.addView(controls);
  }

@@ -33,7 +33,7 @@ final class CameraWall {
  private String signature(){
   StringBuilder b=new StringBuilder().append(mode).append(wide).append(a.generation).append(a.optionalError);
   JSONArray rows=a.arr(a.extra,"cameras"),stats=a.arr(a.catalog,"cameras");
-  for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","restart_required","revision","mode","transport","detect_objects"})b.append(r.optString(k)).append('\u0001');}
+  for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;for(String k:new String[]{"id","name","enabled","archived","has_substream","pending","restart_required","revision","mode","transport","detect_objects","ptz_supported","ptz_protocol"})b.append(r.optString(k)).append('\u0001');}
   if(a.extra!=null)b.append(a.extra.optBoolean("ptz_control_enabled"));return b.toString();
  }
  boolean canKeep(){return active()&&signature!=null&&a.extra!=null&&a.optionalError.isEmpty()&&signature.equals(signature());}
