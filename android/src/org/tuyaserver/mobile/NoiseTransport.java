@@ -50,6 +50,18 @@ final class NoiseTransport {
    return Arrays.copyOf(plain,m);
   }finally{Arrays.fill(frame,(byte)0);Arrays.fill(plain,(byte)0);}
  }
+ static Socket connect(URI uri,NoiseStore store,String base,int timeout)throws IOException{
+  String mode=store.connectionMode();
+  String ip="ip".equals(mode)?store.manualIp():"auto".equals(mode)?store.cachedIp(base):"";
+  if(NoiseStore.validIp(ip)){
+   Socket cached=new Socket();
+   try{cached.connect(new InetSocketAddress(ip,uri.getPort()),"auto".equals(mode)?Math.min(timeout,1500):timeout);return cached;}
+   catch(IOException e){try{cached.close();}catch(IOException ignored){}if("ip".equals(mode))throw e;}
+  }else if("ip".equals(mode))throw new IOException("Введите IPv4 в настройках подключения");
+  Socket socket=new Socket();
+  try{socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),timeout);return socket;}
+  catch(IOException e){try{socket.close();}catch(IOException ignored){}throw e;}
+ }
  static Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
   if(!base.startsWith("noise://"))throw new SecurityException("Noise transport is not paired");
   NoiseStore.Profile profile=store.getFor(base);
@@ -64,8 +76,7 @@ final class NoiseTransport {
     .put("body",post==null?JSONObject.NULL:post);
   request=call.toString().getBytes(StandardCharsets.UTF_8);
   if(request.length>8192)throw new IOException("Запрос превышает лимит");
-  try(Socket socket=new Socket()){
-   socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),8000);
+  try(Socket socket=connect(uri,store,base,8000)){
    long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
@@ -98,6 +109,7 @@ final class NoiseTransport {
      System.arraycopy(chunk,0,body,offset,chunk.length);
      offset+=chunk.length;
     }
+    store.verifiedIp(base,socket.getInetAddress().getHostAddress());
     return new Reply(status,type,body);
    }finally{
     if(cipher!=null)cipher.destroy();
@@ -139,8 +151,7 @@ final class NoiseTransport {
     .put("body",post==null?JSONObject.NULL:post);
   request=call.toString().getBytes(StandardCharsets.UTF_8);
   if(request.length>8192)throw new IOException("Запрос превышает лимит");
-  try(Socket socket=new Socket()){
-   socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),8000);
+  try(Socket socket=connect(uri,store,base,8000)){
    boolean preview=path.contains("/live-clip?")||path.endsWith("/frame");
    long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(preview?8:45);
    socket.setTcpNoDelay(true);
@@ -174,6 +185,7 @@ final class NoiseTransport {
      System.arraycopy(chunk,0,body,offset,chunk.length);
      offset+=chunk.length;
     }
+    store.verifiedIp(base,socket.getInetAddress().getHostAddress());
     return new Reply(status,type,body);
    }finally{
     if(cipher!=null)cipher.destroy();
