@@ -181,28 +181,35 @@ final class LiveCameraDialog {
   ptzOverlay=new FrameLayout(a);root.addView(ptzOverlay,new FrameLayout.LayoutParams(-1,-1));
   View stick=new View(a){
    final android.graphics.Paint paint=new android.graphics.Paint(3);
-   float x,y; boolean touching,started;
+   float x,y; boolean touching; String selected;
    @Override protected void onDraw(android.graphics.Canvas c){
     float cx=getWidth()/2f,cy=getHeight()/2f,r=Math.min(cx,cy)-a.dp(2);
     paint.setColor(0x66777777);c.drawCircle(cx,cy,r,paint);
     paint.setColor(0xddffffff);paint.setTextSize(a.dp(20));paint.setTextAlign(android.graphics.Paint.Align.CENTER);
     c.drawText("↑",cx,cy-r*.68f,paint);c.drawText("↓",cx,cy+r*.82f,paint);
     c.drawText("←",cx-r*.76f,cy+a.dp(7),paint);c.drawText("→",cx+r*.76f,cy+a.dp(7),paint);
+    c.drawText("↖",cx-r*.53f,cy-r*.45f,paint);c.drawText("↗",cx+r*.53f,cy-r*.45f,paint);
+    c.drawText("↙",cx-r*.53f,cy+r*.62f,paint);c.drawText("↘",cx+r*.53f,cy+r*.62f,paint);
     paint.setColor(0xcc30343a);c.drawCircle(cx+x,cy+y,r*.29f,paint);
     paint.setColor(0xddffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(a.dp(2));c.drawCircle(cx+x,cy+y,r*.29f,paint);paint.setStyle(android.graphics.Paint.Style.FILL);
    }
-   void reset(){stop();touching=false;started=false;x=y=0;invalidate();}
+   void reset(){stop();touching=false;selected=null;x=y=0;invalidate();}
    @Override public boolean onTouchEvent(MotionEvent e){
     int action=e.getActionMasked();
     if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){reset();return true;}
-    if(action==MotionEvent.ACTION_DOWN){reset();touching=true;}
+    if(action==MotionEvent.ACTION_DOWN){reset();touching=true;getParent().requestDisallowInterceptTouchEvent(true);}
     if(!touching)return true;
     if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE){
      float dx=e.getX()-getWidth()/2f,dy=e.getY()-getHeight()/2f;
      double d=Math.hypot(dx,dy);float limit=getWidth()*.29f;
      float scale=(float)Math.min(1,limit/Math.max(1,d));x=dx*scale;y=dy*scale;
-     if(!started&&d>a.dp(14)){String dir=Math.abs(dx)>Math.abs(dy)?(dx>0?"right":"left"):(dy>0?"down":"up");started=ptzHold.engage(this,dir);}
-     if(started&&d<a.dp(10)){stop();touching=false;x=y=0;}
+     if(d<a.dp(10)){selected=null;ptzHold.steer(this,null);x=y=0;}
+     else if(d>a.dp(14)){
+      String[] dirs={"right","down_right","down","down_left","left","up_left","up","up_right"};
+      double angle=Math.toDegrees(Math.atan2(dy,dx));
+      int sector=((int)Math.floor((angle+22.5+360)/45))%8;
+      String next=dirs[sector];if(!next.equals(selected)){selected=next;ptzHold.steer(this,next);}
+     }
      invalidate();
     }
     return true;
