@@ -90,22 +90,43 @@ pub fn evaluate<'a>(event: &Event<'_>, rules: &[Rule<'a>]) -> Result<Vec<Plan<'a
     Ok(plans)
 }
 
+/// Intake for sources with authenticated stable event IDs. Evaluate a trusted frozen
+/// rule set and validate the profile in the same transaction as the insert.
+/// Authorization is also mandatory for duplicates. No command is sent here.
+pub fn ingest_checked(
+    c: &mut Connection, e: &Event<'_>, now: i64,
+    allowed: impl FnOnce(&Connection, &Event<'_>) -> Result<bool>,
+    rules: &[Rule<'_>],
+) -> Result<Receipt> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !allowed(&tx, e)? { bail!("event source denied"); }
+    let snapshot = evaluate(e, rules)?;
+    let receipt = accept_in(&tx, e, &snapshot, now)?;
+    tx.commit()?;
+    Ok(receipt)
+}
+
 /// Atomic intake and immutable plan snapshot. Only a stable ID supplied by an
 /// authenticated source is accepted. Unverified Zigbee observations stay outside.
 /// A replay keeps the original plan (even if rules changed after acceptance).
 pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -> Result<Receipt> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let receipt = accept_in(&tx, e, plans, now)?;
+    tx.commit()?;
+    Ok(receipt)
+}
+
+fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -> Result<Receipt> {
     if !opaque(e.source) || !opaque(e.stable_id) || !opaque(e.device)
         || !(1..=3).contains(&e.button) || !matches!(e.kind,"click"|"double_click"|"long_press")
         || e.received < 0 || now < 0 || e.received > now {
         bail!("invalid ingress event");
     }
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let old: Option<(i64,String,u8,String)> = tx.query_row(
         "SELECT id,device,button,kind FROM automation_ingress_v1 WHERE source=?1 AND stable_id=?2",
         params![e.source,e.stable_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     if let Some((id,device,button,kind)) = old {
         if device != e.device || button != e.button || kind != e.kind { bail!("event identity conflict"); }
-        tx.commit()?;
         return Ok(Receipt{event_id:id,reused:true});
     }
     if now.saturating_sub(e.received)>MAX_AGE || plans.len()>100 { bail!("stale event or too many commands"); }
@@ -135,7 +156,6 @@ pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -
         if tx.execute("INSERT INTO automation_command_v1(event_id,rule_id,revision,target,action,state,changed) VALUES(?1,?2,?3,?4,?5,'prepared',?6)",
             params![id,p.rule_id,p.revision,p.target,p.action,now])? != 1 { bail!("command not persisted"); }
     }
-    tx.commit()?;
     Ok(Receipt{event_id:id,reused:false})
 }
 
@@ -199,6 +219,29 @@ pub fn finish(c: &mut Connection, id: i64, now: i64, outcome: Outcome) -> Result
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Caller owns the controller lock until completion. The transport receives
+/// only the values read and authorized inside the claim transaction.
+/// An uncertain delivery (including any transport error) is terminal.
+pub fn dispatch_once(
+    c: &mut Connection, id: i64, now: i64,
+    allowed: impl FnOnce(&Connection, &Event<'_>, &Plan<'_>) -> Result<bool>,
+    send: impl FnOnce(&Plan<'_>) -> Result<Outcome>,
+    completed_at: impl FnOnce() -> i64,
+) -> Result<Option<Outcome>> {
+    let mut snapshot = None;
+    let claimed = claim_checked(c, id, now, |db, event, plan| {
+        if !allowed(db, event, plan)? { return Ok(false); }
+        snapshot = Some((plan.rule_id, plan.revision, plan.target.to_owned(), plan.action.to_owned()));
+        Ok(true)
+    })?;
+    if !claimed { return Ok(None); }
+    let Some((rule_id, revision, target, action)) = snapshot else { bail!("missing authorized command") };
+    let plan = Plan {rule_id, revision, target: &target, action: &action};
+    let outcome = send(&plan).unwrap_or(Outcome::Unknown);
+    finish(c, id, completed_at(), outcome)?;
+    Ok(Some(outcome))
 }
 
 /// Only run with exclusive controller ownership and no active dispatches.
@@ -322,5 +365,102 @@ mod tests {
         assert_eq!(state(&c,1),"dispatching");
         assert_eq!(state(&c,2),"rejected");
         assert!(accept(&mut c,&old,&[],402).unwrap().reused);
+    }
+    #[test]
+    fn lost_ack_is_terminal_and_blocks_following_commands() {
+        let mut c = Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        let e = event("test","lost");
+        accept(&mut c,&e,&[plan("relay:a"),plan("relay:b")],100).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let send = |p:&Plan<'_>| -> Result<Outcome> {
+            assert_eq!(p,&plan("relay:a"));
+            calls.set(calls.get()+1);
+            bail!("timeout")
+        };
+        let result=dispatch_once(&mut c,1,101,|_,e,p| Ok(e.stable_id=="lost" && p.revision==1),send,||102).unwrap();
+        assert!(matches!(result,Some(Outcome::Unknown)));
+        assert_eq!(state(&c,1),"unknown");
+        assert!(accept(&mut c,&e,&[plan("relay:c")],103).unwrap().reused);
+        for id in [1,2] {
+            assert!(dispatch_once(&mut c,id,104,|_,_,_|Ok(true),send,||105).unwrap().is_none());
+        }
+        assert_eq!(calls.get(),1);
+    }
+
+    #[test]
+    fn no_send_after_denial_or_failed_claim_and_no_retry_on_failed_finish() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        for key in ["denied","claim","finish"] {
+            accept(&mut c,&event("fixture",key),&[plan("relay:a")],100).unwrap();
+        }
+        let calls=std::cell::Cell::new(0);
+        let send=|_:&Plan<'_>| { calls.set(calls.get()+1); Ok(Outcome::Confirmed) };
+        assert!(dispatch_once(&mut c,1,101,|_,_,_|Ok(false),send,||102).unwrap().is_none());
+        assert_eq!(state(&c,1),"rejected");
+        c.execute_batch("CREATE TRIGGER broken BEFORE UPDATE ON automation_command_v1
+            WHEN NEW.id=2 OR NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+        assert!(dispatch_once(&mut c,2,101,|_,_,_|Ok(true),send,||102).is_err());
+        assert_eq!(calls.get(),0);
+        assert!(dispatch_once(&mut c,3,101,|_,_,_|Ok(true),send,||102).is_err());
+        assert_eq!(state(&c,3),"dispatching");
+        assert_eq!(recover_exclusive(&mut c,103).unwrap(),1);
+        assert!(dispatch_once(&mut c,3,104,|_,_,_|Ok(true),send,||105).unwrap().is_none());
+        assert_eq!(calls.get(),1);
+    }
+
+    #[test]
+    fn checked_ingress_requires_profile_even_for_replays() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        let e=event("fixture","stable");
+        let mut rules=[Rule{id:1,revision:1,source:"fixture",device:"hub/button",button:1,
+            kind:"click",enabled:true,actions:&[("relay:a","toggle")]}];
+        assert!(ingest_checked(&mut c,&e,100,|_,_|Ok(false),&rules).is_err());
+        assert_eq!(count(&c,"automation_ingress_v1"),0);
+        assert!(ingest_checked(&mut c,&event("fixture",""),100,|_,_|Ok(true),&rules).is_err());
+        let first=ingest_checked(&mut c,&e,100,|db,_|Ok(!db.is_autocommit()),&rules).unwrap();
+        rules[0].revision=2;
+        assert!(ingest_checked(&mut c,&e,101,|_,_|Ok(false),&rules).is_err());
+        let replay=ingest_checked(&mut c,&e,101,|_,_|Ok(true),&rules).unwrap();
+        assert!(replay.reused && replay.event_id==first.event_id);
+        assert_eq!(count(&c,"automation_command_v1"),1);
+        assert!(dispatch_once(&mut c,1,102,|_,_,p|Ok(p.revision==rules[0].revision),
+            |_|panic!("obsolete rule sent"),||103).unwrap().is_none());
+        assert_eq!(state(&c,1),"rejected");
+    }
+    #[test]
+    fn concurrent_replay_and_dispatch_have_one_winner() {
+        use std::sync::{Arc,Barrier,atomic::{AtomicUsize,Ordering}};
+        let dir=std::env::temp_dir().join(format!("ledger-race-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
+        std::fs::create_dir(&dir).unwrap();
+        let db=dir.join("ledger.sqlite");
+        let mut c=Connection::open(&db).unwrap();
+        init_fixture(&mut c).unwrap();
+        let barrier=Arc::new(Barrier::new(4));
+        let sends=Arc::new(AtomicUsize::new(0));
+        let workers:Vec<_>=(0..4).map(|_|{
+            let (path,gate,count)=(db.clone(),barrier.clone(),sends.clone());
+            std::thread::spawn(move||{
+                let mut local=Connection::open(path).unwrap();
+                local.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                gate.wait();
+                let receipt=accept(&mut local,&event("fixture","race"),&[plan("relay:a")],100).unwrap();
+                let outcome=dispatch_once(&mut local,1,101,|_,_,_|Ok(true),|_|{
+                    count.fetch_add(1,Ordering::SeqCst);
+                    Ok(Outcome::Confirmed)
+                },||102).unwrap();
+                (!receipt.reused,outcome.is_some())
+            })
+        }).collect();
+        let results:Vec<_>=workers.into_iter().map(|w|w.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r|r.0).count(),1);
+        assert_eq!(results.iter().filter(|r|r.1).count(),1);
+        assert_eq!(sends.load(Ordering::SeqCst),1);
+        assert_eq!(state(&c,1),"confirmed");
+        assert_eq!(count(&c,"automation_command_v1"),1);
+        drop(c);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
