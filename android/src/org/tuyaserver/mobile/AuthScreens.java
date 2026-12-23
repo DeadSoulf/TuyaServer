@@ -36,6 +36,19 @@ final class AuthScreens{
   a.unlockMethods.biometricUnlock();
  },200);}
 
+ void connectionSettings(){
+  if(a.busy||a.noiseStore.pairedAddress()==null)return;
+  screen("Подключение","Адрес доверенного сервера","");
+  EditText ip=field("IPv4 сервера",a.noiseStore.manualIp(),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  for(String mode:new String[]{"auto","ip","domain"}){
+   String label="auto".equals(mode)?"Автоматически":"ip".equals(mode)?"IP":"Домен";
+   add(button(label+(mode.equals(a.noiseStore.connectionMode())?" · выбран":""),false,()->{
+    try{a.noiseStore.setRoute(mode,ip.getText().toString().trim());a.entryScreen("");}
+    catch(IllegalArgumentException e){a.status.setText(e.getMessage());}
+   }));
+  }
+  link("Назад",()->a.entryScreen(""));
+ }
  void pin(String message){
   screen("С возвращением","Введите PIN-код",message);
   final int length=a.vault.pinLength(),g=a.generation;StringBuilder entered=new StringBuilder();
@@ -58,6 +71,7 @@ final class AuthScreens{
 
   if(a.vault.hasPattern())link("Графический ключ",()->{if(!a.busy){entered.setLength(0);paint.run();a.unlockMethods.patternUnlock();}});
   link("Другой аккаунт / забыли PIN",()->{if(!a.busy)new AlertDialog.Builder(a).setTitle("Удалить сохранённый вход?").setMessage("Потребуется логин и пароль. Данные на сервере сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{a.vault.clear();a.loginScreen("");}).show();});
+  if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
   if(message.isEmpty()&&a.vault.hasBio()){autoBio=true;if(a.visible)onResume();}
  }
@@ -71,6 +85,7 @@ final class AuthScreens{
   add(button("Вход по отпечатку пальца",false,()->new AlertDialog.Builder(a).setTitle("Быстрый вход").setMessage("Первый вход требует логин и пароль. Оставьте включённым быстрый вход, создайте PIN и подтвердите отпечаток Android.").setPositiveButton("Понятно",null).show()));
   add(button("Сопрячь сервер по QR · без сертификата",false,()->a.showNoisePairingEntry()));
   center(a.noiseStore.pairedAddress()!=null?"Noise XK · сквозное шифрование":"HTTPS · или защищённое сопряжение Noise",13,MUTED);
+  if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
  }
  void setupPin(JSONObject saved,boolean replace){
