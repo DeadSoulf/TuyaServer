@@ -47,6 +47,28 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  private float videoAspect=0;
  private void fitVideo(){int w=view.getWidth(),h=view.getHeight();if(w<=0||h<=0||videoAspect<=0)return;float box=(float)w/h;android.graphics.Matrix matrix=new android.graphics.Matrix();matrix.setScale(Math.min(1f,videoAspect/box),Math.min(1f,box/videoAspect),w/2f,h/2f);view.setTransform(matrix);}
  private void videoSize(int w,int h,float pixel){if(w>0&&h>0&&pixel>0){videoAspect=w*pixel/h;fitVideo();}}
+ // Only the focused viewer registers a listener. Grid decoders always stay muted.
+ interface AudioListener {void available(boolean value);}
+ private AudioListener audioListener;
+ private boolean audioPresent,audible;
+ void focusAudio(AudioListener listener,boolean enabled){audioListener=listener;setAudible(enabled);}
+ void setAudible(boolean enabled){
+  audible=enabled;
+  if(!audioPresent)return;
+  float volume=enabled&&valid()?1f:0f;
+  if(livePlayer!=null)livePlayer.setVolume(volume);
+  if(player!=null)try{player.setVolume(volume,volume);}catch(IllegalStateException ignored){}
+ }
+ private void audioTrack(boolean present){
+  if(audioListener==null)return;
+  if(!present)setAudibleWhileClearing();
+  audioPresent=present;
+  if(present)setAudible(audible);
+  audioListener.available(present);
+ }
+ private void setAudibleWhileClearing(){
+  boolean preference=audible;setAudible(false);audible=preference;
+ }
  private MediaPlayer player;
  private ExoPlayer livePlayer;
  private LiveDataSource liveSource;
@@ -125,7 +147,7 @@ final class GridStream implements TextureView.SurfaceTextureListener {
  private void deny(){setWanted(false);denied.run();}
  private void rememberFrame(){Bitmap frame=copyFrame();if(frame!=null)seed(frame);}
  private void releasePlayer(){
-  epoch++;a.handler.removeCallbacks(deadline);rendered=false;started=false;waiting=false;cover.setVisibility(View.VISIBLE);
+  audioTrack(false);epoch++;a.handler.removeCallbacks(deadline);rendered=false;started=false;waiting=false;cover.setVisibility(View.VISIBLE);
   if(pending!=null){pending.cancel(true);pending=null;}
   if(ahead!=null){ahead.cancel(true);ahead=null;}VideoWindow.wipe(nextClip);nextClip=null;
   if(liveSource!=null){liveSource.cancel();liveSource=null;}
@@ -167,6 +189,9 @@ final class GridStream implements TextureView.SurfaceTextureListener {
    p.setVideoSurface(surface);p.setVolume(0);
    p.addListener(new Player.Listener(){
     private boolean alive(){return valid()&&epoch==request&&livePlayer==p;}
+    @Override public void onTracksChanged(androidx.media3.common.Tracks tracks){
+     if(alive())audioTrack(tracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_AUDIO));
+    }
     @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size){if(alive())videoSize(size.width,size.height,size.pixelWidthHeightRatio);}
     @Override public void onRenderedFirstFrame(){if(alive()){started=true;startedAt=SystemClock.elapsedRealtime();showFrame();}}
     @Override public void onPlaybackStateChanged(int state){
@@ -218,7 +243,11 @@ final class GridStream implements TextureView.SurfaceTextureListener {
   surface=new Surface(texture);
   MediaPlayer p=new MediaPlayer();player=p;p.setSurface(surface);p.setVolume(0,0);
   p.setOnVideoSizeChangedListener((m,w,h)->{if(valid()&&request==epoch&&player==m)videoSize(w,h,1f);});
-  p.setOnPreparedListener(m->{if(valid()&&request==epoch&&player==m){try{m.start();started=true;startedAt=SystemClock.elapsedRealtime();prefetch(request);}catch(IllegalStateException e){failed();}}});
+  p.setOnPreparedListener(m->{if(valid()&&request==epoch&&player==m){try{
+   if(audioListener!=null)try{
+    audioTrack(m.getSelectedTrack(MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO)>=0);
+   }catch(RuntimeException ignored){audioTrack(false);}
+   m.start();started=true;startedAt=SystemClock.elapsedRealtime();prefetch(request);}catch(IllegalStateException e){failed();}}});
   p.setOnInfoListener((m,what,extra)->{
    if(!valid()||request!=epoch||player!=m)return true;
    if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)showFrame();

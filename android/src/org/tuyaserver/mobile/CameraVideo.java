@@ -32,7 +32,8 @@ final class CameraVideo {
  private final SurfaceView surface;
  private final TextView info;
  private final LinearLayout panel;
- private final Button toggle;
+ private final Button toggle,sound;
+ private boolean muted;
  private final ArrayList<Clip> clips=new ArrayList<>();
  private MediaPlayer player;
  private BytesSource source;
@@ -77,6 +78,9 @@ final class CameraVideo {
   });
   toggle=a.button(live?"Остановить эфир":"Пауза / продолжить",()->{if(current()&&ready&&player!=null){try{if(player.isPlaying()){if(live){cancelMedia();info.setText("Поток остановлен. Нажмите «Переподключить».");}else{player.pause();playingRequested=false;}}else{player.start();playingRequested=true;a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}}catch(IllegalStateException ignored){}}});
   panel.addView(toggle);
+  sound=a.button("Выключить звук",this::toggleSound);
+  sound.setVisibility(android.view.View.GONE);
+  panel.addView(sound);
   LinearLayout navigation=new LinearLayout(a);
   navigation.addView(a.button(live?"Архив":"Онлайн",()->a.openCameraVideo(id,title,!live,false)),new LinearLayout.LayoutParams(0,-2,1));
   if(live&&hasSub())navigation.addView(a.button(sub?"HD":"SD",()->a.openCameraVideo(id,title,true,!sub)),new LinearLayout.LayoutParams(0,-2,1));
@@ -115,6 +119,7 @@ final class CameraVideo {
   waitingNext=false;window.clear();
   if(ahead!=null){ahead.cancel(true);ahead=null;}
   epoch++;if(pending!=null){pending.cancel(true);pending=null;}
+  sound.setVisibility(android.view.View.GONE);
   ready=false;playingRequested=false;a.handler.removeCallbacks(progressTick);
   if(player!=null){player.setOnPreparedListener(null);player.setOnCompletionListener(null);player.setOnErrorListener(null);player.release();player=null;}
   if(source!=null){source.close();source=null;}
@@ -126,10 +131,35 @@ final class CameraVideo {
   if(e instanceof Api.Failure){int code=((Api.Failure)e).status;if(code==401){close();a.entryScreen("Сессия истекла. Разблокируйте вход.");return;}if(code==403){close();return;}if(code==413){info.setText("Фрагмент слишком большой. Выберите короткий клип.");return;}if(code==404){info.setText("Запись недоступна или требуется новый Core.");return;}}
   info.setText("Видео недоступно. Проверьте соединение и кодек.");
  }
+ private void toggleSound(){
+  if(!current()||!ready||player==null)return;
+  muted=!muted;
+  applySound(player);
+ }
+ private void applySound(MediaPlayer m){
+  try{
+   float volume=muted?0f:1f;
+   m.setVolume(volume,volume);
+   sound.setText(muted?"Включить звук":"Выключить звук");
+   sound.setVisibility(android.view.View.VISIBLE);
+  }catch(IllegalStateException unavailable){sound.setVisibility(android.view.View.GONE);}
+ }
+ private void detectSound(MediaPlayer m){
+  sound.setVisibility(android.view.View.GONE);
+  try{
+   for(MediaPlayer.TrackInfo track:m.getTrackInfo()){
+    if(track.getTrackType()==MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO){
+     applySound(m);return;
+    }
+   }
+  }catch(RuntimeException unavailable){
+   // Track metadata is optional. Keep video playing on devices without it.
+  }
+ }
  private MediaPlayer prepare(int request){
   MediaPlayer p=new MediaPlayer();player=p;ready=false;toggle.setEnabled(false);
   p.setDisplay(surface.getHolder());p.setVolume(0,0);
-  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live){int duration=Math.max(0,m.getDuration());if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested){m.start();prefetch(request);}});
+  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;detectSound(m);toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live){int duration=Math.max(0,m.getDuration());if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested){m.start();prefetch(request);}});
   p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(!playingRequested)return;
    if(live&&client.noise==null){cancelMedia();if(android.os.SystemClock.elapsedRealtime()-liveStarted<5000){info.setText("Поток прерван. Нажмите «Переподключить».");return;}info.setText("Обновление эфира…");a.handler.postDelayed(reconnect,500);return;}
    if(!live&&index+1>=clips.size()){playingRequested=false;a.handler.removeCallbacks(progressTick);info.setText("Конец доступных записей");return;}

@@ -24,4 +24,17 @@ if DELAY_START=1 run right >"$tmp/log"; then exit 1;fi
 LOSE_FIRST=1 run right >"$tmp/log"
 [[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 3 ]]
 if BAD_CLOSE=1 run probe; then exit 1;fi
+python3 - "$tmp/mock" <<'PY'
+import subprocess,sys,time
+for disconnect in (True,False):
+    child=subprocess.Popen([sys.argv[1],"127.0.0.1","right","hold"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    child.stdin.write(b"test\nfixture\nH")
+    child.stdin.flush()
+    time.sleep(.45)
+    assert child.poll() is None
+    if disconnect: child.stdin.close()
+    assert child.wait(timeout=4)==0
+    events=child.stdout.read().splitlines()
+    assert events.count(b"24 0")==1 and b"24 1" in events,events
+PY
 echo PASS

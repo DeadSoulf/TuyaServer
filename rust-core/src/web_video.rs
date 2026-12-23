@@ -265,13 +265,19 @@ async fn live(State(app):State<Shared>,h:HeaderMap,AxPath(id):AxPath<String>,Que
  }))
 }
 async fn send(socket:&mut WebSocket,m:Message)->bool{matches!(timeout(Duration::from_secs(5),socket.send(m)).await,Ok(Ok(())))}
+// Request AAC-LC on the same connection as video. Audio is optional and
+// go2rtc can still return a video-only MIME for silent cameras.
+fn live_codecs(hevc:bool)->&'static str{
+ if hevc{"hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033,mp4a.40.2"}
+ else{"avc1.640029,avc1.64002A,avc1.640033,mp4a.40.2"}
+}
 async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,source:String,p:u16,hevc:bool){
  let config=WebSocketConfig::default().max_message_size(Some(4*1024*1024)).max_frame_size(Some(4*1024*1024));
  let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={source}");
  let Ok(Ok((mut upstream,_)))=timeout(Duration::from_secs(5),connect_async_with_config(endpoint,Some(config),false)).await else{
   let _=send(&mut socket,Message::Text(r#"{"type":"error","value":"Поток go2rtc недоступен"}"#.into())).await;return
  };
- let codecs=if hevc{"hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033"}else{"avc1.640029,avc1.64002A,avc1.640033"};
+ let codecs=live_codecs(hevc);
  let request=json!({"type":"mse","value":codecs}).to_string();
  if !matches!(timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(request.into()))).await,Ok(Ok(()))){return}
  let deadline=Instant::now()+Duration::from_secs(300);
@@ -317,7 +323,7 @@ async fn mobile_live_for(app:Shared,h:HeaderMap,id:String,q:LiveQuery,clip:bool)
  let config=WebSocketConfig::default().max_message_size(Some(4*1024*1024)).max_frame_size(Some(4*1024*1024));
  let endpoint=format!("ws://127.0.0.1:{p}/live/mse/api/ws?src={source}");
  let (mut upstream,_)=timeout(Duration::from_secs(5),connect_async_with_config(endpoint,Some(config),false)).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
- let codecs=if q.hevc{"hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033"}else{"avc1.640029,avc1.64002A,avc1.640033"};
+ let codecs=live_codecs(q.hevc);
  timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(json!({"type":"mse","value":codecs}).to_string().into()))).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
  // Confirm upstream MIME before sending headers; never forward arbitrary text.
  let negotiate=async{
@@ -407,6 +413,14 @@ async fn storage_status(State(app):State<Shared>,h:HeaderMap)->ApiResult{
 pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",get(storage_status)).route("/api/video/{id}/live",get(live)).route("/api/video/{id}/recordings",get(recordings)).route("/api/video/{id}/events",get(web_object_events)).route("/api/video/{id}/export",get(export)).route("/api/video/{id}/segment/{ts}",get(segment)).route("/api/video/{id}/compatible/{ts}",get(compatible)).route("/api/v1/video/{id}/recordings",get(mobile_recordings)).route("/api/v1/video/{id}/events",get(mobile_object_events)).route("/api/v1/video/{id}/segment/{ts}",get(mobile_segment)).route("/api/v1/video/{id}/export",get(mobile_export)).route("/api/v1/video/{id}/live",get(mobile_live)).route("/api/v1/video/{id}/live-clip",get(mobile_live_clip))}
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn audio_negotiation_preserves_video_fallback(){
+  for hevc in [false,true]{
+   let codecs=live_codecs(hevc);
+   assert!(codecs.split(',').any(|c|c=="mp4a.40.2"));
+   assert!(codecs.contains("avc1."));
+   assert_eq!(codecs.contains("hvc1."),hevc);
+  }
+ }
  #[test]fn object_events_are_camera_bound_and_redacted(){
   let q=Window{after:1577836800,before:1577836900};
   let raw=json!([{"camera":"front","start_time":1577836810,"end_time":1577836820,"label":"person","data":{"top_score":0.87,"secret":"private"},"has_clip":true,"thumbnail":"private"},{"camera":"other","start_time":1577836810,"label":"person"},{"camera":"front","start_time":1577837000,"label":"person"},{"camera":"front","start_time":1577836810,"label":"http://private"}]);

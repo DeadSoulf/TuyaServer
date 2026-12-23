@@ -196,7 +196,7 @@ pub(in crate::http) fn read_in(app:&App,c:&Connection,u:&crate::auth::PublicAcco
    for row in value["cameras"].as_array_mut().into_iter().flatten(){
     let selected=row["id"].as_str()==Some(id.as_str());
     row["ptz_supported"]=json!(enabled&&selected&&ready&&row["enabled"]==true&&row["archived"]==false&&row["pending"]==false);
-    if selected {row["ptz_protocol"]=json!("hcnetsdk");}
+    if selected {row["ptz_protocol"]=json!("hcnetsdk");row["ptz_hold"]=json!(true);}
    }
   }
   return Ok(Json(value))
@@ -316,10 +316,17 @@ fn config(r:&Row,s:&Secret)->Value{
  let inputs=if r.sub_path.is_empty(){json!([input(main.as_str(),"",&["record","detect"])])}else{let sub=url(r,&r.sub_path,s);json!([input(main.as_str(),"",&["record"]),input(sub.as_str(),"_sub",&["detect"])])};
  let enabled=r.enabled&&!r.archived;
  let mut streams=serde_json::Map::new();
- streams.insert(r.id.clone(),json!([main.as_str(),format!("ffmpeg:{}#video=h264#width=1280",r.id)]));
+ // Prefer native AAC. A separate on-demand audio producer lets go2rtc
+ // convert G.711 without forcing a video transcode on H.264 cameras.
+ let producers=|id:&str,path:&str,resize:&str|{
+  let mut sources=vec![path.to_owned(),format!("ffmpeg:{id}#video=h264{resize}")];
+  if r.transport!="http_mjpeg"{sources.push(format!("ffmpeg:{id}#audio=aac"));}
+  json!(sources)
+ };
+ streams.insert(r.id.clone(),producers(&r.id,main.as_str(),"#width=1280"));
  if !r.sub_path.is_empty(){
   let sub=url(r,&r.sub_path,s);let id=format!("{}_sub",r.id);
-  streams.insert(id.clone(),json!([sub.as_str(),format!("ffmpeg:{id}#video=h264")]));
+  streams.insert(id.clone(),producers(&id,sub.as_str(),""));
  }
  let mut result=json!({"requires_restart":1,"config_data":{"go2rtc":{"streams":streams},"cameras":{(r.id.clone()):{"enabled":enabled,"ffmpeg":{"inputs":inputs},"detect":{"enabled":enabled&&r.detect_objects,"fps":5},"objects":{"track":["person","car"]},"record":{"enabled":enabled&&r.mode!="off","continuous":{"days":if r.mode=="continuous"{r.days}else{0}}, "motion":{"days":if r.mode=="motion"{r.days}else{0}}}}}}});
  // MP4 cannot reliably carry the camera's raw MJPEG. Encode this explicit mode.
@@ -480,8 +487,13 @@ fn ptz_admin(a:&App,c:&Connection,h:&HeaderMap,mobile:bool)->std::result::Result
 async fn ptz_for(app:Shared,h:HeaderMap,b:streams::PtzMove,mobile:bool)->ApiResult{
  post_header(&h)?;
  let _=work(app.clone(),{let h=h.clone();move|a,db|{if !streams::ptz_enabled(a)||!ptz_admin(a,db.connection(),&h,mobile)?{return Err(denied())}Ok(Json(json!(true)))}}).await?;
+ let field=if mobile{"authorization"}else{"cookie"};
+ let auth=h.get(field).ok_or_else(denied)?;
+ let mut owner=[0u8;32];
+ owner.copy_from_slice(ring::digest::digest(&ring::digest::SHA256,auth.as_bytes()).as_ref());
+ if b.is_hold_signal(){return b.signal(owner)}
  let permit=PTZ_CONTROL.try_acquire().map_err(|_|conflict())?;
- tokio::task::spawn_blocking(move||{let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();streams::ptz_move_in(&app,c,b,||ptz_admin(&app,c,&h,mobile))}).await.map_err(internal)?
+ tokio::task::spawn_blocking(move||{let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;let c=db.connection();streams::ptz_move_in(&app,c,b,owner,||ptz_admin(&app,c,&h,mobile))}).await.map_err(internal)?
 }
 async fn web_probe(State(app):State<Shared>,h:HeaderMap,Json(b):Json<streams::Probe>)->ApiResult{post_header(&h)?;work(app,move|a,db|streams::probe_in(a,b,||Ok(principal(a,db.connection(),&h)?.is_some_and(|u|u.role=="admin")))).await}
 // Fixed vendor path hints; never discover credentials or initiate a connection.
@@ -525,6 +537,19 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/cameras/presets
  fn fixture()->Row{Row{id:"cam_0123456789abcdef0123456789abcdef".into(),revision:1,name:"Test".into(),address:"10.10.10.3".into(),port:554,main_path:"/Streaming/Channels/101".into(),sub_path:"/Streaming/Channels/102".into(),enabled:true,mode:"continuous".into(),days:30,archived:false,saved_revision:0,transport:"rtsp_tcp".into(),detect_objects:false,mac:String::new()}}
  #[test]fn paths_and_network(){for p in ["file:///x","//evil","/a\n","/x#exec","/a b","/x@host","/x{ENV}"]{assert!(!path_ok(p))}assert!(path_ok("/cam/realmonitor?channel=1&subtype=0"));let n=[crate::control::Network::parse("10.10.10.0/24").unwrap()];assert!(address_ok("10.10.10.3",&n));assert!(!address_ok("127.0.0.1",&n));assert!(!address_ok("10.10.11.3",&n));}
  #[test]fn secret_projection_and_config(){let mut r=fixture();let s=Secret{username:"u@x".into(),password:"a b:#{}%".into()};assert!(!public(&r).to_string().contains("password"));let c=config(&r,&s);let cam=&c["config_data"]["cameras"][&r.id];assert_eq!(cam["record"]["continuous"]["days"],30);assert_eq!(c["config_data"]["go2rtc"]["streams"][&r.id][0],"rtsp://u%40x:a%20b%3A%23%7B%7D%25@10.10.10.3:554/Streaming/Channels/101");r.archived=true;assert_eq!(config(&r,&s)["config_data"]["cameras"][&r.id]["record"]["enabled"],false);}
+ #[test]fn audio_producers_and_recording(){
+  let mut r=fixture();let s=Secret{username:"u".into(),password:"p".into()};
+  for transport in ["rtsp_tcp","http_mjpeg"]{
+   r.transport=transport.into();let v=config(&r,&s);let cfg=&v["config_data"];
+   for id in [r.id.clone(),format!("{}_sub",r.id)]{
+    let streams=&cfg["go2rtc"]["streams"][&id];
+    assert!(streams[1].as_str().unwrap().contains("#video=h264"));
+    if transport=="http_mjpeg"{assert_eq!(streams.as_array().unwrap().len(),2)}
+    else{assert_eq!(streams[2],format!("ffmpeg:{id}#audio=aac"))}
+   }
+   if transport=="rtsp_tcp"{assert_eq!(cfg["cameras"][&r.id]["ffmpeg"]["output_args"]["record"],"preset-record-generic-audio-aac");}
+  }
+ }
  #[test]fn channel_restream_roles_and_fallback(){
   let mut r=fixture();let s=Secret{username:"u".into(),password:"p".into()};
   let inputs=|r:&Row|config(r,&s)["config_data"]["cameras"][&r.id]["ffmpeg"]["inputs"].clone();

@@ -24,3 +24,7 @@ The Linux SDK example QtDemo/src/RealPlay/realplay.cpp calls NET_DVR_RealPlay_V4
 The guarded helper requires two simultaneous SDK logins for movement. If the primary Stop is late or fails, a second session sends only Stop using NET_DVR_PTZControlWithSpeed_Other. A failed Stop can be repeated, Start cannot. Late Start completion causes another Stop and an uncertain result. Test with delayed Start and a lost Stop response before enabling. The local process cannot guarantee stopping if the network or power is lost. A successful SDK reply does not verify physical movement. Do not deploy the earlier single-session helper.
 
 Check the local journal with `journalctl -t tuya-hik-ptz`. Entry, preview, command acknowledgement and completion events omit the host, user and credentials. A preview failure exits with 8 before Start. A close failure exits with 9.
+
+### Hold protocol (Core 1.1.63)
+
+Upgrade the separate helper before enabling continuous control. The older binary rejects the third argument. In hold mode Core writes H on stdin after the credentials, closes the pipe on release and expires a missing Keep after 1.2 seconds. The helper also watches EOF, a 1.5 second heartbeat timeout and a 30 second maximum. No movement retry. Test with test.sh and SDK headers before deployment. An API acknowledgement cannot verify physical position.

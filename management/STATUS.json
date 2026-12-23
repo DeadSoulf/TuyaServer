@@ -83,5 +83,10 @@
     "23.12: Signed Core + Noise 1.1.62 installed with owner consent after pinned verification and successful restore rehearsal. Local x86_64 SDK helper built separately, private directory. CLI login and channel PASS. One authorized right step and Stop returned success. ISAPI reported all-zero position before/after, physical movement unverified. No further movement authorized.",
     "23.12: Owner reports no PTZ with 1.1.62. Linux SDK QtDemo RealPlay_V40 + PTZControl helper built. Live preview open/close PASS without motion. Six directions and Stop recovery PASS on mock. Physical acceptance pending."
   ],
-  "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6"
+  "development_base": "17f5dd0c384ffef34b2925d55cdc91ce7c2141f6",
+  "camera_followup": {
+    "ptz_hold": "mock_pass_pending_helper_upgrade",
+    "audio": "implemented_pending_device_checks",
+    "adaptive_camera_ui": "implemented_pending_device_checks"
+  }
 }

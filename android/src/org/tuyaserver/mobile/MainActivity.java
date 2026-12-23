@@ -225,6 +225,7 @@ public final class MainActivity extends Activity {
  @Override public void onConfigurationChanged(android.content.res.Configuration config){
   home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();
   super.onConfigurationChanged(config);
+  if(livePreview!=null){livePreview.relayout();return;}
   if(token!=null&&content!=null)render();
  }
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
@@ -848,8 +849,9 @@ public final class MainActivity extends Activity {
   LinearLayout panel=vertical();panel.setPadding(dp(16),dp(10),dp(16),dp(10));
   EditText port=new EditText(this),login=new EditText(this),password=new EditText(this);port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт ONVIF");login.setSingleLine(true);login.setHint("Логин ONVIF");password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль ONVIF");
   final boolean hik="hcnetsdk".equals(row.optString("ptz_protocol"));
-  if(!hik){panel.addView(port);panel.addView(login);panel.addView(password);}TextView info=text(hik?"Hikvision · сохранённые данные. Подтвердите один шаг.":"Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
+  if(!hik){panel.addView(port);panel.addView(login);panel.addView(password);}TextView info=text(hik?"Hikvision · удерживайте кнопку для движения.":"Каждая команда — один подтверждённый шаг. Проверьте положение после ответа.",14,MUTED);panel.addView(info);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("PTZ · "+row.optString("name","Камера")).setView(panel).setNegativeButton("Закрыть",null).create();
+  final PtzHold hold=hik?new PtzHold(this,row,()->dialog.isShowing()&&visible&&admin()&&generation==g&&auth.equals(token)):null;
   java.util.ArrayList<Button> buttons=new java.util.ArrayList<>();boolean[] running={false};AlertDialog[] confirmation={null};
   String[] directions={"left","right","up","down","zoom_in","zoom_out"},labels={"←","→","↑","↓","Зум +","Зум −"};
   for(int i=0;i<directions.length;i++){
@@ -866,9 +868,9 @@ public final class MainActivity extends Activity {
      });
     }).create();
     confirmation[0]=ask;ask.setOnDismissListener(ignored->{if(confirmation[0]==ask)confirmation[0]=null;});ask.show();
-   });buttons.add(b);panel.addView(b);
+   });if(hold!=null)hold.bind(b,direction);buttons.add(b);panel.addView(b);
   }
-  dialog.setOnDismissListener(ignored->{if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(!overlay&&cameraDialog==dialog)cameraDialog=null;});
+  dialog.setOnDismissListener(ignored->{if(hold!=null)hold.close();if(confirmation[0]!=null)confirmation[0].dismiss();login.setText("");password.setText("");if(!overlay&&cameraDialog==dialog)cameraDialog=null;});
   if(!overlay)cameraDialog=dialog;else if(parent!=null)parent.setOnDismissListener(ignored->{dialog.dismiss();if(livePreview!=null)livePreview.close();});dialog.show();
  }
  AlertDialog cameraDialog;

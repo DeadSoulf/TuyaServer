@@ -478,6 +478,35 @@
       "status": "tested",
       "depends_on": [],
       "evidence": "20.12: Core 1.1.60 / Android 0.5.64 (кандидат). После сохранения, архивирования и изменения детекции сервер передаёт конфигурацию Frigate, после подтверждения запрашивает перезапуск. Предусмотрены отдельные состояния pending/restart_required/restart_requested и повтор сохранённой ревизии без повторной передачи после успешного PUT. Web и Android показывают состояние и предупреждение о кратком перерыве записи. Тесты разработчиков: 12/12 camera unit, два loopback mock smoke, Web и Android статические проверки PASS. Интегрированный cargo test --locked --lib: 189 PASS, 0 FAIL, 1 ignored; Core 1.1.60 debug build и интеграционный camera_manager_smoke PASS; независимое review: без критических/высоких замечаний. Подписанный CI-выпуск и приёмка на рабочей камере пока не подтверждены."
+    },
+    {
+      "id": "TS-46",
+      "title": "Непрерывный Hikvision PTZ",
+      "owner": "video",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "TS-16"
+      ],
+      "evidence": "Core и клиенты Start/Keep/Stop. Проверены mock и сборка Linux SDK. Нужны обновление helper и физическая приёмка."
+    },
+    {
+      "id": "TS-47",
+      "title": "Аудио Live и архива камер",
+      "owner": "video",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "AAC Live Android/Web, mute, архив, преобразование G.711. Проверить HD/SD через Noise на реальных камерах."
+    },
+    {
+      "id": "TS-48",
+      "title": "Экран одной камеры: портрет и полноэкранный landscape",
+      "owner": "android",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [],
+      "evidence": "Поворот, меню и горизонтальный свайп в одиночном Live. Проверить жесты, звук и возврат на телефоне. Остались боковая панель, скорость и порядок кнопок."
     }
   ]
 }

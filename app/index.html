@@ -2223,11 +2223,11 @@ function livePlayer(tile,video,status,id,stream='main'){
  const ws=new WebSocket('wss://'+location.host+'/api/video/'+encodeURIComponent(id)+'/live?stream='+stream+'&hevc='+String(M.isTypeSupported('video/mp4; codecs="hvc1.1.6.L153.B0"')));socket=ws;ws.binaryType='arraybuffer';
  timer=setTimeout(()=>{if(alive())retry('Нет данных потока, переподключение…')},12000);
  ws.onmessage=e=>{if(!alive())return;
-  if(typeof e.data==='string'){try{const m=JSON.parse(e.data);if(m.type==='error'){retry('Поток недоступен, повтор…');return}if(m.type==='mse'&&!buffer){if(!M.isTypeSupported(m.value)){dispose();status.textContent='Кодек не поддерживается браузером — выберите другой поток';return}buffer=ms.addSourceBuffer(m.value);buffer.addEventListener('updateend',pump);buffer.addEventListener('error',()=>{if(alive())retry('Ошибка видеопотока')});}}catch(_){retry('Некорректный поток')}return}
+  if(typeof e.data==='string'){try{const m=JSON.parse(e.data);if(m.type==='error'){retry('Поток недоступен, повтор…');return}if(m.type==='mse'&&!buffer){if(!M.isTypeSupported(m.value)){dispose();status.textContent='Кодек не поддерживается браузером — выберите другой поток';return}buffer=ms.addSourceBuffer(m.value);video.dispatchEvent(new CustomEvent('cameraaudio',{detail:/mp4a/i.test(m.value)}));buffer.addEventListener('updateend',pump);buffer.addEventListener('error',()=>{if(alive())retry('Ошибка видеопотока')});}}catch(_){retry('Некорректный поток')}return}
   if(!buffer||!(e.data instanceof ArrayBuffer))return;
   clearTimeout(timer);timer=setTimeout(()=>{if(alive())retry('Нет новых кадров, переподключение…')},12000);
   queued+=e.data.byteLength;if(queued>12*1024*1024||queue.length>80){retry('Буфер переполнен, переподключение…');return}queue.push(e.data);pump();
-  const label=video.readyState>=2?'Онлайн':'Буферизация…';if(status.textContent!==label)status.textContent=label;if(video.paused&&!videoPlayPending){videoPlayPending=true;video.play().catch(()=>{}).finally(()=>{if(alive())videoPlayPending=false})}
+  const label=video.readyState>=2?'Онлайн':'Буферизация…';if(status.textContent!==label)status.textContent=label;if(video.paused&&!videoPlayPending){videoPlayPending=true;video.play().catch(()=>{if(alive()&&!video.muted){video.muted=true;video.dispatchEvent(new Event('autoplayblocked'));return video.play().catch(()=>{});}}).finally(()=>{if(alive())videoPlayPending=false})}
  };
  ws.onerror=()=>{if(alive())retry('Ошибка связи, переподключение…')};ws.onclose=()=>{if(alive())retry('Поток закрыт, переподключение…')};
  },{once:true});
@@ -2270,7 +2270,20 @@ function liveTileLifecycle(tile,start,stop,position,Observer=window.Intersection
 function renderLive(){stopLive();if(!cameraVisible()||videoTab!=='live')return;const box=$('videoGrid'),n=Number($('videoLayout').value),id=$('videoCamera').value;const rows=id?videoRows.filter(c=>c.id===id):videoRows;box.style.gridTemplateColumns='repeat('+Math.sqrt(n)+',minmax(0,1fr))';
  for(let i=0;i<n;i++){const c=rows[i],tile=el('div',undefined,'videoTile');if(!c){tile.append(el('p','Нет камеры','subtle'));box.append(tile);continue}
  const top=el('div',undefined,'camera-live-heading'),label=el('b',c.name),full=el('button','⛶');full.type='button';full.title='Полноэкранный режим';full.setAttribute('aria-label','На весь экран: '+c.name);full.onclick=()=>fullVideo(tile);top.append(label,full);
- const v=document.createElement('video');v.autoplay=true;v.muted=true;v.playsInline=true;v.controls=false;v.addEventListener('dblclick',()=>fullVideo(tile));const status=el('small','Ожидание','subtle');const choice=document.createElement('select');choice.setAttribute('aria-label','Видеопоток '+c.name);choice.append(new Option('Основной','main'));if(c.hasSub)choice.append(new Option('Доп.','sub'));choice.hidden=!c.hasSub;choice.value=c.hasSub?(liveChoices.get(c.id+':'+(n===1?'single':'grid'))||(n===1?'main':'sub')):'main';let stop=()=>{};const key=c.id+':'+(n===1?'single':'grid');const start=()=>{liveChoices.set(key,choice.value);stop=livePlayer(tile,v,status,c.id,choice.value)};const pause=()=>{stop();stop=()=>{};status.textContent='Ожидание просмотра'};top.insertBefore(choice,full);tile.append(top,v,status);box.append(tile);const lifecycle=liveTileLifecycle(tile,start,pause,i);choice.onchange=()=>{liveChoices.set(key,choice.value);lifecycle.restart()};videoPlayers.push(()=>lifecycle.dispose());}
+ const v=document.createElement('video');v.autoplay=true;v.muted=true;v.playsInline=true;v.controls=false;v.addEventListener('dblclick',()=>fullVideo(tile));const status=el('small','Ожидание','subtle');const choice=document.createElement('select');choice.setAttribute('aria-label','Видеопоток '+c.name);choice.append(new Option('Основной','main'));if(c.hasSub)choice.append(new Option('Доп.','sub'));choice.hidden=!c.hasSub;choice.value=c.hasSub?(liveChoices.get(c.id+':'+(n===1?'single':'grid'))||(n===1?'main':'sub')):'main';let stop=()=>{};const key=c.id+':'+(n===1?'single':'grid');const start=()=>{liveChoices.set(key,choice.value);stop=livePlayer(tile,v,status,c.id,choice.value)};const pause=()=>{stop();stop=()=>{};status.textContent='Ожидание просмотра'};const sound=el('button','Звук');sound.type='button';
+ let hasAudio=false,wantAudio=n===1;
+ const syncAudio=()=>{
+  const selected=n===1||document.fullscreenElement===tile;
+  sound.hidden=!hasAudio||!selected;v.muted=sound.hidden||!wantAudio;
+  sound.textContent=v.muted?'Включить звук':'Выключить звук';
+ };
+ v.addEventListener('cameraaudio',e=>{hasAudio=e.detail;syncAudio()});
+ v.addEventListener('autoplayblocked',()=>{wantAudio=false;syncAudio()});
+ v.addEventListener('emptied',()=>{hasAudio=false;syncAudio()});
+ sound.onclick=()=>{wantAudio=!wantAudio;syncAudio();if(!v.muted)v.play().catch(()=>{wantAudio=false;syncAudio()})};
+ document.addEventListener('fullscreenchange',syncAudio);
+ videoPlayers.push(()=>document.removeEventListener('fullscreenchange',syncAudio));
+ syncAudio();top.insertBefore(sound,full);top.insertBefore(choice,full);tile.append(top,v,status);box.append(tile);const lifecycle=liveTileLifecycle(tile,start,pause,i);choice.onchange=()=>{liveChoices.set(key,choice.value);lifecycle.restart()};videoPlayers.push(()=>lifecycle.dispose());}
  $('videoLiveStatus').textContent=rows.length?'Камер в просмотре: '+Math.min(n,rows.length):'Камеры ещё не активированы во Frigate';
 }
 function localDate(d){
@@ -2548,9 +2561,39 @@ function openCameraPtz(c,who){
  const port=el('input');port.type='number';port.min=1;port.max=65535;port.value='80';
  const user=el('input');user.autocomplete='off';user.placeholder='Логин ONVIF';const password=el('input');password.type='password';password.autocomplete='off';password.placeholder='Пароль ONVIF';
  const status=el('p','Введите действующие данные ONVIF. Каждая кнопка отправляет один относительный шаг только после подтверждения.');form.append(el('p','Порт ONVIF'),port,user,password,status);
+ const hik=c.ptz_protocol==='hcnetsdk';let hold=null,keepBusy=false;
+ const sendHold=(phase,h)=>api('cameras/ptz',{id:c.id,revision:c.revision,onvif_port:80,username:'',password:'',direction:h.direction,confirmed:true,phase,hold_id:h.id});
+ const stopHold=()=>{const h=hold;if(!h)return;hold=null;clearTimeout(h.delay);clearInterval(h.timer);if(!h.started){running=false;return;}sendHold('stop',h).catch(()=>{});};
+ const visibility=()=>{if(document.hidden)stopHold()};
+ if(hik){form.firstChild.hidden=true;port.hidden=user.hidden=password.hidden=true;status.textContent='Удерживайте кнопку для движения.';document.addEventListener('visibilitychange',visibility);window.addEventListener('blur',stopHold);}
  const buttons=[];let running=false;
  for(const [direction,label] of [['left','←'],['up','↑'],['down','↓'],['right','→'],['zoom_in','Зум +'],['zoom_out','Зум −']]){
   const b=el('button',label);b.type='button';buttons.push(b);form.append(b);
+  if(hik){
+   b.style.touchAction='none';
+   const current=()=>dialog.open&&who===activeUser&&isAdmin()&&!document.hidden;
+   b.onpointerdown=e=>{
+    if(running||hold||!current()||!e.isPrimary||e.button!==0)return;
+    e.preventDefault();b.setPointerCapture(e.pointerId);
+    const h={id:crypto.randomUUID(),direction,pointer:e.pointerId};hold=h;running=true;
+    if(c.ptz_hold)h.delay=setTimeout(()=>{
+     if(hold!==h||!current()){stopHold();return;}
+     h.started=true;
+     h.timer=setInterval(()=>{
+      if(hold!==h||!current()){stopHold();return;}
+      if(!keepBusy){keepBusy=true;sendHold('keep',h).catch(()=>{}).finally(()=>keepBusy=false);}
+     },250);
+     sendHold('start',h).catch(e=>{status.textContent=e.message;}).finally(()=>{if(hold===h)stopHold();running=false;});
+    },200);
+   };
+   b.onpointerup=e=>{
+    if(hold?.pointer!==e.pointerId)return;
+    const tap=!hold.started&&current();stopHold();
+    if(tap){running=true;sendHold(undefined,{direction}).catch(e=>{status.textContent=e.message;}).finally(()=>running=false);}
+   };
+   b.onpointercancel=b.onlostpointercapture=e=>{if(hold?.pointer===e.pointerId)stopHold();};
+   continue;
+  }
   b.onclick=async()=>{if(running||!dialog.open||who!==activeUser||!isAdmin())return;
    const p=Number(port.value);if(!Number.isInteger(p)||p<1||p>65535||!user.value||!password.value){status.textContent='Укажите порт, логин и пароль ONVIF.';return}
    if(!confirm('Выполнить один физический шаг PTZ: '+label+' для '+c.name+'?'))return;
@@ -2562,7 +2605,7 @@ function openCameraPtz(c,who){
   };
  }
  const close=el('button','Закрыть');close.type='button';close.onclick=()=>dialog.close();form.append(close);
- dialog.addEventListener('close',()=>{user.value='';password.value='';dialog.remove()},{once:true});document.body.append(dialog);dialog.showModal();
+ dialog.addEventListener('close',()=>{stopHold();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('blur',stopHold);user.value='';password.value='';dialog.remove()},{once:true});document.body.append(dialog);dialog.showModal();
 }
 async function openCameraDetection(c,who){
  if(who!==activeUser||!isAdmin()||c.archived)return;
@@ -2615,7 +2658,7 @@ function cameraRegistryCard(c,who,ptzEnabled=false){
  tile.append(el('b',c.name),el('small',state+(c.pending?' · Не передано':c.restart_required?' · Перезапуск не подтверждён':'')));
  const current=()=>who===activeUser&&isAdmin();
  const edit=el('button',c.archived?'Восстановить / изменить':'Настройки');edit.type='button';edit.onclick=()=>{if(current())cameraEdit(c)};tile.append(edit);
- if(ptzEnabled&&c.enabled&&!c.archived&&!c.pending&&!c.restart_required&&String(c.transport).startsWith('rtsp_')){const ptz=el('button','PTZ · управление');ptz.type='button';ptz.onclick=()=>{if(current())openCameraPtz(c,who)};tile.append(ptz)}
+ if(ptzEnabled&&c.ptz_supported!==false&&c.enabled&&!c.archived&&!c.pending&&!c.restart_required&&String(c.transport).startsWith('rtsp_')){const ptz=el('button','PTZ · управление');ptz.type='button';ptz.onclick=()=>{if(current())openCameraPtz(c,who)};tile.append(ptz)}
  const details=cameraDetails('Дополнительно');details.append(el('small',c.address+':'+c.port),el('p',c.pending?'Изменения не переданы Frigate':c.restart_required?'Запрос перезапуска Frigate не подтверждён':'Конфигурация передана Frigate; наличие видео проверяется отдельно','subtle'));
  if(!c.archived){const detect=el('button','Зона и чувствительность');detect.type='button';detect.onclick=()=>run(async()=>{if(current())await openCameraDetection(c,who)});details.append(detect)}
  if(!c.archived){const archive=el('button','Убрать из активных');archive.type='button';archive.onclick=()=>run(async()=>{if(archive.disabled||!current()||!confirm('Отключить камеру? Записи не удаляются этой командой. Frigate перезапустится: видеопотоки и запись временно прервутся.'))return;archive.disabled=true;try{const result=await api('cameras/archive',{id:c.id,revision:c.revision});if(current()){await cameraList();cameraSyncStatus(result,who)}}finally{archive.disabled=false}});details.append(archive)}

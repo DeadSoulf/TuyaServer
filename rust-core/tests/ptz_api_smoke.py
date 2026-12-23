@@ -56,7 +56,7 @@ try:
         if native:
             bound="cam_"+"1"*32
             helper=p/"mock"
-            helper.write_text('#!/bin/sh\nread u;read p;[ "$u:$p:$1:$2" = "synthetic:fixture:192.168.100.10:left" ] || exit 2\necho call >> "$0.calls"\n[ ! -f "$0.fail" ]\n')
+            helper.write_text('#!/bin/sh\nread u;read p;[ "$u:$p:$1:$2" = "synthetic:fixture:192.168.100.10:left" ] || exit 2\nif [ "$3" = hold ]; then cat > "$0.pulses"; exit 0; fi\necho call >> "$0.calls"\n[ ! -f "$0.fail" ]\n')
             helper.chmod(0o700)
             env.update(TUYA_HIKVISION_PTZ_CAMERA_ID=bound,TUYA_HIKVISION_PTZ_HELPER=str(helper))
         with (p/"log").open("w") as log:
@@ -96,6 +96,25 @@ try:
                     result=req("/api/v1/cameras/ptz",body,bearer=mobile)[0]
                     assert result["protocol"]=="hcnetsdk" and result["acknowledged"] and not result["position_verified"]
                     req("/api/v1/cameras/ptz",body,status=409,bearer=mobile)
+                    time.sleep(3.1)
+                    from concurrent.futures import ThreadPoolExecutor
+                    import uuid
+                    def gesture(phase,key,status=200):
+                        return req("/api/v1/cameras/ptz",dict(body,phase=phase,hold_id=key),status=status,bearer=mobile)
+                    old,key=str(uuid.uuid4()),str(uuid.uuid4())
+                    gesture("stop",old,409)
+                    gesture("start",old,409)
+                    with ThreadPoolExecutor(1) as pool:
+                        pending=pool.submit(gesture,"start",key)
+                        time.sleep(.4)
+                        gesture("keep",key)
+                        gesture("stop",old,409)
+                        time.sleep(.4)
+                        gesture("stop",key)
+                        pending.result(timeout=5)
+                    assert (p/"mock.pulses").read_bytes().startswith(b"H")
+                    gesture("keep",key,409)
+                    gesture("start",key,409)
                     time.sleep(3.1)
                     (p/"mock.fail").touch()
                     req("/api/v1/cameras/ptz",body,status=502,bearer=mobile)

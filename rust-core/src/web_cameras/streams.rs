@@ -76,7 +76,43 @@ fn ptz_options(raw:&str)->Option<Value>{
  Some(json!({"configuration_present":true,"continuous_pan_tilt":pan,"continuous_zoom":zoom,"control_available":false}))
 }
 #[derive(Deserialize,zeroize::ZeroizeOnDrop)]#[serde(deny_unknown_fields)]
-pub(super) struct PtzMove{id:String,revision:i64,onvif_port:u16,username:String,password:String,direction:String,confirmed:bool}
+pub(super) struct PtzMove{id:String,revision:i64,onvif_port:u16,username:String,password:String,direction:String,confirmed:bool,#[serde(default)] phase:String,#[serde(default)] hold_id:String}
+struct HoldLease {
+ id:String, camera:String, direction:String, revision:i64, owner:[u8;32],
+ last:Instant, stopped:bool, confirmed:bool,
+}
+static HOLD:Mutex<Option<HoldLease>>=Mutex::new(None);
+// Stop can overtake Start over separate Noise connections. Retire completed
+// and cancelled gesture IDs for longer than the request deadline.
+static RETIRED:Mutex<Vec<(String,Instant)>>=Mutex::new(Vec::new());
+fn retire(key:&str)->std::result::Result<(),ApiError>{
+ let mut ids=RETIRED.lock().map_err(internal)?;
+ ids.retain(|(_,t)|t.elapsed()<Duration::from_secs(120));
+ if ids.iter().any(|(s,_)|s==key)||ids.len()>=1024{return Err(super::conflict())}
+ ids.push((key.to_owned(),Instant::now()));
+ Ok(())
+}
+impl PtzMove {
+ pub(super) fn is_hold_signal(&self)->bool{matches!(self.phase.as_str(),"keep"|"stop")}
+ fn valid_hold(&self)->bool{
+  self.hold_id.len()==36 && self.hold_id.bytes().enumerate().all(|(i,c)|
+   if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_hexdigit()})
+ }
+ pub(super) fn signal(&self,owner:[u8;32])->ApiResult{
+  if !self.valid_hold(){return Err(super::invalid())}
+  let mut guard=HOLD.lock().map_err(internal)?;
+  let Some(h)=guard.as_mut().filter(|h|h.id==self.hold_id&&h.camera==self.id&&h.owner==owner&&h.revision==self.revision&&h.direction==self.direction) else{
+   if self.phase=="stop"{let _=retire(&self.hold_id);}
+   return Err(super::conflict())
+  };
+  if self.phase=="stop"{h.stopped=true;}
+  else if !h.stopped&&h.last.elapsed()<Duration::from_millis(1200){h.last=Instant::now();h.confirmed=true;}
+  else{return Err(super::conflict())}
+  Ok(Json(json!({"acknowledged":true})))
+ }
+}
+struct HoldCleanup;
+impl Drop for HoldCleanup{fn drop(&mut self){if let Ok(mut h)=HOLD.lock(){*h=None;}}}
 static PTZ_MOVE:Mutex<Option<Instant>>=Mutex::new(None);
 pub(super) fn ptz_enabled(app:&App)->bool{app.production&&app.admin_write&&app.writes_allowed()&&std::env::var("TUYA_CAMERA_PTZ").as_deref()==Ok("1")}
 fn relative_translation(direction:&str)->Option<(&'static str,&'static str)>{
@@ -112,8 +148,9 @@ fn relative_once(c:&reqwest::blocking::Client,endpoint:&str,p:&Probe,profile:&st
  let mut raw=zeroize::Zeroizing::new(String::new());r.take(262145).read_to_string(&mut raw)?;if raw.len()>262144{anyhow::bail!("oversized XML")}
  let d=parse(&raw)?;if body(&d,PTZ,"RelativeMoveResponse").is_none(){anyhow::bail!("move response unknown")}Ok(())
 }
-pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
+pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,owner:[u8;32],authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
+ if !b.phase.is_empty()&&(b.phase!="start"||!b.valid_hold()||std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()!=Some(b.id.as_str())){return Err(super::invalid())}
  let (kind,translation)=relative_translation(&b.direction).ok_or_else(super::invalid)?;
  if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}
  let row=super::get_row(db,&b.id).map_err(internal)?.filter(|r|r.revision==b.revision&&r.saved_revision==r.revision&&r.enabled&&!r.archived&&r.transport.starts_with("rtsp_")).ok_or_else(super::conflict)?;
@@ -124,7 +161,7 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()
  let p=Probe{address:row.address.clone(),onvif_port:b.onvif_port,username,password};
  let ip=p.address.parse::<Ipv4Addr>().map_err(|_|super::invalid())?;
  let mut lock=PTZ_MOVE.try_lock().map_err(|_|super::conflict())?;
- if lock.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return Err(super::conflict())}
+ if b.phase.is_empty()&&lock.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return Err(super::conflict())}
  *lock=Some(Instant::now());
  let _=rustls::crypto::ring::default_provider().install_default();
  let c=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(3)).build().map_err(internal)?;
@@ -134,7 +171,22 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,authorized:impl Fn()
   if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
   let current=super::get_row(db,&b.id).map_err(internal)?.ok_or_else(super::conflict)?;
   if current.revision!=row.revision||current.saved_revision!=row.saved_revision||!current.enabled||current.archived||current.address!=row.address||current.main_path!=row.main_path{return Err(super::conflict())}
-  let result=hikvision_native(ip,&p,&b.direction);*lock=Some(Instant::now());
+  let result=if b.phase=="start"{
+   {let mut h=HOLD.lock().map_err(internal)?;retire(&b.hold_id)?;*h=Some(HoldLease{owner,revision:b.revision,direction:b.direction.clone(),confirmed:false,id:b.hold_id.clone(),camera:b.id.clone(),last:Instant::now(),stopped:false});}
+   let _cleanup=HoldCleanup;
+   loop {
+    let ready={
+     let guard=HOLD.lock().map_err(internal)?;
+     let lease=guard.as_ref().ok_or_else(super::conflict)?;
+     if lease.stopped||lease.last.elapsed()>=Duration::from_millis(1200){return Err(super::conflict())}
+     lease.confirmed
+    };
+    if ready{break}
+    std::thread::sleep(Duration::from_millis(15));
+   }
+   if !authorized()?||!ptz_enabled(app){return Err(super::denied())}
+   hikvision_hold(ip,&p,&b.direction,||authorized().unwrap_or(false)&&ptz_enabled(app))
+  }else{hikvision_native(ip,&p,&b.direction)};*lock=Some(Instant::now());
   if result.is_err(){return Err(ApiError(StatusCode::BAD_GATEWAY,"HCNetSDK PTZ не подтверждён; проверьте положение камеры, не повторяйте команду автоматически."))}
   if !authorized()?{return Err(super::denied())}
   return Ok(Json(json!({"acknowledged":true,"position_verified":false,"protocol":"hcnetsdk"})))
@@ -184,6 +236,26 @@ fn hikvision_native(ip:Ipv4Addr,p:&Probe,direction:&str)->anyhow::Result<()>{
  if written.is_err(){let _=child.wait();anyhow::bail!("SDK credential pipe failed")}
  if !child.wait()?.success(){anyhow::bail!("SDK command unconfirmed")}
  Ok(())
+}
+fn hikvision_hold(ip:Ipv4Addr,p:&Probe,direction:&str,authorized:impl Fn()->bool)->anyhow::Result<()>{
+ use std::io::Write;use std::process::{Command,Stdio};
+ if p.username.is_empty()||p.username.len()>63||p.password.len()>63||p.username.chars().any(char::is_control)||p.password.chars().any(char::is_control){anyhow::bail!("invalid SDK credentials")}
+ let executable=std::env::var("TUYA_HIKVISION_PTZ_HELPER")?;
+ if !std::path::Path::new(&executable).is_absolute(){anyhow::bail!("helper path must be absolute")}
+ let mut child=Command::new(executable).env_clear().arg(ip.to_string()).arg(direction).arg("hold").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+ let mut input=child.stdin.take().ok_or_else(||anyhow::anyhow!("missing pipe"))?;
+ let result=(||->anyhow::Result<()>{writeln!(input,"{}",p.username)?;writeln!(input,"{}",p.password)?;
+  let end=Instant::now()+Duration::from_secs(30);
+  while Instant::now()<end&&authorized(){
+   if let Some(status)=child.try_wait()?{if status.success(){return Ok(())}anyhow::bail!("SDK command unconfirmed")}
+   let alive=HOLD.lock().ok().and_then(|h|h.as_ref().map(|h|!h.stopped&&h.last.elapsed()<Duration::from_millis(1200))).unwrap_or(false);
+   if !alive{break}input.write_all(b"H")?;
+   for _ in 0..10{
+    std::thread::sleep(Duration::from_millis(10));
+    if HOLD.lock().map_or(true,|g|g.as_ref().is_none_or(|h|h.stopped)){return Ok(())}
+   }
+  }Ok(())})();
+ drop(input);let status=child.wait()?;result?;if !status.success(){anyhow::bail!("SDK command unconfirmed")}Ok(())
 }
 fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
  let d=parse(raw)?;let n=body(&d,MEDIA,"GetProfilesResponse").ok_or_else(||anyhow::anyhow!("no profiles response"))?;
