@@ -100,6 +100,15 @@ final class CameraVideo {
    steps.addView(a.button("− 10 с",()->seekAt(playhead()-10)),new LinearLayout.LayoutParams(0,-2,1));
    steps.addView(a.button("+ 10 с",()->seekAt(playhead()+10)),new LinearLayout.LayoutParams(0,-2,1));
    panel.addView(steps);
+   if(android.os.Build.VERSION.SDK_INT>=29){
+    exportStatus=a.text("Сохранить от текущей позиции в «Загрузки» · до 4 МБ",12,MainActivity.TEXT);
+    panel.addView(exportStatus);
+    LinearLayout bar=new LinearLayout(a);
+    for(int seconds:new int[]{5,10,30})bar.addView(a.button("MP4 · "+seconds+" с",()->saveClip(seconds)),new LinearLayout.LayoutParams(0,-2,1));
+    panel.addView(bar);
+    cancelExport=a.button("Отменить сохранение",this::cancelSave);
+    cancelExport.setVisibility(android.view.View.GONE);panel.addView(cancelExport);
+   }
    panel.addView(a.button("Следующая запись",()->{int next=index>=0?index+1:ArchiveRange.next(starts,selectedSecond);if(next>=0&&next<clips.size())openClip(next,false);else info.setText("Следующих записей нет");}));
    panel.addView(a.button("События объектов",this::showEvents));
    panel.addView(a.button("Обновить архив",this::loadArchive));
@@ -113,7 +122,7 @@ final class CameraVideo {
  private void setToday(){java.util.Calendar d=java.util.Calendar.getInstance();d.set(java.util.Calendar.HOUR_OF_DAY,0);d.set(java.util.Calendar.MINUTE,0);d.set(java.util.Calendar.SECOND,0);d.set(java.util.Calendar.MILLISECOND,0);dayStart=d.getTimeInMillis()/1000L;d.add(java.util.Calendar.DAY_OF_MONTH,1);dayEnd=d.getTimeInMillis()/1000L;}
  private long playhead(){if(index>=0&&ready&&player!=null){try{return clips.get(index).start+player.getCurrentPosition()/1000L;}catch(IllegalStateException ignored){}}return selectedSecond;}
  private void seekAt(long second){if(!current()||live||!archiveLoaded)return;selectedSecond=second;timeline.cursor(second);int pos=ArchiveRange.containing(starts,ends,second);if(pos<0){cancelMedia();index=-1;info.setText("В выбранное время записи нет. Выберите синюю область или следующую запись.");return;}openClip(pos,false,(int)Math.min(120000L,(second-clips.get(pos).start)*1000L));}
- private boolean current(){return !closed&&a.videoPreview==this&&a.cameraDialog==dialog&&dialog.isShowing()&&a.visible&&a.cameraPage()&&a.generation==generation&&client==a.api&&auth.equals(a.token);}
+ private boolean current(){return !closed&&a.videoPreview==this&&a.cameraDialog==dialog&&dialog.isShowing()&&a.visible&&a.canViewVideo(id)&&a.generation==generation&&client==a.api&&auth.equals(a.token);}
  private void cancelMedia(){
   a.handler.removeCallbacks(reconnect);
   waitingNext=false;window.clear();
@@ -290,5 +299,68 @@ final class CameraVideo {
    a.handler.post(()->{if(!current()||epoch!=request){java.util.Arrays.fill(bytes,(byte)0);return;}pending=null;try{source=new BytesSource(bytes);MediaPlayer p=prepare(request);p.setDataSource(source);p.prepareAsync();}catch(Exception e){cancelMedia();info.setText("MP4 не поддерживается проигрывателем.");}});
   }catch(Exception e){a.handler.post(()->fail(e,request));}});
  }
- void close(){if(closed)return;closed=true;if(secondary!=null){secondary.dismiss();secondary=null;}cancelMedia();if(a.videoPreview==this)a.videoPreview=null;if(a.cameraDialog==dialog)a.cameraDialog=null;if(dialog.isShowing())dialog.dismiss();}
+ private TextView exportStatus;
+ private Button cancelExport;
+ private Future<?> saving;
+ private int saveGeneration;
+ private java.util.concurrent.atomic.AtomicBoolean saveOpen;
+ private void cancelSave(){
+  if(saving==null)return;
+  if(!saveOpen.compareAndSet(true,false))return;
+  saveGeneration++;saving.cancel(true);saving=null;
+  cancelExport.setVisibility(android.view.View.GONE);
+  exportStatus.setText("Сохранение отменено");
+ }
+ private void saveClip(int seconds){
+  if(android.os.Build.VERSION.SDK_INT<29||!current()||saving!=null||live)return;
+  long from=playhead(),until=Math.min(Math.min(from+seconds,dayEnd),System.currentTimeMillis()/1000L);
+  if(!archiveLoaded||until<=from||ArchiveRange.containing(starts,ends,from)<0){
+   exportStatus.setText("Выберите время с записью");return;
+  }
+  final int request=++saveGeneration;
+  final java.util.concurrent.atomic.AtomicBoolean gate=new java.util.concurrent.atomic.AtomicBoolean(true);
+  saveOpen=gate;
+  String fileName="TuyaServer-"+android.text.format.DateFormat.format("yyyyMMdd-HHmmss",from*1000L)+".mp4";
+  exportStatus.setText("Сохранение "+fileName);cancelExport.setVisibility(android.view.View.VISIBLE);
+  saving=a.executor.submit(()->{
+   byte[] bytes=null;
+   try{
+    bytes=client.videoClip(id,from,until,auth);
+    if(gate.get()&&!Thread.currentThread().isInterrupted())writeClip(fileName,bytes,request,gate);
+   }catch(Exception e){
+    finishSave(request,e instanceof Api.Failure&&((Api.Failure)e).status==413?"Фрагмент больше 4 МБ. Выберите меньшую длительность.":"Не удалось получить MP4. Проверьте доступ и время записи.");
+   }finally{VideoWindow.wipe(bytes);}
+  });
+ }
+ private void writeClip(String name,byte[] bytes,int request,java.util.concurrent.atomic.AtomicBoolean gate){
+  android.content.ContentResolver resolver=a.getContentResolver();
+  Uri pendingFile=null;
+  try{
+   android.content.ContentValues fields=new android.content.ContentValues();
+   fields.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name);
+   fields.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"video/mp4");
+   fields.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+   pendingFile=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,fields);
+   if(pendingFile==null)throw new IOException();
+   try(java.io.OutputStream out=resolver.openOutputStream(pendingFile,"w")){
+    if(out==null)throw new IOException();
+    out.write(bytes);
+   }
+   if(Thread.currentThread().isInterrupted()||!gate.compareAndSet(true,false))return;
+   fields.clear();fields.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);
+   if(resolver.update(pendingFile,fields,null,null)!=1)throw new IOException();
+   pendingFile=null;
+   finishSave(request,"Сохранено в «Загрузки» · "+name);
+  }catch(Exception e){finishSave(request,"Не удалось записать MP4. Проверьте свободное место.");}
+  finally{
+   if(pendingFile!=null)try{resolver.delete(pendingFile,null,null);}catch(RuntimeException ignored){}
+  }
+ }
+ private void finishSave(int request,String message){
+  a.handler.post(()->{
+   if(request!=saveGeneration||!current())return;
+   saving=null;cancelExport.setVisibility(android.view.View.GONE);exportStatus.setText(message);
+  });
+ }
+ void close(){if(closed)return;cancelSave();closed=true;if(secondary!=null){secondary.dismiss();secondary=null;}cancelMedia();if(a.videoPreview==this)a.videoPreview=null;if(a.cameraDialog==dialog)a.cameraDialog=null;if(dialog.isShowing())dialog.dismiss();}
 }

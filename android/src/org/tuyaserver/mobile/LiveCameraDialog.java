@@ -63,11 +63,11 @@ final class LiveCameraDialog {
   Button toggle=control("Пауза",()->{});add(actions,toggle);
   sound=control("Звук",this::toggleSound);sound.setVisibility(View.GONE);add(actions,sound);
   Button quality=control(sub?"HD":"SD",()->{});if(hasSub)add(actions,quality);
-  add(actions,control("Сетка",this::close));
+  add(actions,control(a.cameraPage()?"Сетка":"План",this::close));
   fullscreen=control("Развернуть",()->{manual=!manual;relayout();});add(actions,fullscreen);
   add(tools,control("Архив",()->a.openCameraVideo(id,name,false,false)));
   if(a.admin())add(tools,control("Снимок",()->a.cameraFrame(id,name)));
-  JSONArray rows=a.arr(a.extra,"cameras");
+  JSONArray rows=a.videoRows();
   for(int i=0;i<rows.length();i++){
    JSONObject row=rows.optJSONObject(i);
    if(row!=null&&id.equals(row.optString("id"))&&supportsPtz(a,row)){addPtz(extras,tools,row);break;}
@@ -128,7 +128,7 @@ final class LiveCameraDialog {
  }
  private void neighbor(int step){
   if(a.livePreview!=this||!a.visible||a.token==null)return;
-  JSONArray rows=a.arr(a.extra,"cameras");
+  JSONArray rows=a.videoRows();
   int i=0;
   while(i<rows.length()&&(rows.optJSONObject(i)==null||!id.equals(rows.optJSONObject(i).optString("id"))))i++;
   if(i==rows.length())return;

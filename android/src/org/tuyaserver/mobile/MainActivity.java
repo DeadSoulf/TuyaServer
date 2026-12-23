@@ -83,7 +83,11 @@ public final class MainActivity extends Activity {
    if(invalid)message.append("Не удалось проверить часть истории; повторите чтение.\n");
    if(gap)message.append("Часть истории недоступна после ротации.\n");
    if(more)message.append("Есть следующие записи.");
-   new AlertDialog.Builder(this).setTitle("Сохранённая история событий").setMessage(message.toString()).setPositiveButton("Закрыть",null).show();
+   AlertDialog.Builder history=new AlertDialog.Builder(this).setTitle("Сохранённая история событий").setMessage(message.toString()).setPositiveButton("Закрыть",null);
+   if(more||rewind||invalid)history.setNeutralButton(more?"Следующие":"Повторить",(dialog,which)->{
+    if(visible&&g==generation&&client==api&&Objects.equals(token,t)&&account.equals(eventAccount))replayEvents(false);
+   });
+   history.show();
   },false);
  }
 
@@ -105,7 +109,8 @@ public final class MainActivity extends Activity {
      if(result==null){alertSummaryView.setText("Сводка уведомлений недоступна");return;}
      int n=result.optInt("enabled_rules"),active=result.optInt("active_rules"),unknown=result.optInt("unknown_or_pending"),unread=result.optInt("unread");
      long count=catchup[0].count>Long.MAX_VALUE-catchup[1].count?Long.MAX_VALUE:catchup[0].count+catchup[1].count;
-     String recovered=count>0?" · прочитано за сеанс: "+count:"";if(catchup[0].gap||catchup[1].gap)recovered+=" · история неполная";if(more)recovered+=" · загрузка истории…";
+     count=count>Long.MAX_VALUE-catchup[2].count?Long.MAX_VALUE:count+catchup[2].count;
+     String recovered=count>0?" · получено событий за сеанс: "+count:"";if(catchup[0].gap||catchup[1].gap||catchup[2].gap)recovered+=" · история неполная";if(more)recovered+=" · загрузка истории…";
      alertSummaryView.setText((n==0?"Правила не настроены · "+unread+" непрочитанных":"Последняя сводка: "+active+" активных · "+unknown+" неизвестно/ожидание · "+unread+" непрочитанных")+recovered);
     });
    });
@@ -444,10 +449,10 @@ public final class MainActivity extends Activity {
    if(selected!=tab){load();return;}
    if(selected==MAP){
     mapCameras=new JSONArray();JSONArray cameras=arr(out[9],"cameras"),stats=arr(out[10],"cameras");
-    for(int i=0;i<cameras.length();i++){JSONObject row=cameras.optJSONObject(i);if(row==null||!row.has("mac")||row.optBoolean("archived")||!row.optString("id").matches("cam_[0-9a-f]{32}"))continue;
+    for(int i=0;i<cameras.length();i++){JSONObject row=cameras.optJSONObject(i);if(row==null||row.optBoolean("archived")||!row.optString("id").matches("cam_[0-9a-f]{32}"))continue;
      String cid=row.optString("id");boolean receiving=false;
      for(int j=0;j<stats.length();j++){JSONObject st=stats.optJSONObject(j);if(st!=null&&cid.equals(st.optString("id")))receiving="receiving".equals(st.optString("state"));}
-     try{mapCameras.put(new JSONObject().put("id","camera:"+cid).put("name",row.optString("name")).put("kind","camera").put("online",row.optBoolean("enabled")&&receiving).put("fresh",out[10]!=null));}catch(JSONException ignored){}
+     try{mapCameras.put(new JSONObject().put("id","camera:"+cid).put("name",row.optString("name")).put("kind","camera").put("enabled",row.optBoolean("enabled")&&!row.optBoolean("pending")&&!row.optBoolean("hidden")).put("has_substream",row.optBoolean("has_substream")).put("online",row.optBoolean("enabled")&&receiving).put("fresh",out[10]!=null));}catch(JSONException ignored){}
     }
     // A newer server revision invalidates the cached plan before rendering.
     if(mapData!=null){boolean current=false;JSONArray plans=arr(out[4],"plans");for(int i=0;i<plans.length();i++){JSONObject p=plans.optJSONObject(i);if(p!=null&&p.optLong("id")==planId&&p.optLong("revision")==mapData.optLong("revision"))current=true;}if(!current)mapData=null;}
@@ -764,7 +769,11 @@ public final class MainActivity extends Activity {
   addSpacedButton(map,"← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;chooseMapPopup(arr(extra,"plans"));});
   addSpacedButton(map,"Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
-  MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}"))cameraFrame(source.substring(7));else showDevice(d);});
+  MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}")){
+   if(!admin())return;
+   if(d.optBoolean("enabled"))openCameraVideo(source.substring(7),d.optString("name","Камера"),true,false);
+   else status.setText("Камера отключена или ожидает применения настроек");
+  }else showDevice(d);});
   mapView=view;
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
@@ -1111,11 +1120,30 @@ public final class MainActivity extends Activity {
  CameraPreview snapshotPreview;
  CameraVideo videoPreview;
  LiveCameraDialog livePreview;
+ // Map playback is limited to the current admin catalogue. Do not widen
+ // cameraPage(), which also protects registry mutations and configuration.
+ JSONArray videoRows(){
+  if(tab!=MAP)return arr(extra,"cameras");
+  JSONArray rows=new JSONArray();
+  if(admin())for(int i=0;i<mapCameras.length();i++){
+   JSONObject row=mapCameras.optJSONObject(i);
+   if(row==null||!row.optBoolean("enabled")||!row.optString("id").matches("camera:cam_[0-9a-f]{32}"))continue;
+   try{rows.put(new JSONObject().put("id",row.optString("id").substring(7)).put("name",row.optString("name")).put("enabled",true).put("has_substream",row.optBoolean("has_substream")));}catch(JSONException ignored){}
+  }
+  return rows;
+ }
+ boolean canViewVideo(String id){
+  if(cameraPage())return true;
+  if(tab!=MAP||!admin())return false;
+  JSONArray rows=videoRows();
+  for(int i=0;i<rows.length();i++)if(id.equals(rows.optJSONObject(i).optString("id")))return true;
+  return false;
+ }
  void openCameraVideo(String id,String name,boolean live,boolean sub){
-  if(token==null||!visible||!cameraPage()||!id.matches("cam_[0-9a-f]{32}"))return;
+  if(token==null||!visible||!canViewVideo(id)||!id.matches("cam_[0-9a-f]{32}"))return;
   android.graphics.Bitmap seed=live?cameraWall.copyFrame(id):null;
   cameraWall.suspend();closeCameraDialog();
-  if(live){boolean hasSub=false;JSONArray rows=arr(extra,"cameras");for(int i=0;i<rows.length();i++){JSONObject row=rows.optJSONObject(i);if(row!=null&&id.equals(row.optString("id")))hasSub=row.optBoolean("has_substream");}
+  if(live){boolean hasSub=false;JSONArray rows=videoRows();for(int i=0;i<rows.length();i++){JSONObject row=rows.optJSONObject(i);if(row!=null&&id.equals(row.optString("id")))hasSub=row.optBoolean("has_substream");}
    livePreview=new LiveCameraDialog(this,id,name,sub,hasSub,seed);livePreview.show();
   }else{videoPreview=new CameraVideo(this,id,name,false,false);videoPreview.show();}
  }

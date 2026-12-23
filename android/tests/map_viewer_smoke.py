@@ -19,7 +19,15 @@ assert "showMenu" not in main and "showSection" not in main
 assert "additionalSections()" in main
 assert "mapView.updateDevices(mapSources())" in main
 assert "view.fit()" in main and "showDevice(d)" in main
-assert "cameraFrame(source.substring(7))" in main
+assert "openCameraVideo(source.substring(7)" in main
+assert "if(tab!=MAP||!admin())return false;" in main and "!canViewVideo(id)" in main
+assert "boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}" in main
+archive=(src/"CameraVideo.java").read_text()
+assert "a.canViewVideo(id)" in archive and "client.videoClip(id,from,until,auth)" in archive
+assert "cancelSave();closed=true" in archive and "resolver.delete(pendingFile" in archive
+assert archive.index("IS_PENDING,1") < archive.index("out.write(bytes)") < archive.index("IS_PENDING,0")
+assert "gate.compareAndSet(true,false)" in archive and "saveOpen.compareAndSet(true,false)" in archive
+assert "catchup[2].gap" in main and "account.equals(eventAccount))replayEvents(false)" in main
 assert "ScaleGestureDetector" in canvas and "ox+=x-lastX" in canvas
 assert not re.search(r"\.put\s*\(|\.remove\s*\(", canvas.replace("artwork.put(", ""))
 assert "TileTemperature" in canvas

@@ -150,7 +150,7 @@
       "depends_on": [
         "TS-06"
       ],
-      "evidence": "670aba0: bounded MP4 export API (до 60 с, 16 МиБ; Native Linux packages PASS, run 48788296213). В Web диапазон выбирается от отметки на шкале; оригинальный фрагмент скачивается отдельной кнопкой. Синтетический тест JS проверяет границы, успешную передачу файла, отказ в доступе и отмену. Реальные записи, браузерная приёмка и работа на сервере не подтверждены. 13.12 candidate 1.1.46: bounded streaming response validation, mobile bounded export/segment for in-app playback. Web/fixture PASS, physical export pending."
+      "evidence": "670aba0: bounded MP4 export API (до 60 с, 16 МиБ; Native Linux packages PASS, run 48788296213). В Web диапазон выбирается от отметки на шкале; оригинальный фрагмент скачивается отдельной кнопкой. Синтетический тест JS проверяет границы, успешную передачу файла, отказ в доступе и отмену. Реальные записи, браузерная приёмка и работа на сервере не подтверждены. 13.12 candidate 1.1.46: bounded streaming response validation, mobile bounded export/segment for in-app playback. Web/fixture PASS, physical export pending. 24.12: Android 0.5.83 scoped Downloads MP4 export, 4 MiB limit, cancellation. Device acceptance pending."
     },
     {
       "id": "TS-15",
@@ -183,7 +183,7 @@
       "depends_on": [
         "TS-03"
       ],
-      "evidence": "Сохранение маркера, ACL, связь с камерой и просмотр; согласовать API. Read-only сверка: SiteObject.device ограничен источниками mobile/ESPHome; отдельный ID камеры из реестра не поддерживается. Нужен согласованный контракт Core/Video для связи, серверной валидации и ACL. 12.12: candidate 1.1.41 camera:cam_ID contract, admin validation, active registry binding, geometry/revision, Web single-camera launch and status; Android 0.5.33 shared plan/last frame. Rust site test, synthetic shared API and Web PASS. Actual Web/Android acceptance pending."
+      "evidence": "Сохранение маркера, ACL, связь с камерой и просмотр; согласовать API. Read-only сверка: SiteObject.device ограничен источниками mobile/ESPHome; отдельный ID камеры из реестра не поддерживается. Нужен согласованный контракт Core/Video для связи, серверной валидации и ACL. 12.12: candidate 1.1.41 camera:cam_ID contract, admin validation, active registry binding, geometry/revision, Web single-camera launch and status; Android 0.5.33 shared plan/last frame. Rust site test, synthetic shared API and Web PASS. Actual Web/Android acceptance pending. 24.12: Android 0.5.83 admin map opens live and archive within current registry."
     },
     {
       "id": "TS-18",
@@ -300,7 +300,7 @@
       "depends_on": [
         "TS-27"
       ],
-      "evidence": "Проверка страниц истории и актуальности сессии усилена; добавлены тестовые сценарии курсора. Результат Android CI ожидается; фоновая доставка и телефон не проверены."
+      "evidence": "Проверка страниц истории и актуальности сессии усилена; добавлены тестовые сценарии курсора. Результат Android CI ожидается; фоновая доставка и телефон не проверены. 24.12: Android 0.5.83 event pagination and Zigbee counts. Foreground only."
     },
     {
       "id": "TS-29",
@@ -488,7 +488,7 @@
       "depends_on": [
         "TS-16"
       ],
-      "evidence": "Core и клиенты Start/Keep/Stop. Проверены mock и сборка Linux SDK. Нужны обновление helper и физическая приёмка. 23.12: Интеграция Android API Core через изолированный mock PASS, включая ранний Stop и запрет повтора. Проверены контрольные суммы отдельного архива helper. Без установки. 24.12: PTZ helper protocol check, independent Keep channel, SDK mock and API loss-of-Keep tests PASS. Deployment and device acceptance pending."
+      "evidence": "Core и клиенты Start/Keep/Stop. Проверены mock и сборка Linux SDK. Нужны обновление helper и физическая приёмка. 23.12: Интеграция Android API Core через изолированный mock PASS, включая ранний Stop и запрет повтора. Проверены контрольные суммы отдельного архива helper. Без установки. 24.12: PTZ helper protocol check, independent Keep channel, SDK mock and API loss-of-Keep tests PASS. Deployment and device acceptance pending. 24.12: Helper installed, integrity and capability PASS. Physical acceptance pending."
     },
     {
       "id": "TS-47",
