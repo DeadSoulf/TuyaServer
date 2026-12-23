@@ -63,21 +63,35 @@ final class NoiseTransport {
   try{socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),timeout);return socket;}
   catch(IOException e){try{socket.close();}catch(IOException ignored){}throw e;}
  }
- private static Socket sessionSocket;
- private static DataInputStream sessionIn;
- private static DataOutputStream sessionOut;
- private static CipherStatePair sessionCipher;
- private static String sessionBase,sessionRoute;
- private static long sessionLast;
  private static final java.util.concurrent.ScheduledExecutorService idleTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"NoiseIdle");t.setDaemon(true);return t;});
- private static java.util.concurrent.ScheduledFuture<?> idleClose;
- private static void closeSession(){
+ private static final Session apiSession=new Session(false),keepSession=new Session(true);
+ static Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+  return apiSession.request(base,store,path,token,post,max);
+ }
+ static Reply ptz(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+  if(!"/api/v1/cameras/ptz".equals(path)||post==null)throw new IOException("Invalid PTZ request");
+  // Start may wait for the entire gesture. Stop must never queue behind Keep.
+  if("keep".equals(post.optString("phase")))return keepSession.request(base,store,path,token,post,8192);
+  return requestMedia(base,store,path,token,post,max);
+ }
+ private static final class Session {
+ private final boolean heartbeat;
+ Session(boolean heartbeat){this.heartbeat=heartbeat;}
+ private Socket sessionSocket;
+ private DataInputStream sessionIn;
+ private DataOutputStream sessionOut;
+ private CipherStatePair sessionCipher;
+ private String sessionBase,sessionRoute;
+ private long sessionLast;
+
+ private java.util.concurrent.ScheduledFuture<?> idleClose;
+ private void closeSession(){
   if(idleClose!=null){idleClose.cancel(false);idleClose=null;}
   if(sessionCipher!=null)sessionCipher.destroy();
   if(sessionSocket!=null)try{sessionSocket.close();}catch(IOException ignored){}
   sessionSocket=null;sessionCipher=null;sessionIn=null;sessionOut=null;sessionBase=null;sessionRoute=null;
  }
- static synchronized Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+ synchronized Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
   // Retry only the explicitly read-only health probe, never commands or login.
   try{return requestOnce(base,store,path,token,post,max);}
   catch(java.net.SocketException | java.io.EOFException e){
@@ -85,7 +99,7 @@ final class NoiseTransport {
    return requestOnce(base,store,path,token,post,max);
   }
  }
- private static Reply requestOnce(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+ private Reply requestOnce(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
   if(!base.startsWith("noise://"))throw new SecurityException("Noise transport is not paired");
   NoiseStore.Profile profile=store.getFor(base);
   byte[] request=null;
@@ -103,10 +117,10 @@ final class NoiseTransport {
   if(sessionSocket!=null&&(!base.equals(sessionBase)||!route.equals(sessionRoute)||System.nanoTime()-sessionLast>TimeUnit.SECONDS.toNanos(8)))closeSession();
   try{
    if(sessionSocket==null){
-    Socket socket=connect(uri,store,base,8000);
+    Socket socket=connect(uri,store,base,heartbeat?1200:8000);
     sessionSocket=socket;
     socket.setKeepAlive(true);
-   long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
+   long handshakeDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(heartbeat?1200:45000);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
    DataOutputStream out=new DataOutputStream(socket.getOutputStream());
@@ -128,6 +142,7 @@ final class NoiseTransport {
    Socket socket=sessionSocket;DataInputStream in=sessionIn;DataOutputStream out=sessionOut;CipherStatePair cipher=sessionCipher;
     encryptedSend(out,cipher,request);
     long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
+    if(heartbeat)responseDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(850);
     byte[] meta=encryptedRead(socket,in,cipher,2048,responseDeadline);
     JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));
     int status=header.getInt("status"),total=header.getInt("length");
@@ -149,7 +164,7 @@ final class NoiseTransport {
      final Socket expected=sessionSocket;
      if(idleClose!=null)idleClose.cancel(false);
      idleClose=idleTimer.schedule(()->{
-      synchronized(NoiseTransport.class){
+      synchronized(this){
        if(sessionSocket==expected&&System.nanoTime()-sessionLast>=TimeUnit.SECONDS.toNanos(8))closeSession();
       }
      },8,TimeUnit.SECONDS);
@@ -160,6 +175,7 @@ final class NoiseTransport {
    profile.clearSecret();
    if(request!=null)Arrays.fill(request,(byte)0);
   }
+ }
  }
  static int recvMedia(Socket socket,DataInputStream in,byte[] buffer,long deadline)throws Exception {
   byte[] head=new byte[2];NoiseFrameReader.readMediaFully(socket,in,head,0,2,deadline);

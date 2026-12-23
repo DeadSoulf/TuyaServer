@@ -2565,7 +2565,7 @@ function openCameraPtz(c,who){
  const sendHold=(phase,h)=>api('cameras/ptz',{id:c.id,revision:c.revision,onvif_port:80,username:'',password:'',direction:h.direction,confirmed:true,phase,hold_id:h.id});
  const stopHold=()=>{const h=hold;if(!h)return;hold=null;clearTimeout(h.delay);clearInterval(h.timer);if(!h.started){running=false;return;}sendHold('stop',h).catch(()=>{});};
  const visibility=()=>{if(document.hidden)stopHold()};
- if(hik){form.firstChild.hidden=true;port.hidden=user.hidden=password.hidden=true;status.textContent='Удерживайте кнопку для движения.';document.addEventListener('visibilitychange',visibility);window.addEventListener('blur',stopHold);}
+ if(hik){form.firstChild.hidden=true;port.hidden=user.hidden=password.hidden=true;status.textContent=c.ptz_hold?'Удерживайте кнопку для движения.':'Доступен один шаг за нажатие. Для удержания обновите драйвер PTZ.';document.addEventListener('visibilitychange',visibility);window.addEventListener('blur',stopHold);}
  const buttons=[];let running=false;
  for(const [direction,label] of [['left','←'],['up','↑'],['down','↓'],['right','→'],['zoom_in','Зум +'],['zoom_out','Зум −']]){
   const b=el('button',label);b.type='button';buttons.push(b);form.append(b);

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -488,7 +488,7 @@
       "depends_on": [
         "TS-16"
       ],
-      "evidence": "Core и клиенты Start/Keep/Stop. Проверены mock и сборка Linux SDK. Нужны обновление helper и физическая приёмка. 23.12: Интеграция Android API Core через изолированный mock PASS, включая ранний Stop и запрет повтора. Проверены контрольные суммы отдельного архива helper. Без установки."
+      "evidence": "Core и клиенты Start/Keep/Stop. Проверены mock и сборка Linux SDK. Нужны обновление helper и физическая приёмка. 23.12: Интеграция Android API Core через изолированный mock PASS, включая ранний Stop и запрет повтора. Проверены контрольные суммы отдельного архива helper. Без установки. 24.12: PTZ helper protocol check, independent Keep channel, SDK mock and API loss-of-Keep tests PASS. Deployment and device acceptance pending."
     },
     {
       "id": "TS-47",
@@ -506,7 +506,7 @@
       "priority": "high",
       "status": "partial",
       "depends_on": [],
-      "evidence": "Поворот, меню и горизонтальный свайп в одиночном Live. Проверить жесты, звук и возврат на телефоне. Остались боковая панель, скорость и порядок кнопок. 23.12: Подписанный APK android-v0.5.75 опубликован, CI 51249836905 success. Приёмка на телефоне ожидается."
+      "evidence": "Поворот, меню и горизонтальный свайп в одиночном Live. Проверить жесты, звук и возврат на телефоне. Остались боковая панель, скорость и порядок кнопок. 23.12: Подписанный APK android-v0.5.75 опубликован, CI 51249836905 success. Приёмка на телефоне ожидается. 24.12: 5 s hide, focus loss Stop, cutout insets and quality preference across single-stream cameras. Device acceptance pending."
     }
   ]
 }

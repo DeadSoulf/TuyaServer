@@ -32,3 +32,9 @@ Upgrade the separate helper before enabling continuous control. The older binary
 ## PTZ candidate 1.1.64 / Android 0.5.76
 
 Eight native directions, angular joystick sectors, neutral re-entry and serialized direction changes. The existing lease and emergency stop remain mandatory. SDK mock tests cover all eight directions and zoom. Physical acceptance, variable speed and persistent SDK sessions remain pending; do not deploy to production without owner approval. Android versionCode 83.
+
+Core 1.1.67 advertises hold only for a helper containing the ptz-hold-v1 marker.
+Verify the private package checksums and run ./ptz --capabilities before activation.
+This command prints ptz-hold-v1 without opening a camera. The marker indicates
+protocol compatibility only. Older helpers remain available for explicit taps.
+Reopen the camera list after upgrading the helper to refresh capabilities.

@@ -34,6 +34,7 @@ static bool control(LONG preview,DWORD command,DWORD stop){
 int main(int argc,char** argv){
   // Credentials are supplied over private stdin, never argv or environment.
   struct rlimit lim{0,0}; setrlimit(RLIMIT_CORE,&lim);
+  if(argc==2 && std::string(argv[1])=="--capabilities"){std::cout<<"ptz-hold-v1\n";return 0;}
   if(argc!=3 && argc!=4)return 2;
   const bool hold=argc==4 && std::string(argv[3])=="hold";
   if(argc==4&&!hold)return 2;
@@ -46,7 +47,7 @@ int main(int argc,char** argv){
   else if(action=="zoom_in")cmd=ZOOM_IN; else if(action=="zoom_out")cmd=ZOOM_OUT;
   else if(action!="probe"||hold)return 2;
   openlog("tuya-hik-ptz",LOG_PID,LOG_USER);
-  syslog(LOG_INFO,"stage=entry mode=%s",cmd?"step":"probe");
+  syslog(LOG_INFO,"stage=entry mode=%s",hold?"hold":cmd?"step":"probe");
   NET_DVR_USER_LOGIN_INFO login{}; NET_DVR_DEVICEINFO_V40 info{};
   if(!read_line(login.sUserName,sizeof login.sUserName)||!read_line(login.sPassword,sizeof login.sPassword)||!login.sUserName[0]){wipe(&login,sizeof login);return 2;}
   std::strncpy(login.sDeviceAddress,argv[1],sizeof login.sDeviceAddress-1); login.wPort=8000; login.byLoginMode=0;

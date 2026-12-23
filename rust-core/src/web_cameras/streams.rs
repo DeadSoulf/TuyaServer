@@ -122,6 +122,17 @@ struct HoldCleanup;
 impl Drop for HoldCleanup{fn drop(&mut self){if let Ok(mut h)=HOLD.lock(){*h=None;}}}
 static PTZ_MOVE:Mutex<Option<Instant>>=Mutex::new(None);
 pub(super) fn ptz_enabled(app:&App)->bool{app.production&&app.admin_write&&app.writes_allowed()&&std::env::var("TUYA_CAMERA_PTZ").as_deref()==Ok("1")}
+// Capability hint only. Never launch an SDK process during camera listing.
+// Older step-only installations have no protocol marker.
+pub(super) fn native_hold_available()->bool{
+ use std::io::Read;
+ let Some(path)=std::env::var_os("TUYA_HIKVISION_PTZ_HELPER").map(std::path::PathBuf::from) else{return false};
+ if !path.is_absolute()||!path.is_file(){return false}
+ let Ok(file)=std::fs::File::open(path) else{return false};
+ let mut bytes=Vec::new();
+ let marker=b"ptz-hold-v1";
+ file.take(512*1024).read_to_end(&mut bytes).is_ok()&&bytes.windows(marker.len()).any(|w|w==marker)
+}
 fn relative_translation(direction:&str)->Option<(&'static str,&'static str)>{
  Some(match direction{
   "left"=>("pan",r#"<tt:PanTilt x="-0.1" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"/>"#),
@@ -158,6 +169,7 @@ fn relative_once(c:&reqwest::blocking::Client,endpoint:&str,p:&Probe,profile:&st
 pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,owner:[u8;32],authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
  if !b.phase.is_empty()&&(b.phase!="start"||!b.valid_hold()||std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()!=Some(b.id.as_str())){return Err(super::invalid())}
+ if b.phase=="start"&&!native_hold_available(){return Err(super::conflict())}
  let native_diagonal=std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()==Some(b.id.as_str())&&matches!(b.direction.as_str(),"up_left"|"up_right"|"down_left"|"down_right");
  let (kind,translation)=if native_diagonal {("pan","")}else{relative_translation(&b.direction).ok_or_else(super::invalid)?};
  if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}

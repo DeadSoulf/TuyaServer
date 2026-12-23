@@ -102,6 +102,9 @@ try:
                     def gesture(phase,key,status=200):
                         return req("/api/v1/cameras/ptz",dict(body,phase=phase,hold_id=key),status=status,bearer=mobile)
                     old,key=str(uuid.uuid4()),str(uuid.uuid4())
+                    gesture("start",str(uuid.uuid4()),409)  # step-only helper
+                    assert not (p/"mock.pulses").exists()
+                    with helper.open("a") as script:script.write("\n# ptz-hold-v1\n")
                     gesture("stop",old,409)
                     gesture("start",old,409)
                     with ThreadPoolExecutor(1) as pool:
@@ -112,13 +115,22 @@ try:
                         first.result(timeout=5)
                         gesture("keep",cancelled,409)
                         pending=pool.submit(gesture,"start",key)
-                        time.sleep(1.5)
+                        time.sleep(.3)
+                        req("/api/v1/cameras/ptz",dict(body,phase="keep",direction="right",hold_id=key),status=409,bearer=mobile)
+                        time.sleep(1.2)
                         gesture("keep",key)
                         gesture("stop",old,409)
                         time.sleep(.4)
                         gesture("stop",key)
                         pending.result(timeout=5)
                     assert (p/"mock.pulses").read_bytes().startswith(b"H")
+                    with ThreadPoolExecutor(1) as pool:
+                        lost=str(uuid.uuid4())
+                        waiting=pool.submit(gesture,"start",lost)
+                        time.sleep(.4)
+                        gesture("keep",lost)
+                        waiting.result(timeout=5)
+                        gesture("keep",lost,409)
                     gesture("keep",key,409)
                     gesture("start",key,409)
                     time.sleep(3.1)

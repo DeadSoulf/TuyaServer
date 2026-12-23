@@ -3,8 +3,8 @@
   "observed_date": "2026-12-23",
   "source_base": "565fb0b3f6fb31c4ddf1266f03950ef05471d63d",
   "production": {
-    "core": "1.1.62",
-    "noise": "1.1.62",
+    "core": "1.1.66",
+    "noise": "1.1.66",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
@@ -13,7 +13,7 @@
     "soak": "23.12: 1.1.61 sampling stopped at authorized update. New 1.1.62 sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
-    "published": "0.5.75",
+    "published": "0.5.81",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
     "installed_version": "0.5.73 (owner report); 0.5.75 not confirmed"
@@ -24,6 +24,7 @@
     "limit": 3
   },
   "notes": [
+    "24.12 · TS-46–48 · Кандидаты Core 1.1.67 и Android 0.5.82. В журнале 1.1.66 есть Start без Keep. Установленный отдельно драйвер поддерживает только шаг. Новый драйвер прошёл проверку на имитаторе, его установка и физическая приёмка остаются открытыми. Для Keep выделено постоянное соединение Noise, Stop отправляется независимо. Тесты API с отменой, задержкой, неверным направлением и обрывом прошли. Проверить удержание и отпускание на телефоне, звук при смене камеры и повороте.",
     "24.12 TS-16 · Core 1.1.66 / Android 0.5.81. Первый Keep через 100 мс, ожидание до 2,5 с до начала движения, затем 1,2 с. Отмена Start (409) допускает новое нажатие без автоповтора. Изолированный тест мобильного API и имитация SDK прошли. Проверка на камере остаётся открытой.",
     "Runtime observations taken from connected server read-only inspection.",
     "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md.",

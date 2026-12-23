@@ -18,7 +18,7 @@ final class LiveCameraDialog {
  private final ScrollView panel;
  private final TextView info;
  private final Button sound,fullscreen;
- private boolean closed,playing=true,sub,audible=true,manual,wide,tracking;
+ private boolean closed,playing=true,sub,preferredSub,audible=true,manual,wide,tracking;
  private float downX,downY;
  private PtzHold ptzHold;
  private LinearLayout directionsPanel;
@@ -28,8 +28,12 @@ final class LiveCameraDialog {
  private final Runnable hide=()->{if(!closed&&wide&&!expanded())menus(false);};
 
  LiveCameraDialog(MainActivity a,String id,String name,boolean sub,boolean hasSub,Bitmap seed){
-  this.a=a;this.id=id;this.sub=sub;
+  this.a=a;this.id=id;this.sub=sub&&hasSub;this.preferredSub=sub;
   root=new FrameLayout(a){
+   @Override public void onWindowFocusChanged(boolean focus){
+    super.onWindowFocusChanged(focus);
+    if(!focus){tracking=false;LiveCameraDialog.this.stop();}
+   }
    @Override public boolean dispatchTouchEvent(MotionEvent event){
     a.handler.removeCallbacks(hide);
     boolean result=super.dispatchTouchEvent(event);
@@ -42,7 +46,7 @@ final class LiveCameraDialog {
   frame=new FrameLayout(a);frame.setBackgroundColor(0xff000000);root.addView(frame);
   TextureView video=new TextureView(a);frame.addView(video,new FrameLayout.LayoutParams(-1,-1));
   ImageView cover=new ImageView(a);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);cover.setBackgroundColor(0xff000000);frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
-  info=a.text("Подключение…",12,MainActivity.TEXT);info.setBackgroundColor(0xaa10181e);info.setPadding(a.dp(5),a.dp(3),a.dp(5),a.dp(3));
+  info=a.text("Подключение…",12,0xffffffff);info.setShadowLayer(a.dp(3),0,1,0xff000000);info.setPadding(a.dp(5),a.dp(3),a.dp(5),a.dp(3));
   frame.addView(info,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
   frame.setOnTouchListener(this::touch);
   header=new LinearLayout(a);header.setGravity(Gravity.CENTER_VERTICAL);header.setBackgroundColor(0xbb111115);
@@ -76,12 +80,12 @@ final class LiveCameraDialog {
   });
   stream=new GridStream(a,video,cover,info,id,sub,hasSub,a.cameraWall.focused,a.cameraWall.frames,()->!closed&&a.livePreview==this&&a.cameraDialog==dialog&&dialog.isShowing(),()->{close();a.entryScreen("Сессия или доступ к камере изменились.");});
   stream.focusAudio(present->{sound.setVisibility(present?View.VISIBLE:View.GONE);soundLabel();},audible);
-  quality.setOnClickListener(v->{stop();this.sub=!this.sub;stream.selectQuality(this.sub);quality.setText(this.sub?"HD":"SD");});
+  quality.setOnClickListener(v->{stop();this.sub=!this.sub;preferredSub=this.sub;stream.selectQuality(this.sub);quality.setText(this.sub?"HD":"SD");});
   toggle.setOnClickListener(v->{stop();playing=!playing;stream.setWanted(playing);toggle.setText(playing?"Пауза":"Пуск");});
   stream.seed(seed);dialog.setOnDismissListener(d->close());
  }
  private Button control(String label,Runnable run){
-  Button b=a.button(label,run);b.setPadding(0,0,0,0);b.setTextSize(12);b.setBackgroundColor(0x66262629);return b;
+  Button b=a.button(label,run);b.setPadding(0,0,0,0);b.setTextSize(12);b.getBackground().mutate().setAlpha(190);return b;
  }
  private void add(LinearLayout row,Button b){row.addView(b,new LinearLayout.LayoutParams(0,a.dp(48),1));}
  private void soundLabel(){sound.setText(audible?"Без звука":"Звук");}
@@ -101,7 +105,7 @@ final class LiveCameraDialog {
  }
  private void scheduleHide(){
   a.handler.removeCallbacks(hide);
-  if(!closed&&wide&&!expanded()&&header.isShown())a.handler.postDelayed(hide,3000);
+  if(!closed&&wide&&!expanded()&&header.isShown())a.handler.postDelayed(hide,5000);
  }
  private void menus(boolean show){
   int state=show?View.VISIBLE:View.GONE;
@@ -113,7 +117,7 @@ final class LiveCameraDialog {
     downX=e.getX();downY=e.getY();tracking=downX>a.dp(28)&&downX<v.getWidth()-a.dp(28);break;
    case MotionEvent.ACTION_CANCEL:case MotionEvent.ACTION_POINTER_DOWN:tracking=false;break;
    case MotionEvent.ACTION_UP:
-    if(!tracking||closed||ptzMode)return true;
+    if(!tracking||closed||expanded())return true;
     tracking=false;
     float dx=e.getX()-downX,dy=e.getY()-downY;
     if(Math.abs(dx)>a.dp(64)&&Math.abs(dx)>2*Math.abs(dy))neighbor(dx<0?1:-1);
@@ -133,10 +137,10 @@ final class LiveCameraDialog {
    if(r==null||!r.optBoolean("enabled")||r.optBoolean("archived")||r.optBoolean("hidden")||r.optBoolean("pending")||!r.optBoolean("available",true))continue;
    String next=r.optString("id");if(id.equals(next)||!next.matches("cam_[0-9a-f]{32}"))continue;
    stop();stream.setAudible(false);
-   a.openCameraVideo(next,r.optString("name","Камера"),true,sub&&r.optBoolean("has_substream"));
+   a.openCameraVideo(next,r.optString("name","Камера"),true,preferredSub&&r.optBoolean("has_substream"));
    LiveCameraDialog target=a.livePreview;
    if(target!=null&&target!=this){
-    target.sub=sub;target.audible=audible;target.stream.setAudible(audible);target.soundLabel();
+    target.preferredSub=preferredSub;target.audible=audible;target.stream.setAudible(audible);target.soundLabel();
     target.manual=manual;target.relayout();
    }
    return;
@@ -152,7 +156,7 @@ final class LiveCameraDialog {
   EditText port=new EditText(a),login=new EditText(a),password=new EditText(a);
   port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText("80");port.setHint("Порт");login.setSingleLine(true);login.setHint("ONVIF логин");password.setSingleLine(true);password.setHint("Пароль");password.setInputType(129);
   credentials.addView(port,new LinearLayout.LayoutParams(0,-2,1));credentials.addView(login,new LinearLayout.LayoutParams(0,-2,2));credentials.addView(password,new LinearLayout.LayoutParams(0,-2,2));controls.addView(credentials);credentials.setVisibility(android.view.View.GONE);
-  TextView status=a.text("hcnetsdk".equals(row.optString("ptz_protocol"))?"Hikvision · управление через сервер":"PTZ · сохранённые данные камеры",12,MainActivity.TEXT);controls.addView(status);
+  TextView status=a.text("hcnetsdk".equals(row.optString("ptz_protocol"))?(row.optBoolean("ptz_hold")?"Hikvision · удерживайте кнопку":"Hikvision · один шаг за нажатие"):"PTZ · сохранённые данные камеры",12,MainActivity.TEXT);controls.addView(status);
   final Api client=a.api;final String auth=a.token;final int generation=a.generation;
   if("hcnetsdk".equals(row.optString("ptz_protocol")))ptzHold=new PtzHold(a,row,()->!closed&&a.visible&&a.admin()&&a.generation==generation&&auth.equals(a.token)&&a.livePreview==this&&(ptzMode||controls.getVisibility()==android.view.View.VISIBLE));
   if(ptzHold!=null&&row.optBoolean("ptz_hold")){ptzEntry=expand;expand.setOnClickListener(v->{if(wide)enterPtz();else{stop();controls.setVisibility(controls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);}});}
@@ -220,7 +224,7 @@ final class LiveCameraDialog {
   stick.setContentDescription("Джойстик PTZ");
   int size=a.dp(Math.min(180,Math.max(100,a.getResources().getConfiguration().screenHeightDp-64)));
   FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(size,size,Gravity.BOTTOM|Gravity.START);sp.setMargins(a.dp(16),0,0,a.dp(20));ptzOverlay.addView(stick,sp);
-  Button close=control("×",this::exitPtz);FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(a.dp(44),a.dp(44),Gravity.TOP|Gravity.END);ptzOverlay.addView(close,cp);
+  Button close=control("×",this::exitPtz);close.setContentDescription("Закрыть управление PTZ");FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(a.dp(44),a.dp(44),Gravity.TOP|Gravity.END);ptzOverlay.addView(close,cp);
   LinearLayout rail=a.vertical();FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(a.dp(48),-2,Gravity.CENTER_VERTICAL|Gravity.END);ptzOverlay.addView(rail,rp);
   LinearLayout zoom=a.vertical();zoom.setVisibility(View.GONE);
   rail.addView(control("«",()->{stop();zoom.setVisibility(zoom.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);}),-1,a.dp(44));
@@ -250,6 +254,15 @@ final class LiveCameraDialog {
  }
  void show(){
   a.cameraDialog=dialog;dialog.show();dialog.setContentView(root);
+  if(android.os.Build.VERSION.SDK_INT>=28){
+   root.setOnApplyWindowInsetsListener((view,insets)->{
+    android.view.DisplayCutout cut=insets.getDisplayCutout();
+    if(cut==null)view.setPadding(0,0,0,0);
+    else view.setPadding(cut.getSafeInsetLeft(),cut.getSafeInsetTop(),cut.getSafeInsetRight(),cut.getSafeInsetBottom());
+    return insets;
+   });
+   root.requestApplyInsets();
+  }
   dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   dialog.getWindow().setLayout(-1,-1);relayout();stream.setWanted(true);
  }

@@ -196,7 +196,7 @@ pub(in crate::http) fn read_in(app:&App,c:&Connection,u:&crate::auth::PublicAcco
    for row in value["cameras"].as_array_mut().into_iter().flatten(){
     let selected=row["id"].as_str()==Some(id.as_str());
     row["ptz_supported"]=json!(enabled&&selected&&ready&&row["enabled"]==true&&row["archived"]==false&&row["pending"]==false);
-    if selected {row["ptz_protocol"]=json!("hcnetsdk");row["ptz_hold"]=json!(true);}
+    if selected {row["ptz_protocol"]=json!("hcnetsdk");row["ptz_hold"]=json!(enabled&&ready&&streams::native_hold_available());}
    }
   }
   return Ok(Json(value))

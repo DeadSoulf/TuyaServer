@@ -156,7 +156,7 @@ final class CameraWall {
   frame.setBackgroundColor(0xff10181e);
   TextureView video=new TextureView(a);frame.addView(video,new FrameLayout.LayoutParams(-1,-1));
   ImageView cover=new ImageView(a);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);cover.setBackgroundColor(0xff10181e);frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
-  TextView mark=a.text(enabled?"Ожидание":"Отключена",12,TEXT);mark.setPadding(dp(5),dp(3),dp(5),dp(3));android.graphics.drawable.GradientDrawable statusBg=new android.graphics.drawable.GradientDrawable();statusBg.setColor(0x5510181e);statusBg.setCornerRadius(dp(9));mark.setBackground(statusBg);
+  TextView mark=a.text(enabled?"Ожидание":"Отключена",12,0xffffffff);mark.setPadding(dp(5),dp(3),dp(5),dp(3));mark.setShadowLayer(dp(3),0,1,0xff000000);
   frame.addView(mark,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
   if(enabled){
    boolean useSub=!wide&&row.optBoolean("has_substream");
