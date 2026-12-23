@@ -3,18 +3,18 @@ set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-g++ -std=c++17 -I"$1/incEn" ptz.cpp mock.cpp -pthread -o "$tmp/mock"
+g++ -DPTZ_MOCK -std=c++17 -I"$1/incEn" ptz.cpp mock.cpp -pthread -o "$tmp/mock"
 run(){ "$tmp/mock" 127.0.0.1 "$1" <<< $'test\nfixture'; }
 [[ $(run probe) == 'OK channel=1' ]]
 for pair in left:23 right:24 up:21 down:22 zoom_in:11 zoom_out:12; do
   cmd=${pair#*:}
   [[ $(run "${pair%:*}") == "$cmd 0"$'\n'"$cmd 1"$'\nOK channel=1' ]]
 done
-for flag in BAD_LOGIN BAD_CHANNEL BAD_START BAD_STOP; do
+for flag in BAD_LOGIN BAD_CHANNEL BAD_PREVIEW BAD_START BAD_STOP; do
   export "$flag=1"
   if run left >"$tmp/log"; then exit 1; fi
   case $flag in
-    BAD_LOGIN|BAD_CHANNEL) [[ ! -s "$tmp/log" ]] ;;
+    BAD_LOGIN|BAD_CHANNEL|BAD_PREVIEW) [[ ! -s "$tmp/log" ]] ;;
     *) grep -qx '23 1' "$tmp/log";;
   esac
   unset "$flag"
@@ -22,5 +22,6 @@ done
 if DELAY_START=1 run right >"$tmp/log"; then exit 1;fi
 [[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 2 ]]
 LOSE_FIRST=1 run right >"$tmp/log"
-[[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 2 ]]
+[[ $(grep -c '^24 0$' "$tmp/log") == 1 && $(grep -c '^24 1$' "$tmp/log") == 3 ]]
+if BAD_CLOSE=1 run probe; then exit 1;fi
 echo PASS

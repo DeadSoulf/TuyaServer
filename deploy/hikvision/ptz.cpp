@@ -2,6 +2,10 @@
 #include <arpa/inet.h>
 #include <chrono>
 #include <atomic>
+#include <syslog.h>
+#ifdef PTZ_MOCK
+#define syslog(...) ((void)0)
+#endif
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -12,6 +16,15 @@
 static volatile sig_atomic_t stopping=0;
 static void stop_signal(int){stopping=1;}
 static void wipe(void* p,size_t n){explicit_bzero(p,n);}
+// Headless equivalent of QtDemo/src/RealPlay/realplay.cpp. No rendering,
+// recording or forwarding. A valid preview handle is required for PTZ.
+static void CALLBACK discard(LONG,DWORD,BYTE*,DWORD,void*) {}
+static bool control(LONG preview,DWORD command,DWORD stop){
+  if(NET_DVR_PTZControl(preview,command,stop))return true;
+  auto code=NET_DVR_GetLastError();
+  syslog(LOG_WARNING,"stage=%s sdk_error=%u",stop?"stop":"start",unsigned(code));
+  return false;
+}
 int main(int argc,char** argv){
   // Credentials are supplied over private stdin, never argv or environment.
   struct rlimit lim{0,0}; setrlimit(RLIMIT_CORE,&lim);
@@ -22,53 +35,82 @@ int main(int argc,char** argv){
   else if(action=="up")cmd=TILT_UP; else if(action=="down")cmd=TILT_DOWN;
   else if(action=="zoom_in")cmd=ZOOM_IN; else if(action=="zoom_out")cmd=ZOOM_OUT;
   else if(action!="probe")return 2;
+  openlog("tuya-hik-ptz",LOG_PID,LOG_USER);
+  syslog(LOG_INFO,"stage=entry mode=%s",cmd?"step":"probe");
   NET_DVR_USER_LOGIN_INFO login{}; NET_DVR_DEVICEINFO_V40 info{};
   if(!std::cin.getline(login.sUserName,sizeof login.sUserName)||!std::cin.getline(login.sPassword,sizeof login.sPassword)||!login.sUserName[0]){wipe(&login,sizeof login);return 2;}
   std::strncpy(login.sDeviceAddress,argv[1],sizeof login.sDeviceAddress-1); login.wPort=8000; login.byLoginMode=0;
-  if(!NET_DVR_Init()){wipe(&login,sizeof login);return 3;}
+  if(!NET_DVR_Init()){syslog(LOG_WARNING,"stage=init sdk_error=%u",unsigned(NET_DVR_GetLastError()));wipe(&login,sizeof login);return 3;}
   NET_DVR_SetConnectTime(2000,1); NET_DVR_SetReconnect(0,0);
   LONG id=NET_DVR_Login_V40(&login,&info);
-  if(id<0){wipe(&login,sizeof login);std::cerr<<"login error "<<NET_DVR_GetLastError()<<'\n';NET_DVR_Cleanup();return 4;}
+  if(id<0){auto error=NET_DVR_GetLastError();syslog(LOG_WARNING,"stage=login sdk_error=%u",unsigned(error));wipe(&login,sizeof login);std::cerr<<"login error "<<error<<'\n';NET_DVR_Cleanup();return 4;}
   int result=0; LONG channel=info.struDeviceV30.byStartChan;
   if(channel!=1||info.struDeviceV30.byChanNum<1){std::cerr<<"channel not verified\n";result=5;}
-  else if(cmd){
+  LONG preview=-1;
+  if(!result){
+    NET_DVR_PREVIEWINFO options{};
+    options.lChannel=channel;
+    options.dwLinkMode=0; // TCP
+    options.bBlocked=1;
+    options.dwDisplayBufNum=1;
+    preview=NET_DVR_RealPlay_V40(id,&options,discard,nullptr);
+    if(preview>=0)syslog(LOG_INFO,"stage=preview ready");
+    if(preview<0){
+      auto error=NET_DVR_GetLastError();
+      syslog(LOG_WARNING,"stage=preview sdk_error=%u",unsigned(error));
+      result=8;
+    }
+  }
+  if(!result && cmd){
     struct sigaction sa{}; sa.sa_handler=stop_signal; sigemptyset(&sa.sa_mask); sigaction(SIGTERM,&sa,nullptr);sigaction(SIGINT,&sa,nullptr);
     // Reserve a second SDK session before starting. Its Stop must never
     // wait for a response on the session that sent Start.
     NET_DVR_DEVICEINFO_V40 guardInfo{};
     LONG guard=NET_DVR_Login_V40(&login,&guardInfo);
+    if(guard<0)syslog(LOG_WARNING,"stage=guard_login sdk_error=%u",unsigned(NET_DVR_GetLastError()));
     wipe(&login,sizeof login);
     if(guard<0 || guard==id || guardInfo.struDeviceV30.byStartChan!=1 ||
        !guardInfo.struDeviceV30.byChanNum || stopping) result=6;
     else {
       using namespace std::chrono;
-      std::atomic<int> start{0};
-      bool stopped=false;
+      std::atomic<bool> armed{false},finished{false},failed{false};
+      steady_clock::time_point deadline;
       std::thread watchdog([&]{
-        while(start.load()==0)std::this_thread::yield();
-        auto end=steady_clock::now()+milliseconds(200);
-        while(!stopping && start.load()!=-1 && steady_clock::now()<end)
+        while(!armed.load())std::this_thread::yield();
+        while(!finished.load() && !failed.load() && !stopping &&
+              steady_clock::now()<deadline+milliseconds(30))
           std::this_thread::sleep_for(milliseconds(2));
-        for(int i=0;i<3 && !stopped;++i)
-          stopped=NET_DVR_PTZControlWithSpeed_Other(guard,channel,cmd,1,2);
+        if(finished.load())return;
+        // Never start movement through another API. This session can only stop.
+        for(int i=0;i<3 && !finished.load();++i){
+          if(NET_DVR_PTZControlWithSpeed_Other(guard,channel,cmd,1,2)){
+            syslog(LOG_WARNING,"stage=backup_stop acknowledged");
+            break;
+          }
+          syslog(LOG_WARNING,"stage=backup_stop sdk_error=%u",unsigned(NET_DVR_GetLastError()));
+        }
       });
-      start.store(1);
-      const auto before=steady_clock::now();
-      bool started=!stopping && NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,0,2);
-      bool late=steady_clock::now()-before>=milliseconds(200);
-      start.store(started?2:-1);
+      deadline=steady_clock::now()+milliseconds(200);
+      armed.store(true);
+      bool started=!stopping && control(preview,cmd,0);
+      bool late=steady_clock::now()>=deadline;
+      while(started && !stopping && steady_clock::now()<deadline)
+        std::this_thread::sleep_for(milliseconds(2));
+      bool stopped=control(preview,cmd,1);
+      if(stopped)finished.store(true);
+      else failed.store(true);
       watchdog.join();
-      if(late || !stopped){
-        bool finalStop=NET_DVR_PTZControlWithSpeed_Other(id,channel,cmd,1,2);
-        stopped=finalStop;
-      }
-      if(!started||!stopped||late){std::cerr<<"PTZ timing or response unconfirmed\n";result=6;}
+      if(!stopped)stopped=control(preview,cmd,1);
+      syslog(LOG_INFO,"stage=step start_ack=%d stop_ack=%d late=%d",int(started),int(stopped),int(late));
+      if(!started||!stopped||late)result=6;
     }
     if(guard>=0 && guard!=id && !NET_DVR_Logout(guard))result=7;
   }
   wipe(&login,sizeof login);
+  if(preview>=0 && !NET_DVR_StopRealPlay(preview) && !result)result=9;
   if(!NET_DVR_Logout(id)&&!result)result=7;
   if(!NET_DVR_Cleanup()&&!result)result=7;
   if(!result)std::cout<<"OK channel=1\n";
+  syslog(result?LOG_WARNING:LOG_INFO,"stage=complete exit=%d",result);
   return result;
 }

@@ -13,12 +13,14 @@ As the service account, set TUYA_NETWORKS to the Core LAN allowlist, TUYA_HIKVIS
 
     tuyaserver-core hikvision-probe "$DATABASE" "$MASTER_KEY"
 
-Use file paths only. The command opens SQLite read-only and sends saved credentials via stdin. It tests login on TCP 8000 and channel 1, without PTZ commands. Do not retry failed logins automatically. Success does not establish motor control rights.
+Use file paths only. The command opens SQLite read-only and sends saved credentials via stdin. It tests login on TCP 8000, channel 1, opening a temporary SDK preview and closing it without PTZ commands. Do not retry failed logins automatically. Success does not establish motor control rights.
 
 ## Activation after approval
 
 The normal Core package does not include this separate SDK installation. Set the same three variables for Core and retain the existing admin/write gates and TUYA_CAMERA_PTZ=1. Restart only during an approved update. Android posts to /api/v1/cameras/ptz via Noise. The selected ID uses the native helper with no fallback or start retry. Other devices keep their existing backend. No new listener is needed.
 
-A step requests speed 2 for approximately 200 ms, then Stop. Network delays can extend movement. A rejected or lost Stop requires checking the camera immediately in its native client. Do not retry movement automatically. To disable PTZ set TUYA_CAMERA_PTZ=0 and restart Core.
+The Linux SDK example QtDemo/src/RealPlay/realplay.cpp calls NET_DVR_RealPlay_V40 and passes that preview handle to NET_DVR_PTZControl. The helper uses this sequence with a discard callback, no display and no change to Frigate or the configured streams. A step uses the current camera speed for approximately 200 ms. Both Start (0) and Stop (1) use the same preview handle and direction. The helper then calls NET_DVR_StopRealPlay before logging out. Network delays can extend movement. A rejected or lost Stop requires checking the camera immediately in its native client. Do not retry movement automatically. To disable PTZ set TUYA_CAMERA_PTZ=0 and restart Core.
 
-The guarded helper requires two simultaneous SDK logins for movement. A second session sends Stop independently of Start response timing. A failed Stop can be repeated, Start cannot. Late Start completion causes another Stop and an uncertain result. Test with delayed Start and a lost Stop response before enabling. The local process cannot guarantee stopping if the network or power is lost. A successful SDK reply does not verify physical movement. Do not deploy the earlier single-session helper.
+The guarded helper requires two simultaneous SDK logins for movement. If the primary Stop is late or fails, a second session sends only Stop using NET_DVR_PTZControlWithSpeed_Other. A failed Stop can be repeated, Start cannot. Late Start completion causes another Stop and an uncertain result. Test with delayed Start and a lost Stop response before enabling. The local process cannot guarantee stopping if the network or power is lost. A successful SDK reply does not verify physical movement. Do not deploy the earlier single-session helper.
+
+Check the local journal with `journalctl -t tuya-hik-ptz`. Entry, preview, command acknowledgement and completion events omit the host, user and credentials. A preview failure exits with 8 before Start. A close failure exits with 9.
