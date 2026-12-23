@@ -78,6 +78,14 @@ final class NoiseTransport {
   sessionSocket=null;sessionCipher=null;sessionIn=null;sessionOut=null;sessionBase=null;sessionRoute=null;
  }
  static synchronized Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+  // Retry only the explicitly read-only health probe, never commands or login.
+  try{return requestOnce(base,store,path,token,post,max);}
+  catch(java.net.SocketException | java.io.EOFException e){
+   if(post!=null||!"/api/v1/health".equals(path))throw e;
+   return requestOnce(base,store,path,token,post,max);
+  }
+ }
+ private static Reply requestOnce(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
   if(!base.startsWith("noise://"))throw new SecurityException("Noise transport is not paired");
   NoiseStore.Profile profile=store.getFor(base);
   byte[] request=null;
