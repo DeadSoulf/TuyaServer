@@ -32,7 +32,7 @@ final class PtzHold {
   b.setOnTouchListener((v,e)->{
    switch(e.getActionMasked()){
     case MotionEvent.ACTION_DOWN:
-     if(!closed&&!pending&&pressed==null&&valid.getAsBoolean()){
+     if(!closed&&!uncertain&&!pending&&pressed==null&&valid.getAsBoolean()){
       pressed=b;direction=dir;b.setPressed(true);
       if(row.optBoolean("ptz_hold"))a.handler.postDelayed(begin,200);
      }
@@ -59,16 +59,36 @@ final class PtzHold {
  private boolean active(){return pressed!=null&&pressed.hasWindowFocus()&&pressed.isShown()&&valid.getAsBoolean();}
  private final Runnable begin=()->{
   if(!active()){stop();return;}
-  id=java.util.UUID.randomUUID().toString();submit(direction,id);scheduleKeep();
+  id=java.util.UUID.randomUUID().toString();submit(direction,id);scheduleKeep(100);
  };
- private void scheduleKeep(){a.handler.postDelayed(tick,250);}
+ private void scheduleKeep(int delay){a.handler.postDelayed(tick,delay);}
  private void submit(String dir,String key){
   pending=true;
   start.execute(()->{
-   boolean ok=false;
+   boolean ok=false,rejected=false;
    try{ok=api.post("/cameras/ptz",auth,body(key==null?null:"start",key,dir)).optBoolean("acknowledged");}
-   catch(Exception failure){a.handler.post(()->{if(!closed&&valid.getAsBoolean())android.widget.Toast.makeText(a,"PTZ · команда не подтверждена",android.widget.Toast.LENGTH_SHORT).show();});}
-   finally{final boolean confirmed=ok;a.handler.post(()->{pending=false;if(!confirmed){uncertain=true;stop();if(!closed)android.widget.Toast.makeText(a,"PTZ: состояние не подтверждено. Проверьте камеру и откройте просмотр заново.",android.widget.Toast.LENGTH_LONG).show();return;}if(key!=null&&key.equals(id))stop();resumeDesired();});}
+   catch(Api.Failure failure){
+    // Core rejects a conflicting hold before invoking the native driver.
+    rejected=key!=null&&failure.status==409;
+   }catch(Exception unknown){/* Keep the interlock on ambiguous transport failures. */}
+   final boolean confirmed=ok,conflict=rejected;
+   a.handler.post(()->{
+    pending=false;
+    if(conflict){
+     boolean stillPressed=key.equals(id);
+     stop(); // Discard queued direction changes. Never replay a rejected gesture.
+     if(stillPressed&&!closed&&valid.getAsBoolean())
+      android.widget.Toast.makeText(a,"PTZ · движение не началось. Нажмите ещё раз.",android.widget.Toast.LENGTH_SHORT).show();
+     return;
+    }
+    if(!confirmed){
+     uncertain=true;stop();
+     if(!closed)android.widget.Toast.makeText(a,"PTZ · Проверьте положение камеры и откройте просмотр заново.",android.widget.Toast.LENGTH_LONG).show();
+     return;
+    }
+    if(key!=null&&key.equals(id))stop();
+    resumeDesired();
+   });
   });
  }
  private final Runnable tick=this::heartbeat;
@@ -83,7 +103,7 @@ final class PtzHold {
     catch(Exception ignored){}finally{a.handler.post(()->signalBusy=false);}
    });
   }
-  scheduleKeep();
+  scheduleKeep(250);
  };
  void stop(){
   desiredView=null;desiredDirection=null;

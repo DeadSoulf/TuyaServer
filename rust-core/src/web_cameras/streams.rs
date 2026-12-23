@@ -92,6 +92,13 @@ fn retire(key:&str)->std::result::Result<(),ApiError>{
  ids.push((key.to_owned(),Instant::now()));
  Ok(())
 }
+impl HoldLease {
+ // Allow handshake latency only before movement. Active motion always
+ // requires a recent heartbeat, even if the first one arrived late.
+ fn expired(&self)->bool{
+  self.last.elapsed()>=Duration::from_millis(if self.confirmed{1200}else{2500})
+ }
+}
 impl PtzMove {
  pub(super) fn is_hold_signal(&self)->bool{matches!(self.phase.as_str(),"keep"|"stop")}
  fn valid_hold(&self)->bool{
@@ -106,7 +113,7 @@ impl PtzMove {
    return Err(super::conflict())
   };
   if self.phase=="stop"{h.stopped=true;}
-  else if !h.stopped&&h.last.elapsed()<Duration::from_millis(1200){h.last=Instant::now();h.confirmed=true;}
+  else if !h.stopped&&!h.expired(){h.last=Instant::now();h.confirmed=true;}
   else{return Err(super::conflict())}
   Ok(Json(json!({"acknowledged":true})))
  }
@@ -179,7 +186,7 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,owner:[u8;32],author
     let ready={
      let guard=HOLD.lock().map_err(internal)?;
      let lease=guard.as_ref().ok_or_else(super::conflict)?;
-     if lease.stopped||lease.last.elapsed()>=Duration::from_millis(1200){eprintln!("PTZ start cancelled or confirmation expired");return Err(super::conflict())}
+     if lease.stopped||lease.expired(){eprintln!("PTZ start cancelled or confirmation expired");return Err(super::conflict())}
      lease.confirmed
     };
     if ready{break}

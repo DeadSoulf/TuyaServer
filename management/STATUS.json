@@ -24,6 +24,7 @@
     "limit": 3
   },
   "notes": [
+    "24.12 TS-16 · Core 1.1.66 / Android 0.5.81. Первый Keep через 100 мс, ожидание до 2,5 с до начала движения, затем 1,2 с. Отмена Start (409) допускает новое нажатие без автоповтора. Изолированный тест мобильного API и имитация SDK прошли. Проверка на камере остаётся открытой.",
     "Runtime observations taken from connected server read-only inspection.",
     "Reverify before any release or status transition. Historical records remain in docs and PROJECT_CONTEXT.md.",
     "Первая волна: исследование TS-11 и TS-20, ограниченное статическое ревью TS-30; выпуск и физические испытания не проводились.",
