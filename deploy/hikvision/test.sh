@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 g++ -DPTZ_MOCK -std=c++17 -I"$1/incEn" ptz.cpp mock.cpp -pthread -o "$tmp/mock"
 run(){ "$tmp/mock" 127.0.0.1 "$1" <<< $'test\nfixture'; }
 [[ $(run probe) == 'OK channel=1' ]]
-for pair in left:23 right:24 up:21 down:22 zoom_in:11 zoom_out:12; do
+for pair in left:23 right:24 up:21 down:22 up_left:25 up_right:26 down_left:27 down_right:28 zoom_in:11 zoom_out:12; do
   cmd=${pair#*:}
   [[ $(run "${pair%:*}") == "$cmd 0"$'\n'"$cmd 1"$'\nOK channel=1' ]]
 done
