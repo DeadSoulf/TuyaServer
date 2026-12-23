@@ -28,3 +28,7 @@ Check the local journal with `journalctl -t tuya-hik-ptz`. Entry, preview, comma
 ### Hold protocol (Core 1.1.63)
 
 Upgrade the separate helper before enabling continuous control. The older binary rejects the third argument. In hold mode Core writes H on stdin after the credentials, closes the pipe on release and expires a missing Keep after 1.2 seconds. The helper also watches EOF, a 1.5 second heartbeat timeout and a 30 second maximum. No movement retry. Test with test.sh and SDK headers before deployment. An API acknowledgement cannot verify physical position.
+
+## PTZ candidate 1.1.64 / Android 0.5.76
+
+Eight native directions, angular joystick sectors, neutral re-entry and serialized direction changes. The existing lease and emergency stop remain mandatory. SDK mock tests cover all eight directions and zoom. Physical acceptance, variable speed and persistent SDK sessions remain pending; do not deploy to production without owner approval. Android versionCode 83.
