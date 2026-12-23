@@ -24,7 +24,8 @@ final class NoiseTransport {
  }
  static void send(DataOutputStream out,byte[] payload,int length)throws Exception {
   if(length<1||length>MAX_FRAME)throw new IOException("Некорректный размер сообщения");
-  out.writeShort(length);out.write(payload,0,length);out.flush();
+  byte[] packet=new byte[length+2];packet[0]=(byte)(length>>>8);packet[1]=(byte)length;
+  System.arraycopy(payload,0,packet,2,length);try{out.write(packet);out.flush();}finally{Arrays.fill(packet,(byte)0);}
  }
  static int recv(Socket socket,DataInputStream in,byte[] buffer,long deadline)throws Exception {
   byte[] head=new byte[2];NoiseFrameReader.readFully(socket,in,head,0,2,deadline);
@@ -222,7 +223,10 @@ final class NoiseTransport {
   NoiseStore.Profile profile=store.getFor(base);HandshakeState handshake=null;CipherStatePair cipher=null;byte[] request=null;boolean transferred=false;
   try{
    URI uri=new URI(base);if(uri.getHost()==null||uri.getPort()<=0||uri.getPort()>65535)throw new IOException("Invalid gateway");
-   socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),5000);socket.setTcpNoDelay(true);
+   String mode=store.connectionMode();
+   String ip="ip".equals(mode)?store.manualIp():"auto".equals(mode)?store.cachedIp(base):"";
+   if("ip".equals(mode)&&!NoiseStore.validIp(ip))throw new IOException("Введите IPv4 в настройках подключения");
+   socket.connect(new InetSocketAddress(NoiseStore.validIp(ip)?ip:uri.getHost(),uri.getPort()),5000);socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());DataOutputStream out=new DataOutputStream(socket.getOutputStream());
    handshake=NoisePairing.initiate(profile.secret,profile.serverPublic);long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
    byte[] frame=new byte[MAX_FRAME],plain=new byte[MAX_FRAME],empty=new byte[0];
@@ -236,6 +240,7 @@ final class NoiseTransport {
    JSONObject header=new JSONObject(new String(meta,StandardCharsets.UTF_8));int status=header.getInt("status");
    if(status!=200)throw new Api.Failure(status);
    if(!header.optBoolean("stream")||header.getInt("length")!=-1||!"video/mp4".equals(header.getString("content_type")))throw new IOException("Invalid stream envelope");
+   store.verifiedIp(base,socket.getInetAddress().getHostAddress());
    LiveInput result=new LiveInput(socket,in,cipher);transferred=true;return result;
   }finally{profile.clearSecret();VideoWindow.wipe(request);if(handshake!=null)handshake.destroy();if(!transferred){if(cipher!=null)cipher.destroy();socket.close();}}
  }
