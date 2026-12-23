@@ -149,8 +149,11 @@ fn write_until(stream:&mut TcpStream,mut bytes:&[u8],deadline:Instant)->Result<(
 }
 fn put(stream:&mut TcpStream,data:&[u8],deadline:Instant)->Result<()>{
     if data.is_empty()||data.len()>MAX_FRAME{bail!("Frame length invalid")}
-    write_until(stream,&(data.len() as u16).to_be_bytes(),deadline)?;
-    write_until(stream,data,deadline)
+    // Keep the length prefix and payload in a single TCP write buffer.
+    let mut frame=Vec::with_capacity(data.len()+2);
+    frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    frame.extend_from_slice(data);
+    write_until(stream,&frame,deadline)
 }
 fn get(stream:&mut TcpStream,deadline:Instant)->Result<Vec<u8>>{
     let mut head=[0u8;2];read_until(stream,&mut head,deadline)?;
@@ -364,6 +367,7 @@ fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
     Ok((status,ty,contents))
 }
 fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16,live:&AtomicUsize)->Result<()>{
+    sock.set_nodelay(true)?;
     let handshake_deadline=Instant::now()+Duration::from_secs(40);
     let mut hs=noise_pairing::responder(secret)?;
     let mut plain=vec![0u8;MAX_FRAME];
