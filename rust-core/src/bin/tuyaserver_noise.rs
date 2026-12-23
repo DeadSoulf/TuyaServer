@@ -32,7 +32,7 @@ struct Call {
     stream:bool,
 }
 #[derive(Serialize)]
-struct Reply<'a> {status:u16, content_type:&'a str, length:usize}
+struct Reply<'a> {status:u16, content_type:&'a str, length:usize, persistent:bool}
 
 fn root()->Result<PathBuf>{
     let p=if let Some(path)=std::env::var_os("TUYA_NOISE_DIR"){PathBuf::from(path)}
@@ -366,7 +366,7 @@ fn execute(c:Call,cert:&Path,port:u16)->Result<(u16,String,Vec<u8>)>{
     if ty.len()>120{bail!("Invalid API content type")}
     Ok((status,ty,contents))
 }
-fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16,live:&AtomicUsize)->Result<()>{
+fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert:&Path,backend:u16,live:&AtomicUsize,dir:&Path)->Result<()>{
     sock.set_nodelay(true)?;
     let handshake_deadline=Instant::now()+Duration::from_secs(40);
     let mut hs=noise_pairing::responder(secret)?;
@@ -376,16 +376,22 @@ fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert
     let n=hs.write_message(&[],&mut ciphertext)?;
     put(&mut sock,&ciphertext[..n],handshake_deadline)?;
     let msg=get(&mut sock,handshake_deadline)?;if hs.read_message(&msg,&mut plain)?!=0{bail!("Unexpected handshake data")}
+    let peer=hs.get_remote_static().ok_or_else(||anyhow!("Missing peer identity"))?.to_vec();
     let mut transport=noise_pairing::complete_authenticated(hs,clients)?;
-    let request=receive_encrypted(&mut sock,&mut transport,Instant::now()+Duration::from_secs(40))?;
+    for index in 0..64 {
+    if index>0 && !load_clients(dir)?.iter().any(|key|key.as_slice()==peer.as_slice()){bail!("Client enrollment revoked")}
+
+    let request=match receive_encrypted(&mut sock,&mut transport,Instant::now()+Duration::from_secs(if index==0{40}else{15})){Ok(r)=>r,Err(_) if index>0=>return Ok(()),Err(e)=>return Err(e)};
+    if !load_clients(dir)?.iter().any(|key|key.as_slice()==peer.as_slice()){bail!("Client enrollment revoked")}
     if request.len()>8192{bail!("Request exceeds limit")}
     let c:Call=serde_json::from_slice(&request)?;
     if c.stream{return execute_live(c,cert,backend,&mut sock,&mut transport,live)}
     let (status,content_type,body)=execute(c,cert,backend)?;
-    let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len()})?;
+    let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len(),persistent:index<63})?;
     let response_deadline=Instant::now()+Duration::from_secs(40);
     send_encrypted(&mut sock,&mut transport,&header,response_deadline)?;
     for bytes in body.chunks(CHUNK){send_encrypted(&mut sock,&mut transport,bytes,response_deadline)?;}
+    }
     Ok(())
 }
 fn serve(dir:&Path,port:u16,backend:u16,cert:&Path)->Result<()>{
@@ -411,7 +417,7 @@ fn serve(dir:&Path,port:u16,backend:u16,cert:&Path)->Result<()>{
         let state=active.clone();let live=live.clone();
         let id=secret;
         std::thread::spawn(move||{
-            let result=load_clients(&dir).and_then(|keys|handle(sock,&id,&keys,&cert,backend,&live));
+            let result=load_clients(&dir).and_then(|keys|handle(sock,&id,&keys,&cert,backend,&live,&dir));
             if let Err(err)=result{eprintln!("Noise connection rejected: {}",err);}
             state.fetch_sub(1,Ordering::AcqRel);
         });
