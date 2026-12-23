@@ -94,6 +94,25 @@ public final class NoiseGatewayClientTest {
      for(int j=0;j<131072;j++)if((bytes[33+j]&255)!=(j&255))throw new AssertionError("Video bytes changed");
      return;
     }
+    if(apiPath.equals("/api/v1/health")){
+     if(!meta.contains("\"persistent\":true"))throw new AssertionError("Missing persistent capability");
+     for(int requestIndex=1;requestIndex<64;requestIndex++){
+      encryptedSend(out,transport,"{\"method\":\"GET\",\"path\":\"/api/v1/health\"}");
+      String next=new String(encryptedRead(in,transport),StandardCharsets.UTF_8);
+      if(numeric(next,"status")!=200)throw new AssertionError("Persistent API status");
+      int remaining=numeric(next,"length");
+      if(remaining<1||remaining>4096)throw new AssertionError("Persistent body limit");
+      ByteArrayOutputStream response=new ByteArrayOutputStream();
+      while(remaining>0){
+       byte[] chunk=encryptedRead(in,transport);
+       if(chunk.length==0||chunk.length>remaining)throw new AssertionError("Persistent frame");
+       response.write(chunk);remaining-=chunk.length;
+      }
+      if(!response.toString("UTF-8").contains("\"status\":\"ok\""))throw new AssertionError("Persistent body");
+      if(!next.contains("\"persistent\":"+(requestIndex<63?"true":"false")))throw new AssertionError("Session limit");
+     }
+     if(in.read()!=-1)throw new AssertionError("Session not closed at limit");
+    }
     String body=data.toString("UTF-8");
     if(!body.contains("\"status\":\"ok\"")||!body.contains("\"api_version\":1"))
      throw new AssertionError("Unexpected API response "+body);
