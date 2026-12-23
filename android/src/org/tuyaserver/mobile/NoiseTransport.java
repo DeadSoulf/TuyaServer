@@ -63,7 +63,18 @@ final class NoiseTransport {
   try{socket.connect(new InetSocketAddress(uri.getHost(),uri.getPort()),timeout);return socket;}
   catch(IOException e){try{socket.close();}catch(IOException ignored){}throw e;}
  }
- static Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
+ private static Socket sessionSocket;
+ private static DataInputStream sessionIn;
+ private static DataOutputStream sessionOut;
+ private static CipherStatePair sessionCipher;
+ private static String sessionBase,sessionRoute;
+ private static long sessionLast;
+ private static void closeSession(){
+  if(sessionCipher!=null)sessionCipher.destroy();
+  if(sessionSocket!=null)try{sessionSocket.close();}catch(IOException ignored){}
+  sessionSocket=null;sessionCipher=null;sessionIn=null;sessionOut=null;sessionBase=null;sessionRoute=null;
+ }
+ static synchronized Reply request(String base,NoiseStore store,String path,String token,JSONObject post,int max)throws Exception{
   if(!base.startsWith("noise://"))throw new SecurityException("Noise transport is not paired");
   NoiseStore.Profile profile=store.getFor(base);
   byte[] request=null;
@@ -77,7 +88,12 @@ final class NoiseTransport {
     .put("body",post==null?JSONObject.NULL:post);
   request=call.toString().getBytes(StandardCharsets.UTF_8);
   if(request.length>8192)throw new IOException("Запрос превышает лимит");
-  try(Socket socket=connect(uri,store,base,8000)){
+  String route=store.connectionMode()+":"+store.manualIp()+":"+Arrays.toString(profile.serverPublic)+":"+Arrays.toString(profile.clientPublic);
+  if(sessionSocket!=null&&(!base.equals(sessionBase)||!route.equals(sessionRoute)||System.nanoTime()-sessionLast>TimeUnit.SECONDS.toNanos(8)))closeSession();
+  try{
+   if(sessionSocket==null){
+    Socket socket=connect(uri,store,base,8000);
+    sessionSocket=socket;
    long handshakeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
    socket.setTcpNoDelay(true);
    DataInputStream in=new DataInputStream(socket.getInputStream());
@@ -94,6 +110,10 @@ final class NoiseTransport {
     size=handshake.writeMessage(frame,0,empty,0,0);
     send(out,frame,size);
     cipher=handshake.split();
+    sessionCipher=cipher;sessionIn=in;sessionOut=out;sessionBase=base;sessionRoute=route;
+   }finally{handshake.destroy();}
+   }
+   Socket socket=sessionSocket;DataInputStream in=sessionIn;DataOutputStream out=sessionOut;CipherStatePair cipher=sessionCipher;
     encryptedSend(out,cipher,request);
     long responseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
     byte[] meta=encryptedRead(socket,in,cipher,2048,responseDeadline);
@@ -111,12 +131,10 @@ final class NoiseTransport {
      offset+=chunk.length;
     }
     store.verifiedIp(base,socket.getInetAddress().getHostAddress());
+    sessionLast=System.nanoTime();
+    if(!header.optBoolean("persistent",false))closeSession();
     return new Reply(status,type,body);
-   }finally{
-    if(cipher!=null)cipher.destroy();
-    handshake.destroy();
-   }
-  }
+  }catch(Exception e){closeSession();throw e;}
   }finally{
    profile.clearSecret();
    if(request!=null)Arrays.fill(request,(byte)0);
