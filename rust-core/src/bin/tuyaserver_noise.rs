@@ -386,11 +386,14 @@ fn handle(mut sock:TcpStream,secret:&[u8;KEY_SIZE],clients:&[[u8;KEY_SIZE]],cert
     if request.len()>8192{bail!("Request exceeds limit")}
     let c:Call=serde_json::from_slice(&request)?;
     if c.stream{return execute_live(c,cert,backend,&mut sock,&mut transport,live)}
+    let started=Instant::now();
     let (status,content_type,body)=execute(c,cert,backend)?;
+    let backend_ms=started.elapsed().as_millis();
     let header=serde_json::to_vec(&Reply{status,content_type:&content_type,length:body.len(),persistent:index<63})?;
     let response_deadline=Instant::now()+Duration::from_secs(40);
     send_encrypted(&mut sock,&mut transport,&header,response_deadline)?;
     for bytes in body.chunks(CHUNK){send_encrypted(&mut sock,&mut transport,bytes,response_deadline)?;}
+    eprintln!("Noise API status={} bytes={} backend_ms={} total_ms={} session_request={}",status,body.len(),backend_ms,started.elapsed().as_millis(),index+1);
     }
     Ok(())
 }
