@@ -22,6 +22,9 @@ final class LiveCameraDialog {
  private float downX,downY;
  private PtzHold ptzHold;
  private LinearLayout directionsPanel;
+ private FrameLayout ptzOverlay;
+ private boolean ptzMode;
+ private Button ptzEntry;
  private final Runnable hide=()->{if(!closed&&wide&&!expanded())menus(false);};
 
  LiveCameraDialog(MainActivity a,String id,String name,boolean sub,boolean hasSub,Bitmap seed){
@@ -83,20 +86,22 @@ final class LiveCameraDialog {
  private void add(LinearLayout row,Button b){row.addView(b,new LinearLayout.LayoutParams(0,a.dp(48),1));}
  private void soundLabel(){sound.setText(audible?"Без звука":"Звук");}
  private void toggleSound(){audible=!audible;stream.setAudible(audible);soundLabel();}
- private boolean expanded(){return directionsPanel!=null&&directionsPanel.getVisibility()==View.VISIBLE;}
+ private boolean expanded(){return ptzMode||directionsPanel!=null&&directionsPanel.getVisibility()==View.VISIBLE;}
  private void stop(){if(ptzHold!=null)ptzHold.stop();}
  private void back(){
-  if(expanded()){stop();directionsPanel.setVisibility(View.GONE);scheduleHide();}
+  if(ptzMode){exitPtz();}
+  else if(expanded()){stop();directionsPanel.setVisibility(View.GONE);scheduleHide();}
   else if(manual){manual=false;relayout();}
   else close();
  }
  private void more(){
+  if(ptzMode){exitPtz();return;}
   stop();if(expanded())directionsPanel.setVisibility(View.GONE);
   extras.setVisibility(extras.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);
  }
  private void scheduleHide(){
   a.handler.removeCallbacks(hide);
-  if(!closed&&wide&&!expanded()&&header.isShown())a.handler.postDelayed(hide,5000);
+  if(!closed&&wide&&!expanded()&&header.isShown())a.handler.postDelayed(hide,3000);
  }
  private void menus(boolean show){
   int state=show?View.VISIBLE:View.GONE;
@@ -108,7 +113,7 @@ final class LiveCameraDialog {
     downX=e.getX();downY=e.getY();tracking=downX>a.dp(28)&&downX<v.getWidth()-a.dp(28);break;
    case MotionEvent.ACTION_CANCEL:case MotionEvent.ACTION_POINTER_DOWN:tracking=false;break;
    case MotionEvent.ACTION_UP:
-    if(!tracking||closed)return true;
+    if(!tracking||closed||ptzMode)return true;
     tracking=false;
     float dx=e.getX()-downX,dy=e.getY()-downY;
     if(Math.abs(dx)>a.dp(64)&&Math.abs(dx)>2*Math.abs(dy))neighbor(dx<0?1:-1);
@@ -149,7 +154,8 @@ final class LiveCameraDialog {
   credentials.addView(port,new LinearLayout.LayoutParams(0,-2,1));credentials.addView(login,new LinearLayout.LayoutParams(0,-2,2));credentials.addView(password,new LinearLayout.LayoutParams(0,-2,2));controls.addView(credentials);credentials.setVisibility(android.view.View.GONE);
   TextView status=a.text("hcnetsdk".equals(row.optString("ptz_protocol"))?"Hikvision · управление через сервер":"PTZ · сохранённые данные камеры",12,MainActivity.TEXT);controls.addView(status);
   final Api client=a.api;final String auth=a.token;final int generation=a.generation;
-  if("hcnetsdk".equals(row.optString("ptz_protocol")))ptzHold=new PtzHold(a,row,()->!closed&&a.visible&&a.admin()&&a.generation==generation&&auth.equals(a.token)&&a.livePreview==this&&controls.getVisibility()==android.view.View.VISIBLE);
+  if("hcnetsdk".equals(row.optString("ptz_protocol")))ptzHold=new PtzHold(a,row,()->!closed&&a.visible&&a.admin()&&a.generation==generation&&auth.equals(a.token)&&a.livePreview==this&&(ptzMode||controls.getVisibility()==android.view.View.VISIBLE));
+  if(ptzHold!=null&&row.optBoolean("ptz_hold")){ptzEntry=expand;expand.setOnClickListener(v->{if(wide)enterPtz();else{stop();controls.setVisibility(controls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);}});}
   java.util.ArrayList<Button> buttons=new java.util.ArrayList<>();boolean[] busy={false};
   String[][] directions={{"","up","zoom_in"},{"left","down","right"},{"","","zoom_out"}};
   String[][] labels={{"","↑","+"},{"←","↓","→"},{"","","−"}};
@@ -164,9 +170,61 @@ final class LiveCameraDialog {
    });if(ptzHold!=null)ptzHold.bind(b,direction);buttons.add(b);line.addView(b,new LinearLayout.LayoutParams(0,a.dp(42),1));
   }controls.addView(line);}panel.addView(controls);
  }
+ private void exitPtz(){
+  stop();ptzMode=false;
+  if(ptzOverlay!=null){root.removeView(ptzOverlay);ptzOverlay=null;}
+  menus(true);scheduleHide();
+ }
+ private void enterPtz(){
+  if(ptzHold==null||ptzMode||!wide)return;
+  stop();directionsPanel.setVisibility(View.GONE);ptzMode=true;menus(false);
+  ptzOverlay=new FrameLayout(a);root.addView(ptzOverlay,new FrameLayout.LayoutParams(-1,-1));
+  View stick=new View(a){
+   final android.graphics.Paint paint=new android.graphics.Paint(3);
+   float x,y; boolean touching,started;
+   @Override protected void onDraw(android.graphics.Canvas c){
+    float cx=getWidth()/2f,cy=getHeight()/2f,r=Math.min(cx,cy)-a.dp(2);
+    paint.setColor(0x66777777);c.drawCircle(cx,cy,r,paint);
+    paint.setColor(0xddffffff);paint.setTextSize(a.dp(20));paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+    c.drawText("↑",cx,cy-r*.68f,paint);c.drawText("↓",cx,cy+r*.82f,paint);
+    c.drawText("←",cx-r*.76f,cy+a.dp(7),paint);c.drawText("→",cx+r*.76f,cy+a.dp(7),paint);
+    paint.setColor(0xcc30343a);c.drawCircle(cx+x,cy+y,r*.29f,paint);
+    paint.setColor(0xddffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(a.dp(2));c.drawCircle(cx+x,cy+y,r*.29f,paint);paint.setStyle(android.graphics.Paint.Style.FILL);
+   }
+   void reset(){stop();touching=false;started=false;x=y=0;invalidate();}
+   @Override public boolean onTouchEvent(MotionEvent e){
+    int action=e.getActionMasked();
+    if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){reset();return true;}
+    if(action==MotionEvent.ACTION_DOWN){reset();touching=true;}
+    if(!touching)return true;
+    if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE){
+     float dx=e.getX()-getWidth()/2f,dy=e.getY()-getHeight()/2f;
+     double d=Math.hypot(dx,dy);float limit=getWidth()*.29f;
+     float scale=(float)Math.min(1,limit/Math.max(1,d));x=dx*scale;y=dy*scale;
+     if(!started&&d>a.dp(14)){String dir=Math.abs(dx)>Math.abs(dy)?(dx>0?"right":"left"):(dy>0?"down":"up");started=ptzHold.engage(this,dir);}
+     if(started&&d<a.dp(10)){stop();touching=false;x=y=0;}
+     invalidate();
+    }
+    return true;
+   }
+   @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus)reset();}
+   @Override protected void onDetachedFromWindow(){reset();super.onDetachedFromWindow();}
+  };
+  stick.setContentDescription("Джойстик PTZ");
+  int size=a.dp(Math.min(180,Math.max(100,a.getResources().getConfiguration().screenHeightDp-64)));
+  FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(size,size,Gravity.BOTTOM|Gravity.START);sp.setMargins(a.dp(16),0,0,a.dp(20));ptzOverlay.addView(stick,sp);
+  Button close=control("×",this::exitPtz);FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(a.dp(44),a.dp(44),Gravity.TOP|Gravity.END);ptzOverlay.addView(close,cp);
+  LinearLayout rail=a.vertical();FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(a.dp(48),-2,Gravity.CENTER_VERTICAL|Gravity.END);ptzOverlay.addView(rail,rp);
+  LinearLayout zoom=a.vertical();zoom.setVisibility(View.GONE);
+  rail.addView(control("«",()->{stop();zoom.setVisibility(zoom.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);}),-1,a.dp(44));
+  rail.addView(zoom);
+  Button plus=control("+",()->{}),minus=control("−",()->{});zoom.addView(plus,-1,a.dp(44));zoom.addView(minus,-1,a.dp(44));ptzHold.bind(plus,"zoom_in");ptzHold.bind(minus,"zoom_out");
+ }
  void relayout(){
   if(closed)return;
+  if(ptzMode)exitPtz();
   stop();tracking=false;
+  if(directionsPanel!=null)directionsPanel.setVisibility(View.GONE);
   android.content.res.Configuration c=a.getResources().getConfiguration();
   boolean landscape=c.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
   if(landscape)manual=false;
@@ -178,7 +236,7 @@ final class LiveCameraDialog {
   int top=a.dp(52),height=Math.min(a.dp(c.screenWidthDp)*9/16,Math.max(a.dp(96),a.dp(c.screenHeightDp)-top-a.dp(105)));
   FrameLayout.LayoutParams videoParams=new FrameLayout.LayoutParams(-1,wide?-1:height);
   videoParams.topMargin=wide?0:top;frame.setLayoutParams(videoParams);
-  FrameLayout.LayoutParams controls=new FrameLayout.LayoutParams(-1,wide?-2:-1,wide?Gravity.BOTTOM:Gravity.TOP);
+  FrameLayout.LayoutParams controls=new FrameLayout.LayoutParams(wide?a.dp(300):-1,wide?-2:-1,wide?Gravity.BOTTOM|Gravity.END:Gravity.TOP);
   controls.topMargin=wide?top:top+height;panel.setLayoutParams(controls);
   ((FrameLayout.LayoutParams)info.getLayoutParams()).topMargin=wide?top:0;
   info.requestLayout();menus(true);scheduleHide();
