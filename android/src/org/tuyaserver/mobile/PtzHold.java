@@ -9,7 +9,7 @@ final class PtzHold {
  PtzHold(MainActivity a,JSONObject row,java.util.function.BooleanSupplier valid){this.a=a;this.api=a.api;this.auth=a.token;this.row=row;this.valid=valid;}
  private JSONObject body(String phase,String key,String dir)throws Exception{return new JSONObject().put("id",row.optString("id")).put("revision",row.optLong("revision")).put("onvif_port",80).put("username","").put("password","").put("direction",dir).put("confirmed",true).put("phase",phase).put("hold_id",key);}
  private final java.util.concurrent.ExecutorService stops=java.util.concurrent.Executors.newSingleThreadExecutor();
- private Button pressed;
+ private android.view.View pressed;
  private boolean signalBusy;
  void bind(Button b,String dir){
   b.setOnClickListener(v->{if(!closed&&!pending&&pressed==null&&valid.getAsBoolean())submit(dir,null);});
@@ -35,6 +35,10 @@ final class PtzHold {
    public void onViewAttachedToWindow(android.view.View v){}
    public void onViewDetachedFromWindow(android.view.View v){if(pressed==b)stop();}
   });
+ }
+ boolean engage(android.view.View view,String dir){
+  if(closed||pending||pressed!=null||!valid.getAsBoolean()||!row.optBoolean("ptz_hold"))return false;
+  pressed=view;direction=dir;view.setPressed(true);begin.run();return true;
  }
  private boolean active(){return pressed!=null&&pressed.hasWindowFocus()&&pressed.isShown()&&valid.getAsBoolean();}
  private final Runnable begin=()->{
