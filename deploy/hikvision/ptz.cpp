@@ -41,6 +41,8 @@ int main(int argc,char** argv){
   std::string action=argv[2]; DWORD cmd=0;
   if(action=="left")cmd=PAN_LEFT; else if(action=="right")cmd=PAN_RIGHT;
   else if(action=="up")cmd=TILT_UP; else if(action=="down")cmd=TILT_DOWN;
+  else if(action=="up_left")cmd=UP_LEFT; else if(action=="up_right")cmd=UP_RIGHT;
+  else if(action=="down_left")cmd=DOWN_LEFT; else if(action=="down_right")cmd=DOWN_RIGHT;
   else if(action=="zoom_in")cmd=ZOOM_IN; else if(action=="zoom_out")cmd=ZOOM_OUT;
   else if(action!="probe"||hold)return 2;
   openlog("tuya-hik-ptz",LOG_PID,LOG_USER);
