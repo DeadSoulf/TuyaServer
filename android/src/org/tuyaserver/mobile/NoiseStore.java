@@ -104,6 +104,20 @@ final class NoiseStore {
     throw new SecurityException("Не удалось сохранить сопряжение");
   }finally{Arrays.fill(bytes,(byte)0);}
  }
+ synchronized String connectionMode(){return prefs.getString("route_mode","auto");}
+ synchronized String manualIp(){return prefs.getString("route_ip","");}
+ static boolean validIp(String ip){
+  if(ip==null||!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return false;
+  for(String part:ip.split("\\."))if(Integer.parseInt(part)>255)return false;
+  return true;
+ }
+ synchronized void setRoute(String mode,String ip){
+  if(!"auto".equals(mode)&&!"domain".equals(mode)&&!"ip".equals(mode))throw new IllegalArgumentException("Неверный режим");
+  if("ip".equals(mode)&&!validIp(ip))throw new IllegalArgumentException("Введите IPv4");
+  prefs.edit().putString("route_mode",mode).putString("route_ip",ip).apply();
+ }
+ synchronized String cachedIp(String base){return base.equals(prefs.getString("route_base",""))?prefs.getString("route_cache",""):"";}
+ synchronized void verifiedIp(String base,String ip){if(validIp(ip))prefs.edit().putString("route_base",base).putString("route_cache",ip).apply();}
  synchronized boolean exists(){return prefs.contains(FIELD);}
  synchronized Profile getFor(String address)throws Exception{
   if(!exists())throw new SecurityException("Сервер ещё не сопряжён");
@@ -140,11 +154,12 @@ final class NoiseStore {
    byte[] pub=unhex(data.serverKeyHex);
    Profile p=new Profile(data.address,identity.privateKey,pub,identity.publicKey);
    seal(p);
+   prefs.edit().remove("route_base").remove("route_cache").remove("route_ip").remove("route_mode").apply();
    return hex(identity.publicKey);
   }finally{Arrays.fill(identity.privateKey,(byte)0);}
  }
  synchronized void unlink(){
-  prefs.edit().remove(FIELD).commit();
+  prefs.edit().remove(FIELD).remove("route_base").remove("route_cache").remove("route_ip").remove("route_mode").commit();
   try{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);ks.deleteEntry(ALIAS);}
   catch(Exception ignored){}
  }
