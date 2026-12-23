@@ -20,6 +20,7 @@ import java.text.NumberFormat;
 public final class MainActivity extends Activity {
  static final int BG=0xff111113,CARD=0xff1d1d20,TEXT=0xfff4f1eb,MUTED=0xffb6b1aa,GOLD=0xffe4bd78;
  final ExecutorService executor=Executors.newSingleThreadExecutor();
+ final ExecutorService authExecutor=Executors.newSingleThreadExecutor();
  final ExecutorService videoMetadata=Executors.newSingleThreadExecutor();
  Future<?> cameraStatsTask;
  final Handler handler=new Handler(Looper.getMainLooper());
@@ -231,7 +232,7 @@ public final class MainActivity extends Activity {
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();closeAccountDialog();unlockMethods.cancel();}
- @Override protected void onDestroy(){closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();authExecutor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -278,7 +279,10 @@ public final class MainActivity extends Activity {
  void loginScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
-  executor.execute(()->{
+  final long queued=android.os.SystemClock.elapsedRealtime();
+  authExecutor.execute(()->{
+   long started=android.os.SystemClock.elapsedRealtime(), step=started;
+   android.util.Log.i("TuyaAuthDiag","queue_ms="+(started-queued));
    int phase=AuthAttempt.HEALTH;
    try{
     JSONObject health;
@@ -289,14 +293,20 @@ public final class MainActivity extends Activity {
      health=candidate.get("/health",null);
     }
     if(health.optInt("api_version")!=1)throw new java.io.IOException("Incompatible API");
-    phase=AuthAttempt.LOGIN;
+    android.util.Log.i("TuyaAuthDiag","health_ms="+(android.os.SystemClock.elapsedRealtime()-step));
+    step=android.os.SystemClock.elapsedRealtime();phase=AuthAttempt.LOGIN;
+    handler.post(()->{if(g==generation)status.setText("Авторизация…");});
     JSONObject reply=candidate.post("/auth/login",null,data);String t=reply.getString("access_token");
     if(!t.matches("[A-Za-z0-9_-]{43}"))throw new java.io.IOException("Invalid session token");
-    phase=AuthAttempt.SESSION;
+    android.util.Log.i("TuyaAuthDiag","login_ms="+(android.os.SystemClock.elapsedRealtime()-step));
+    step=android.os.SystemClock.elapsedRealtime();phase=AuthAttempt.SESSION;
+    handler.post(()->{if(g==generation)status.setText("Проверка сессии…");});
     JSONObject session=candidate.get("/auth/session",t);JSONObject account=session.getJSONObject("user");String accountRole=account.getString("role");boolean accountOwner=account.optBoolean("owner");boolean control=session.optBoolean("control_enabled");
+    android.util.Log.i("TuyaAuthDiag","session_ms="+(android.os.SystemClock.elapsedRealtime()-step)+" total_ms="+(android.os.SystemClock.elapsedRealtime()-started));
     JSONObject enrollment=remember?new JSONObject().put("address",candidate.base).put("username",login).put("password",data.getString("password")):null;
     handler.post(()->{if(g!=generation)return;api=candidate;token=t;user=login;role=accountRole;owner=accountOwner;mobileControl=control;busy=false;getPreferences(0).edit().putString("address",candidate.base).remove("tls_pin").apply();tab=admin()?MAP:HOME;dashboard();if(enrollment!=null)authScreens.setupPin(enrollment,false);else load();});
    }catch(Exception e){
+    android.util.Log.i("TuyaAuthDiag","failed_phase="+phase+" elapsed_ms="+(android.os.SystemClock.elapsedRealtime()-step)+" error="+e.getClass().getSimpleName());
     final int failedPhase=phase;final int code=e instanceof Api.Failure?((Api.Failure)e).status:0;
     handler.post(()->{if(g==generation){
      busy=false;
