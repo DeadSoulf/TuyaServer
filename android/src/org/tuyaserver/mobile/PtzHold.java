@@ -11,8 +11,24 @@ final class PtzHold {
  private final java.util.concurrent.ExecutorService stops=java.util.concurrent.Executors.newSingleThreadExecutor();
  private android.view.View pressed;
  private boolean signalBusy;
+ private android.view.View desiredView;
+ private String desiredDirection;
+ private boolean uncertain;
+ void steer(android.view.View view,String dir){
+  if(closed||uncertain)return;
+  if(dir==null){stop();return;}
+  if(view==pressed&&dir.equals(direction))return;
+  if(pressed!=null)stop();
+  desiredView=view;desiredDirection=dir;resumeDesired();
+ }
+ private void resumeDesired(){
+  if(closed||uncertain||pending||desiredView==null)return;
+  android.view.View v=desiredView;String d=desiredDirection;
+  desiredView=null;desiredDirection=null;
+  if(v.hasWindowFocus()&&v.isShown()&&valid.getAsBoolean())engage(v,d);
+ }
  void bind(Button b,String dir){
-  b.setOnClickListener(v->{if(!closed&&!pending&&pressed==null&&valid.getAsBoolean())submit(dir,null);});
+  b.setOnClickListener(v->{if(!closed&&!uncertain&&!pending&&pressed==null&&valid.getAsBoolean())submit(dir,null);});
   b.setOnTouchListener((v,e)->{
    switch(e.getActionMasked()){
     case MotionEvent.ACTION_DOWN:
@@ -37,7 +53,7 @@ final class PtzHold {
   });
  }
  boolean engage(android.view.View view,String dir){
-  if(closed||pending||pressed!=null||!valid.getAsBoolean()||!row.optBoolean("ptz_hold"))return false;
+  if(closed||uncertain||pending||pressed!=null||!valid.getAsBoolean()||!row.optBoolean("ptz_hold"))return false;
   pressed=view;direction=dir;view.setPressed(true);begin.run();return true;
  }
  private boolean active(){return pressed!=null&&pressed.hasWindowFocus()&&pressed.isShown()&&valid.getAsBoolean();}
@@ -49,9 +65,10 @@ final class PtzHold {
  private void submit(String dir,String key){
   pending=true;
   start.execute(()->{
-   try{api.post("/cameras/ptz",auth,body(key==null?null:"start",key,dir));}
+   boolean ok=false;
+   try{ok=api.post("/cameras/ptz",auth,body(key==null?null:"start",key,dir)).optBoolean("acknowledged");}
    catch(Exception failure){a.handler.post(()->{if(!closed&&valid.getAsBoolean())android.widget.Toast.makeText(a,"PTZ · команда не подтверждена",android.widget.Toast.LENGTH_SHORT).show();});}
-   finally{a.handler.post(()->{pending=false;if(key!=null&&key.equals(id))stop();});}
+   finally{final boolean confirmed=ok;a.handler.post(()->{pending=false;if(!confirmed){uncertain=true;stop();if(!closed)android.widget.Toast.makeText(a,"PTZ: состояние не подтверждено. Проверьте камеру и откройте просмотр заново.",android.widget.Toast.LENGTH_LONG).show();return;}if(key!=null&&key.equals(id))stop();resumeDesired();});}
   });
  }
  private final Runnable tick=this::heartbeat;
@@ -69,10 +86,11 @@ final class PtzHold {
   scheduleKeep();
  };
  void stop(){
+  desiredView=null;desiredDirection=null;
   String key=id,dir=direction;id=null;
   if(pressed!=null)pressed.setPressed(false);pressed=null;
   a.handler.removeCallbacks(begin);a.handler.removeCallbacks(tick);
-  if(key!=null)stops.execute(()->{try{api.post("/cameras/ptz",auth,body("stop",key,dir));}catch(Exception ignored){}});
+  if(key!=null)stops.execute(()->{try{api.post("/cameras/ptz",auth,body("stop",key,dir));}catch(Exception ignored){a.handler.post(()->{if(!closed&&valid.getAsBoolean())android.widget.Toast.makeText(a,"PTZ: Stop не подтверждён сервером",android.widget.Toast.LENGTH_LONG).show();});}});
  }
  void close(){if(closed)return;closed=true;stop();start.shutdown();signals.shutdown();stops.shutdown();}
 }
