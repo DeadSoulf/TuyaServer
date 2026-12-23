@@ -82,7 +82,10 @@ final class Api {
   if(!path.startsWith("/")||path.startsWith("//")||path.contains(".."))throw new IllegalArgumentException("Invalid endpoint");
   if(noise!=null){
    if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","SEND transport=noise source="+(body==null?"":body.optString("source"))+" at="+System.currentTimeMillis());
-   NoiseTransport.Reply r=NoiseTransport.request(base,noise,"/api/v1"+path,token,body,4*1024*1024);
+   // PTZ start waits for keep/stop; these must never queue behind its response.
+   NoiseTransport.Reply r=path.equals("/cameras/ptz")
+    ?NoiseTransport.requestMedia(base,noise,"/api/v1"+path,token,body,4*1024*1024)
+    :NoiseTransport.request(base,noise,"/api/v1"+path,token,body,4*1024*1024);
    if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","RESPONSE transport=noise status="+r.status+" at="+System.currentTimeMillis());
    if(r.status!=200)throw new Failure(r.status);
    if(!r.type.split(";")[0].trim().equalsIgnoreCase("application/json"))throw new IOException("Invalid JSON type");
