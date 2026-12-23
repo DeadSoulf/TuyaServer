@@ -16,6 +16,10 @@ assert r.classify({"management/test_runner.py"})=="fixtures"
 quick,fixtures=r.catalogue(None)
 assert len({t.name for t in quick+fixtures})==len(quick+fixtures)
 assert {t.name for t in fixtures} >= {"verify_relay","verify_streams_api","video_api","device_order","camera_path","github_update","backup_control","backup_daily","backup_encrypted"}
+assert "web_ptz_hold_smoke" in {t.name for t in quick}
+_,with_probe=r.catalogue(Path("candidate-core-for-tests"))
+assert {t.name for t in with_probe if "candidate-core-for-tests" in t.command}==r.CORE_TESTS
+assert {"ptz_api","hikvision_api"} <= r.CORE_TESTS
 args=SimpleNamespace(ci=False)
 with tempfile.TemporaryDirectory(prefix="runner-unit-") as directory:
     root=Path(directory)

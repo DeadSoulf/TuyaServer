@@ -26,10 +26,12 @@ class Test:
     network: bool = False
     allow_ci_skip: bool = False
 
+CORE_TESTS=frozenset({"verify_streams_api","camera_path","video_api","ptz_api","hikvision_api","device_order","github_update"})
+
 def catalogue(binary):
     required={"update_ui_smoke","map_fit_smoke","web_connection_smoke","device_artwork_smoke",
               "zigbee_diagnostics_smoke","scenario_editor_smoke","web_diagnostics_queue_smoke",
-              "web_camera_tools_smoke","web_mjpeg_verify_smoke","web_camera_credentials_smoke","archive_seek_smoke","archive_timeline_smoke","web_video_load_smoke"}
+              "web_camera_tools_smoke","web_mjpeg_verify_smoke","web_camera_credentials_smoke","archive_seek_smoke","archive_timeline_smoke","web_video_load_smoke","web_ptz_hold_smoke"}
     found={p.stem for p in (ROOT/TESTS).glob("*_smoke.js")}
     if not required <= found:
         raise RuntimeError("Missing required Web regression: "+", ".join(sorted(required-found)))
@@ -155,7 +157,7 @@ def main():
     if args.list:
         print("\n".join(t.name for t in tests))
         return 0
-    needs_binary=any(t.name in {"verify_streams_api","camera_path","video_api","device_order","github_update"} for t in tests)
+    needs_binary=any(t.name in CORE_TESTS for t in tests)
     if needs_binary:
         if not args.binary or not args.binary.is_file() or not os.access(args.binary,os.X_OK):
             p.error("fixture suite requires --binary from the integrated candidate build")
