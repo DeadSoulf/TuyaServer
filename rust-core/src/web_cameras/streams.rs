@@ -151,7 +151,8 @@ fn relative_once(c:&reqwest::blocking::Client,endpoint:&str,p:&Probe,profile:&st
 pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,owner:[u8;32],authorized:impl Fn()->std::result::Result<bool,ApiError>)->ApiResult{
  if !ptz_enabled(app)||!authorized()?{return Err(super::denied())}
  if !b.phase.is_empty()&&(b.phase!="start"||!b.valid_hold()||std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()!=Some(b.id.as_str())){return Err(super::invalid())}
- let (kind,translation)=relative_translation(&b.direction).ok_or_else(super::invalid)?;
+ let native_diagonal=std::env::var("TUYA_HIKVISION_PTZ_CAMERA_ID").ok().as_deref()==Some(b.id.as_str())&&matches!(b.direction.as_str(),"up_left"|"up_right"|"down_left"|"down_right");
+ let (kind,translation)=if native_diagonal {("pan","")}else{relative_translation(&b.direction).ok_or_else(super::invalid)?};
  if !b.confirmed||!super::id_ok(&b.id)||b.onvif_port==0||b.username.len()>128||b.password.len()>256||b.username.chars().any(char::is_control)||b.password.chars().any(char::is_control){return Err(super::invalid())}
  let row=super::get_row(db,&b.id).map_err(internal)?.filter(|r|r.revision==b.revision&&r.saved_revision==r.revision&&r.enabled&&!r.archived&&r.transport.starts_with("rtsp_")).ok_or_else(super::conflict)?;
  let nets=super::super::registry::networks().map_err(|_|super::invalid())?;
