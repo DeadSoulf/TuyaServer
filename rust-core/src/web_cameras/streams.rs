@@ -179,7 +179,7 @@ pub(super) fn ptz_move_in(app:&App,db:&Connection,b:PtzMove,owner:[u8;32],author
     let ready={
      let guard=HOLD.lock().map_err(internal)?;
      let lease=guard.as_ref().ok_or_else(super::conflict)?;
-     if lease.stopped||lease.last.elapsed()>=Duration::from_millis(1200){return Err(super::conflict())}
+     if lease.stopped||lease.last.elapsed()>=Duration::from_millis(1200){eprintln!("PTZ start cancelled or confirmation expired");return Err(super::conflict())}
      lease.confirmed
     };
     if ready{break}
@@ -235,7 +235,7 @@ fn hikvision_native(ip:Ipv4Addr,p:&Probe,direction:&str)->anyhow::Result<()>{
  let mut child=Command::new(executable).env_clear().arg(ip.to_string()).arg(direction).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
  let written=(||->std::io::Result<()>{let mut input=child.stdin.take().ok_or_else(||std::io::Error::other("missing pipe"))?;writeln!(input,"{}",p.username)?;writeln!(input,"{}",p.password)?;Ok(())})();
  if written.is_err(){let _=child.wait();anyhow::bail!("SDK credential pipe failed")}
- if !child.wait()?.success(){anyhow::bail!("SDK command unconfirmed")}
+ let status=child.wait()?;if !status.success(){eprintln!("PTZ SDK step exit={:?}",status.code());anyhow::bail!("SDK command unconfirmed")}
  Ok(())
 }
 fn hikvision_hold(ip:Ipv4Addr,p:&Probe,direction:&str,authorized:impl Fn()->bool)->anyhow::Result<()>{
@@ -256,7 +256,7 @@ fn hikvision_hold(ip:Ipv4Addr,p:&Probe,direction:&str,authorized:impl Fn()->bool
     if HOLD.lock().map_or(true,|g|g.as_ref().is_none_or(|h|h.stopped)){return Ok(())}
    }
   }Ok(())})();
- drop(input);let status=child.wait()?;result?;if !status.success(){anyhow::bail!("SDK command unconfirmed")}Ok(())
+ drop(input);let status=child.wait()?;result?;if !status.success(){eprintln!("PTZ SDK hold exit={:?}",status.code());anyhow::bail!("SDK command unconfirmed")}Ok(())
 }
 fn profiles(raw:&str)->anyhow::Result<Vec<Profile>>{
  let d=parse(raw)?;let n=body(&d,MEDIA,"GetProfilesResponse").ok_or_else(||anyhow::anyhow!("no profiles response"))?;
