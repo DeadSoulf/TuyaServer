@@ -132,3 +132,56 @@ pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
         assert!(site_row(&c,id+1).unwrap().is_none());
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::http) struct Placement{plan:i64,revision:i64,room:String}
+
+// The caller owns an immediate transaction covering the label and all affected plans.
+// Only markers created by this editor can be removed or moved across plans.
+pub(in crate::http) fn place_cloud(c:&Connection,source:&str,name:&str,target:Option<&Placement>)->Result<Option<String>>{
+    let detach=target.is_some_and(|t|t.plan==0&&t.revision==0&&t.room.is_empty());
+    if !site_exists(c)?{
+        if target.is_some()&&!detach{anyhow::bail!("plan missing")}
+        return Ok(detach.then(String::new))
+    }
+    let marker=format!("yd-{}",hex::encode(ring::digest::digest(&ring::digest::SHA256,source.as_bytes())));
+    let mut q=c.prepare("SELECT id,name,revision,objects_json FROM obsidian_site_plans ORDER BY id")?;
+    let rows=q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let title:String=name.trim().chars().filter(|ch|!ch.is_control()).take(100).collect();
+    let title=if title.is_empty(){"Яндекс".to_string()}else{title};
+    let mut changes=vec![];
+    let mut location=detach.then(String::new);
+    for (id,plan,revision,raw) in rows{
+        let mut objects:Vec<SiteObject>=serde_json::from_str(&raw)?;
+        let old=objects.clone();
+        let managed=|o:&SiteObject|o.kind=="device"&&o.device==source&&o.id==marker;
+        if let Some(t)=target{
+            if t.plan==id{
+                if revision!=t.revision{anyhow::bail!("plan changed")}
+                let r=objects.iter().find(|o|o.kind=="room"&&o.id==t.room).cloned().ok_or_else(||anyhow::anyhow!("room missing"))?;
+                location=Some(r.name.clone());
+                if objects.iter().any(|o|o.device==source&&!managed(o)){anyhow::bail!("manual marker already exists")}
+                if !objects.iter().any(|o|managed(o)&&o.room==r.id){
+                    objects.retain(|o|!managed(o));
+                    let angle=r.angle.to_radians();
+                    let mut point=None;
+                    for i in 0..32{
+                        let dx=r.w*(0.2+0.2*((i%4) as f64));
+                        let dy=r.h*(0.24+0.1*((i/4%8) as f64));
+                        let x=r.x+dx*angle.cos()-dy*angle.sin();
+                        let y=r.y+dx*angle.sin()+dy*angle.cos();
+                        if !objects.iter().any(|o|matches!(o.kind.as_str(),"device"|"camera")&&(o.x-x).abs()<135.&&(o.y-y).abs()<36.){point=Some((x,y));break}
+                    }
+                    let (x,y)=point.ok_or_else(||anyhow::anyhow!("no free marker position"))?;
+                    objects.push(SiteObject{id:marker.clone(),kind:"device".into(),name:title.clone(),x,y,w:100.,h:50.,angle:0.,fov:90.,range:100.,device:source.into(),room:r.id});
+                }
+            }else{objects.retain(|o|!managed(o));}
+        }
+        for o in objects.iter_mut().filter(|o|managed(o)){o.name=title.clone();}
+        if old!=objects{changes.push(SiteSave{id:Some(id),revision,name:plan,objects});}
+    }
+    if target.is_some()&&location.is_none(){anyhow::bail!("plan missing")}
+    for change in changes{site_store(c,&change).map_err(|_|anyhow::anyhow!("plan update failed"))?;}
+    Ok(location)
+}

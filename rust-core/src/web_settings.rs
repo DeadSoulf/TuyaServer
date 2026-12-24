@@ -269,7 +269,7 @@ async fn revoke_mobile(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)
 #[path="web_settings_personal.rs"] mod personal;
 #[path="web_settings_site.rs"] mod site;
 pub(in crate::http) use personal::{PersonalSave,saved_tariff,personal_read,personal_write};
-pub(in crate::http) use site::{SiteSave,SiteDelete,mobile_plans,mobile_plan,site_write,site_delete};
+pub(in crate::http) use site::{Placement,place_cloud,SiteSave,SiteDelete,mobile_plans,mobile_plan,site_write,site_delete};
 use personal::{personal_get,personal_save};
 use site::{site_list,site_get,site_save,site_remove};
 

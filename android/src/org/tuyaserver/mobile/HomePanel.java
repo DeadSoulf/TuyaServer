@@ -281,7 +281,7 @@ final class HomePanel{
   if(a.owner&&id.startsWith("yandex:"))c.addView(a.button("Управление через Яндекс",()->a.yandexDeviceControl(id.substring(7),name)));
   LinearLayout actions=new LinearLayout(a);
   if(!id.startsWith("esphome:"))actions.addView(a.button(a.favorite(id)?"★ Убрать":"☆ В избранное",()->a.changeFavorite(id)),new LinearLayout.LayoutParams(0,dp(48),1));
-  if(a.admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:"))&&a.preferences!=null&&a.preferences.optBoolean("writable"))actions.addView(a.button("Настройки",()->a.editors.label(d)),new LinearLayout.LayoutParams(0,dp(48),1));
+  if(a.admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:")||id.startsWith("yandex:"))&&a.preferences!=null&&a.preferences.optBoolean("writable"))actions.addView(a.button("Настройки",()->a.editors.label(d)),new LinearLayout.LayoutParams(0,dp(48),1));
   if(actions.getChildCount()>0)c.addView(actions);
  }
  static final class Power extends View{

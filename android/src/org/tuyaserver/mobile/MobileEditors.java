@@ -48,8 +48,46 @@ final class MobileEditors {
   if(!selected.isEmpty()&&!vals.contains(selected)){vals.add(selected);names.add("Недоступное устройство");}
   return f.choose(title,names.toArray(new String[0]),vals.toArray(new String[0]),selected);
  }
+ void cloudLabel(JSONObject d){
+  if(!a.admin()||!ready())return;
+  final Api client=a.api;final String token=a.token;
+  ArrayList<String> labels=new ArrayList<>(),keys=new ArrayList<>();
+  ArrayList<JSONObject> targets=new ArrayList<>();
+  labels.add("Оставить расположение");keys.add("keep");targets.add(null);
+  labels.add("Снять с плана и вернуть комнату Яндекса");keys.add("reset");targets.add(json("plan",0,"revision",0,"room",""));
+  a.request(()->{
+   JSONArray plans=arr(client.get("/site-plans",token),"plans");
+   for(int i=0;i<plans.length();i++){
+    long pid=at(plans,i).optLong("id");if(pid<=0)continue;
+    JSONObject plan=client.get("/site-plans/"+pid,token);
+    JSONArray objects=arr(plan,"objects");
+    for(int j=0;j<objects.length();j++){
+     JSONObject r=at(objects,j);if(!"room".equals(r.optString("kind")))continue;
+     labels.add(plan.optString("name")+" · "+r.optString("name"));keys.add(pid+"/"+r.optString("id"));
+     targets.add(json("plan",pid,"revision",plan.getLong("revision"),"room",r.getString("id")));
+    }
+   }
+  },()->{
+   if(!ready()||!a.admin()||client!=a.api||!token.equals(a.token))return;
+   Form f=new Form();
+   f.note("Яндекс · "+d.optString("original_name",d.optString("name"))+" · "+d.optString("original_room"));
+   EditText name=f.text("Название в TuyaServer",d.optString("local_alias"));
+   name.setHint("Оригинальное имя");
+   f.note("Сейчас · "+d.optString("location","—"));
+   Spinner room=f.choose("План и помещение",labels.toArray(new String[0]),keys.toArray(new String[0]),"keep");
+   f.note("Выбор комнаты разместит устройство на плане. В Яндексе ничего не изменится.");
+   f.show("Настройка устройства Яндекса",()->{
+    if(!a.admin()||client!=a.api||!token.equals(a.token))return;
+    int index=room.getSelectedItemPosition();
+    JSONObject body=json("source",d.getString("id"),"alias",str(name),"location",d.optString("local_location"));
+    if(index>0)body.put("placement",targets.get(index));
+    write("/device-label",body);
+   });
+  },false);
+ }
  void label(JSONObject d){
   if(!ready())return;
+  if(d.optString("id").startsWith("yandex:")){cloudLabel(d);return;}
   final Api client=a.api;final String token=a.token;final LinkedHashSet<String> rooms=new LinkedHashSet<>();
   a.request(()->{
    JSONArray plans=arr(client.get("/site-plans",token),"plans");

@@ -63,7 +63,7 @@ struct Ack{event_id:Option<i64>}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Zone{timezone:String}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]location:String}
+pub(in crate::http) struct Label{source:String,#[serde(default)]alias:String,#[serde(default)]location:String,#[serde(default)]placement:Option<super::settings::Placement>}
 async fn mutate(app:Shared,h:HeaderMap,f:impl FnOnce(&Connection)->Result<Value>+Send+'static)->ApiResult{
     work(app,move|app,db|{
         admin(app,db.connection(),&h)?;
@@ -115,13 +115,21 @@ change!(alert_toggle,Toggle,b,|c,b:Toggle|a::alert_change(c,"toggle",Some(b.rule
 change!(alert_remove,AlertId,b,|c,b:AlertId|a::alert_change(c,"remove",Some(b.rule_id),None));
 change!(alert_ack,Ack,b,|c,b:Ack|a::alert_change(c,"ack",b.event_id,None));
 change!(timezone_save,Zone,b,|c,b:Zone|a::timezone_save(c,&b.timezone,now()));
-pub(in crate::http) fn label_write(c:&Connection,b:Label)->Result<Value>{
+pub(in crate::http) fn label_write(app:&App,c:&Connection,u:&crate::auth::PublicAccount,mut b:Label)->Result<Value>{
     if b.alias.chars().count()>100||b.location.chars().count()>100||b.source.len()>300||b.alias.chars().chain(b.location.chars()).any(char::is_control){anyhow::bail!("invalid label")}
-    if !mobile::known_local(c,&b.source)?{anyhow::bail!("unknown source")}
+    if b.source.starts_with("yandex:"){
+        if !mobile::source_valid(&b.source)||u.role!="admin"{anyhow::bail!("invalid cloud source")}
+        let cloud=mobile::cloud(app,c,&u.username).ok_or_else(||anyhow::anyhow!("cloud unavailable"))?;
+        let device=cloud["devices"].as_array().and_then(|a|a.iter().find(|v|v["id"]==b.source)).ok_or_else(||anyhow::anyhow!("unknown cloud source"))?;
+        let name=if b.alias.trim().is_empty(){device["original_name"].as_str().unwrap_or("")}else{b.alias.trim()};
+        if let Some(room)=super::settings::place_cloud(c,&b.source,name,b.placement.as_ref())?{b.location=room;}
+    }else if b.placement.is_some()||!mobile::known_local(c,&b.source)?{anyhow::bail!("unknown source")}
     if b.alias.trim().is_empty()&&b.location.trim().is_empty(){c.execute("DELETE FROM device_labels WHERE source=?1",[&b.source])?;}else{c.execute("INSERT INTO device_labels(source,alias,location) VALUES(?1,?2,?3) ON CONFLICT(source) DO UPDATE SET alias=excluded.alias,location=excluded.location",rusqlite::params![b.source,b.alias.trim(),b.location.trim()])?;}
     Ok(json!({"ok":true,"source":b.source,"alias":b.alias.trim(),"location":b.location.trim()}))
 }
-change!(label_save,Label,b,label_write);
+async fn label_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Label>)->ApiResult{
+    super::settings::mutate(app,h,true,move|a,c,u|Ok(Json(label_write(a,c,u,b).map_err(invalid)?))).await
+}
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct SmartCode{user_code:String}
 fn smart_owner(app:&App,db:&Connection,h:&HeaderMap)->std::result::Result<String,ApiError>{

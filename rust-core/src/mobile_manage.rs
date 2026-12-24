@@ -119,7 +119,7 @@ change!(order_save,w::Order,true,w::order_write);
 async fn prefs_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<w::PersonalSave>)->ApiResult{mutate_with_guard(app,h,false,1,move|a,c,u|w::personal_write(a,c,u,b)).await}
 change!(site_save,w::SiteSave,true,w::site_write);
 change!(site_remove,w::SiteDelete,true,|_,c,_,b|w::site_delete(c,b));
-async fn label(State(app):State<Shared>,h:HeaderMap,Json(b):Json<admin::Label>)->ApiResult{mutate_with_guard(app,h,true,2,move|_,c,_|Ok(Json(admin::label_write(c,b).map_err(invalid)?))).await}
+async fn label(State(app):State<Shared>,h:HeaderMap,Json(b):Json<admin::Label>)->ApiResult{mutate_with_guard(app,h,true,2,move|a,c,u|Ok(Json(admin::label_write(a,c,u,b).map_err(invalid)?))).await}
 change!(alert_save,a::Rule,true,|app,c,_,b|Ok(Json(a::alert_save(c,b,&admin::metrics(app,c).map_err(internal)?).map_err(invalid)?)));
 change!(alert_toggle,Toggle,true,|_,c,_,b:Toggle|Ok(Json(a::alert_change(c,"toggle",Some(b.rule_id),Some(b.enabled)).map_err(invalid)?)));
 change!(alert_remove,Id,true,|_,c,_,b:Id|Ok(Json(a::alert_change(c,"remove",Some(b.rule_id),None).map_err(invalid)?)));

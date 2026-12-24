@@ -91,7 +91,26 @@ public final class MainActivity extends Activity {
   },false);
  }
 
- // Uses the existing unlocked session, never persists a token or polls after onStop.
+ // Foreground catch-up is independent of the optional Android background job.
+ private int permissionGeneration=-1;
+ private void toggleAlerts(){
+  if(!visible||!admin()||token==null)return;
+  if(AlertJob.enabled(this)){AlertJob.disable(this);render();return;}
+  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+   permissionGeneration=generation;
+   requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},AlertJob.PERMISSION);
+   return;
+  }
+  AlertJob.enable(this);render();
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
+  super.onRequestPermissionsResult(code,permissions,grants);
+  if(code!=AlertJob.PERMISSION||permissionGeneration!=generation||token==null||!admin())return;
+  permissionGeneration=-1;
+  if(grants.length==1&&grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)AlertJob.enable(this);
+  else Toast.makeText(this,"Уведомления отключены в Android",Toast.LENGTH_SHORT).show();
+  if(tab==SETTINGS)render();
+ }
  final Runnable alertPoll=new Runnable(){public void run(){
   if(visible&&token!=null&&admin()&&!busy&&!alertPolling){
    final int g=generation;final Api client=api;final String t=token;alertPolling=true;
@@ -237,7 +256,7 @@ public final class MainActivity extends Activity {
  @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
  @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();closeAccountDialog();unlockMethods.cancel();}
- @Override protected void onDestroy(){closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();authExecutor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){AlertJob.disable(this);closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();authExecutor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
  LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -280,8 +299,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   final long queued=android.os.SystemClock.elapsedRealtime();
@@ -439,7 +458,7 @@ public final class MainActivity extends Activity {
    else if(selected==EVENTS)out[4]=optional(a,t,"/events",err);
    else if(selected==DIAGNOSTICS)out[4]=optional(a,t,"/diagnostics",err);
    else if(selected==SETTINGS)out[4]=a.get("/auth/session",t);
-   if(selected==OVERVIEW||selected==SETTINGS||selected==ENERGY||selected==DEVICES||selected==FAVORITES||selected==HOME){
+   if(selected==OVERVIEW||selected==SETTINGS||selected==ENERGY||selected==DEVICES||selected==FAVORITES||selected==HOME||selected==YANDEX){
     try{out[5]=a.get("/personal-preferences",t);}catch(Api.Failure e){if(e.status!=404&&e.status!=501)throw e;}
    }
    if(selected==AUTOMATION&&out[4]!=null&&out[4].optBoolean("writable"))out[6]=a.get("/automation/catalog",t);
@@ -667,7 +686,7 @@ public final class MainActivity extends Activity {
   if(relay instanceof Boolean){boolean current=(Boolean)relay;caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(fresh&&online&&actions!=null&&actions.optBoolean("switch"))c.addView(button(current?"Выключить…":"Включить…",()->confirmSwitch(id,d.optString("name"),current)));else caption(c,!mobileControl?"Мобильное управление отключено или нет прав":!online?"Устройство недоступно или показания устарели":"Управление не разрешено для этого устройства");}
   LinearLayout row=new LinearLayout(this);
   if(!id.startsWith("esphome:"))row.addView(button(favorite(id)?"★":"☆",()->changeFavorite(id)),new LinearLayout.LayoutParams(dp(58),dp(48)));
-  if(admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:"))&&preferences!=null&&preferences.optBoolean("writable"))row.addView(button("✎",()->editors.label(d)),new LinearLayout.LayoutParams(dp(48),dp(48)));
+  if(admin()&&(id.startsWith("wifi:")||id.startsWith("zigbee:")||id.startsWith("yandex:"))&&preferences!=null&&preferences.optBoolean("writable"))row.addView(button("✎",()->editors.label(d)),new LinearLayout.LayoutParams(dp(48),dp(48)));
   row.addView(button("Подробнее",()->showDevice(d)),new LinearLayout.LayoutParams(0,dp(48),1));c.addView(row);
  }
  void openDeviceHistory(JSONObject d){
@@ -1414,6 +1433,10 @@ JSONObject modules=obj(extra,"subsystems");for(String k:new String[]{"wifi","zig
    }
    case 4:{
     LinearLayout c=card("Приложение");metric(c,"Версия",AppUpdate.VERSION);
+    if(admin()){
+     c.addView(button(AlertJob.enabled(this)?"Отключить фоновые уведомления":"Включить фоновые уведомления",this::toggleAlerts));
+     caption(c,"Android проверяет число непрочитанных уведомлений примерно раз в 15 минут или реже, пока приложение свёрнуто. Блокировка, выход и завершение приложения отключают проверку.");
+    }
     c.addView(settingsButton("Проверить обновление приложения",android.R.drawable.ic_menu_more,()->checkUpdate(true)));
     break;
    }

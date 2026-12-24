@@ -44,7 +44,10 @@ pub(crate) fn enqueue(c:&Connection,r:Request,now:i64)->Result<Value>{
     if c.query_row("SELECT count(*) FROM event_work_queue",[],|row|row.get::<_,i64>(0))?>=MAX_LEDGER{bail!("queue ledger full")}
     if c.query_row("SELECT count(*) FROM event_work_queue WHERE state='pending'",[],|row|row.get::<_,i64>(0))?>=MAX_PENDING{bail!("pending queue full")}
     let snap=snapshot(c,r.scenario_id)?.ok_or_else(||anyhow::anyhow!("scenario missing"))?;
-    c.execute("INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')",params![r.request_id,r.scenario_id,r.button as i64,r.event,snap,now])?;
+    // RAISE(IGNORE) leaves last_insert_rowid() pointing to unrelated work.
+    if c.execute("INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')",params![r.request_id,r.scenario_id,r.button as i64,r.event,snap,now])?!=1{
+        bail!("queue insertion was not recorded")
+    }
     Ok(json!({"id":c.last_insert_rowid(),"state":"pending","reused":false,"commands_sent":0}))
 }
 pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
@@ -61,11 +64,19 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
         }else if snapshot(&tx,*scenario)?.as_ref()!=Some(snap){
             ("rejected",json!({"reason":"scenario_changed","commands_sent":0}))
         }else{
-            // A validation or SQLite failure rolls back this whole batch.
+            // Invalid events are rejected. Storage failures abort the entire batch.
+            // Check a fresh audit id, even for two equal events in the same second.
+            let previous:i64=tx.query_row("SELECT COALESCE(MAX(id),0) FROM scenario_tests",[],|r|r.get(0))?;
             // Do not mistake a database failure for a committed result.
             let result=crate::automation::simulate(&tx,*scenario,*button as u64,event,now);
             match result{
-                Ok(v)=>("done",v),
+                Ok(v)=>{
+                    let recorded:bool=tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM scenario_tests WHERE id>?1 AND scenario_id=?2 AND ts=?3 AND result_json=?4)",
+                        params![previous,scenario,now,v.to_string()],|r|r.get(0))?;
+                    if !recorded{bail!("simulation log was not recorded")}
+                    ("done",v)
+                },
                 Err(e)=>{if e.downcast_ref::<rusqlite::Error>().is_some(){return Err(e)}
                     ("rejected",json!({"reason":"invalid_simulation","commands_sent":0}))}
             }
@@ -76,6 +87,13 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
         if tx.execute("UPDATE event_work_queue SET state=?2,finished=?3,result_json=?4 WHERE id=?1 AND state='pending'",params![id,state,now,result.to_string()])?!=1{
             bail!("queue completion was not recorded")
         }
+    }
+    // An AFTER trigger may undo a transition despite a successful row count.
+    for (id,_,_,_,_,_) in &pending{
+        let finished:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND state IN ('done','rejected') AND finished=?2)",
+            params![id,now],|r|r.get(0))?;
+        if !finished{bail!("queue completion did not persist")}
     }
     tx.commit()?;Ok(pending.len())
 }
@@ -138,6 +156,32 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
         assert_eq!(listing(&tx).unwrap()["pending"],100);
         assert_eq!(tx.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         tx.commit().unwrap();
+    }
+    #[test]fn suppressed_enqueue_does_not_return_another_requests_id(){
+        let c=Connection::open_in_memory().unwrap();fixture(&c);
+        let first=enqueue(&c,request(1),100).unwrap();
+        c.execute_batch("CREATE TRIGGER ignored BEFORE INSERT ON event_work_queue BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        assert!(enqueue(&c,request(2),100).is_err());
+        assert_eq!(listing(&c).unwrap()["pending"],1);
+        c.execute_batch("DROP TRIGGER ignored").unwrap();
+        assert_ne!(enqueue(&c,request(2),100).unwrap()["id"],first["id"]);
+    }
+    #[test]fn lost_audit_or_reopened_completion_cannot_commit_partial_work(){
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);
+        for n in 1..=2{enqueue(&c,request(n),100).unwrap();}
+        for trigger in [
+            "CREATE TRIGGER fault BEFORE INSERT ON scenario_tests WHEN EXISTS(SELECT 1 FROM scenario_tests) BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.state='done' BEGIN UPDATE event_work_queue SET state='pending' WHERE id=NEW.id; END",
+        ]{
+            c.execute_batch(trigger).unwrap();
+            assert!(drain(&mut c,101).is_err());
+            assert_eq!(listing(&c).unwrap()["pending"],2);
+            assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+            c.execute_batch("DROP TRIGGER fault").unwrap();
+        }
+        assert_eq!(drain(&mut c,101).unwrap(),2);
+        assert_eq!(drain(&mut c,102).unwrap(),0);
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),2);
     }
     #[test]fn suppressed_completion_rolls_back_whole_batch(){
         let mut c=Connection::open_in_memory().unwrap();fixture(&c);

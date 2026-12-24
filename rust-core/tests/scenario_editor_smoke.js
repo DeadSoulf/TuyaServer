@@ -22,4 +22,18 @@ nodes.previewSave.onclick();assert.equal(calls.length,1);assert.equal(calls[0][0
 actions[0].target='missing';assert.equal(calls[0][1].actions[0].target,'b');
 nodes.previewSave.onclick();assert.equal(calls.length,1);assert.notEqual(nodes.previewMessage.textContent,'');
 ctx.isAdmin=()=>false;nodes.previewSave.onclick();assert.equal(calls.length,1);
+ctx.previewEdit=42;ctx.copyDraftButton={};nodes.previewCancel={};nodes.previewName.focus=nodes.previewName.select=()=>{};
+ctx.previewCopyDraft();assert.equal(ctx.previewEdit,42);
+ctx.isAdmin=()=>true;ctx.previewBusy=true;ctx.previewCopyDraft();assert.equal(ctx.previewEdit,42);
+ctx.previewBusy=false;nodes.previewName.value='а'.repeat(100);actions[0].target='b';
+ctx.previewCopyDraft();assert.equal(ctx.previewEdit,null);assert.equal(calls.length,1);
+assert.equal(nodes.previewName.value.length,100);assert.match(nodes.previewName.value,/^Копия/);
+nodes.previewSave.onclick();assert.equal(calls.length,2);assert.equal(calls[1][1].scenario_id,null);
+assert.equal(calls[1][1].actions[0].target,'b');
+vm.runInContext(segment('function accessMatches(','const accessFilter='),ctx);
+const draft=new Map([['camera:1','view'],['relay','control']]),prior={'camera:1':'view','other':'view'};
+for(const [k,expected] of Object.entries({all:['camera:1','relay','other'],camera:['camera:1'],assigned:['camera:1','relay'],hidden:['other'],control:['relay'],changed:['relay','other']})){
+ assert.deepEqual(['camera:1','relay','other'].filter(x=>ctx.accessMatches(k,x,draft,prior)),expected);
+}
+console.log('ACCESS AND DRAFT PASS: filtered permissions, removals, safe draft copy without source ID');
 console.log('SCENARIO EDITOR PASS: bounded catalog validation, duplicate target, ordered actions, immutable save payload, admin guard');

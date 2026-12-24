@@ -775,7 +775,25 @@ async function loadUsers(){
 }
 $('usersRefresh').onclick=()=>void loadUsers();
 let familyAccess=null,familyDraft=new Map(),familyAccessBusy=false,familyAccessEpoch=0;
+function accessMatches(mode,source,draft,original){
+ const level=draft.get(source);
+ switch(mode){
+  case 'camera':return source.startsWith('camera:');
+  case 'assigned':return !!level;
+  case 'hidden':return !level;
+  case 'control':return level==='control';
+  case 'changed':return (original[source]||'')!==(level||'');
+  default:return true;
+ }
+}
+const accessFilter=el('select'),accessSummary=el('p',undefined,'subtle');
+accessFilter.setAttribute('aria-label','Фильтр прав доступа');
+for(const [v,t] of [['all','Все устройства'],['camera','Камеры'],['assigned','С доступом'],['hidden','Без доступа'],['control','С управлением'],['changed','Изменённые права']])energyOption(accessFilter,v,t);
+accessFilter.onchange=renderFamilyAccess;
+accessSummary.setAttribute('role','status');
+$('familyAccessRows').before(accessFilter,accessSummary);
 async function openFamilyAccess(username){
+ accessFilter.value='all';accessSummary.textContent='';
  const req=++familyAccessEpoch;familyAccess=null;familyDraft=new Map();$('familyAccessRows').replaceChildren();$('familyAccessEditor').hidden=false;$('familyAccessTitle').textContent='Доступ: '+username;$('familyAccessMessage').textContent='Загрузка…';$('familyAccessSave').disabled=true;
  try{const d=await api('family-access?'+new URLSearchParams({username}));if(req!==familyAccessEpoch||!isAdmin())return;familyAccess=d;familyDraft=new Map(Object.entries(d.grants));$('familyAccessSearch').value='';renderFamilyAccess();$('familyAccessMessage').textContent='Назначенные права с сервера. Изменения применяются только после сохранения.';$('familyAccessSave').disabled=false;$('familyAccessEditor').scrollIntoView({block:'start'})}catch(e){if(req===familyAccessEpoch)$('familyAccessMessage').textContent='Не удалось загрузить права: '+e.message;}
 }
@@ -783,7 +801,12 @@ function renderFamilyAccess(){
  const area=$('familyAccessRows');area.replaceChildren();if(!familyAccess)return;
  const q=$('familyAccessSearch').value.trim().toLowerCase(),groups=new Map();
  const items=[...familyAccess.devices,...Object.keys(familyAccess.grants).filter(s=>!familyAccess.devices.some(d=>d.source===s)).map(source=>({source,name:'Недоступное устройство',location:'Не в текущем списке',switch_available:false}))];
- for(const d of items){if(q&&!((d.name+' '+d.location).toLowerCase().includes(q)))continue;const loc=d.location||'Без помещения';if(!groups.has(loc))groups.set(loc,[]);groups.get(loc).push(d)}
+ const matches=items.filter(d=>accessMatches(accessFilter.value,d.source,familyDraft,familyAccess.grants)&&(!q||[d.name,d.location,d.source].join(' ').toLowerCase().includes(q)));
+ const summary=()=>{const changed=items.filter(d=>accessMatches('changed',d.source,familyDraft,familyAccess.grants)).length;
+ accessSummary.textContent='Показано '+matches.length+' из '+items.length+' · С доступом '+familyDraft.size+' · Изменений '+changed+'. Групповые кнопки действуют только на показанные строки помещения.';};
+ summary();
+ area.onchange=()=>{if(['all','camera'].includes(accessFilter.value))summary();else renderFamilyAccess()};
+ for(const d of matches){const loc=d.location||'Без помещения';if(!groups.has(loc))groups.set(loc,[]);groups.get(loc).push(d)}
  for(const [loc,devices] of groups){const section=el('div',undefined,'family-room');section.append(el('strong',loc));const actions=el('div',undefined,'dialog-actions');
  button(actions,'Просмотр всем',async()=>{for(const d of devices)familyDraft.set(d.source,'view');renderFamilyAccess()});button(actions,'Скрыть все',async()=>{for(const d of devices)familyDraft.delete(d.source);renderFamilyAccess()});section.append(actions);
  for(const d of devices){const row=el('div',undefined,'family-device'),sel=el('select');sel.setAttribute('aria-label','Доступ: '+d.name);for(const [value,label] of [['','Нет доступа'],['view','Просмотр'],['control','Управление']]){if(value==='control'&&(d.source.startsWith('camera:')||familyAccess.role!=='operator'||!d.switch_available&&familyDraft.get(d.source)!=='control'))continue;energyOption(sel,value,label)}sel.value=familyDraft.get(d.source)||'';if(!sel.value&&familyDraft.get(d.source)==='control'){familyDraft.set(d.source,'view');sel.value='view'}sel.onchange=()=>{if(sel.value)familyDraft.set(d.source,sel.value);else familyDraft.delete(d.source)};row.append(el('span',d.name),sel);section.append(row)}area.append(section)}
@@ -1071,7 +1094,7 @@ function openInventoryDetail(d){if(d.type==='zigbee')openZigbee(d.raw);else if(d
 function detailSettings(target,d){
  target.replaceChildren();if(!isAdmin())return;
  const latest=()=>currentDevice(d);
- button(target,'Имя и расположение',async()=>{const x=latest();openLabel(x.raw,x.type)});
+ if(d.type!=='yandex'||d.raw.visible===true)button(target,'Имя и расположение',async()=>{const x=latest();openLabel(x.raw,x.type)});
  if(d.type!=='yandex'||d.raw.visible===true)button(target,'Параметры карточки',async()=>openCardPreferences(latest()));
  if(d.type==='gateway')button(target,'Найти дочерние устройства',async()=>{const status=$('detailMessage');status.textContent='Запрашиваем шлюз…';try{const r=await api('zigbee/'+encodeURIComponent(d.raw.id)+'/scan',{});status.textContent='Найдено '+r.found+'; онлайн '+r.online;await loadZigbee();await loadDevices()}catch(e){status.textContent=e.message}});
 }
@@ -1739,11 +1762,28 @@ function previewValidateDraft(name,trigger,actions,catalog){
  }
  return '';
 }
+function previewCopyDraft(){
+ if(previewBusy||previewEdit==null||!isAdmin())return;
+ const field=$('previewName');
+ field.value=Array.from('Копия · '+field.value.trim()).slice(0,100).join('');
+ previewEdit=null;copyDraftButton.hidden=true;
+ $('previewSave').textContent='Сохранить сценарий';
+ $('previewCancel').hidden=false;
+ $('previewMessage').textContent='Новый черновик. Измените название или действия и сохраните копию.';
+ field.focus();field.select();
+}
 function previewMoveAction(actions,index,delta){
  const next=index+delta;if(!Number.isInteger(index)||![-1,1].includes(delta)||index<0||index>=actions.length||next<0||next>=actions.length)return false;
  [actions[index],actions[next]]=[actions[next],actions[index]];return true;
 }
 function renderPreviewActions(){const area=$('previewActions');area.replaceChildren();for(const [i,a] of previewActions.entries()){const row=el('div',undefined,'preview-action'),target=el('select'),act=el('select');target.setAttribute('aria-label','Реле');act.setAttribute('aria-label','Действие');energyOption(target,'','Выберите реле');for(const t of previewCatalog.targets)energyOption(target,t.id,t.name);target.value=a.target;for(const [k,v] of Object.entries(previewCatalog.actions))energyOption(act,k,v);act.value=a.action;target.onchange=()=>{a.target=target.value;renderPreviewFlow()};act.onchange=()=>{a.action=act.value;renderPreviewFlow()};row.append(el('strong',String(i+1)),target,act);for(const [delta,label] of [[-1,'↑'],[1,'↓']]){const move=el('button',label);move.type='button';move.setAttribute('aria-label',delta<0?'Переместить действие '+(i+1)+' выше':'Переместить действие '+(i+1)+' ниже');move.disabled=i+delta<0||i+delta>=previewActions.length;move.onclick=()=>{if(!previewBusy&&previewMoveAction(previewActions,i,delta))renderPreviewActions()};row.append(move)}button(row,'Убрать',async()=>{if(!previewBusy){previewActions.splice(i,1);renderPreviewActions()}});area.append(row)}renderPreviewFlow()}
+const copyDraftButton=el('button','Создать копию');
+copyDraftButton.type='button';
+copyDraftButton.onclick=previewCopyDraft;
+$('previewCancel').after(copyDraftButton);
+const syncCopyDraft=()=>{copyDraftButton.hidden=previewEdit==null};
+syncCopyDraft();
+new MutationObserver(syncCopyDraft).observe($('previewCancel'),{attributes:true,attributeFilter:['hidden']});
 function resetPreview(){previewEdit=null;$('previewName').value='';$('previewEvent').value='click';previewActions=[];$('previewSave').textContent='Сохранить сценарий';$('previewCancel').hidden=true;renderPreviewActions()}
 function previewName(id,kind){return previewCatalog[kind].find(x=>x.id===id)?.name||'Недоступное устройство'}
 function renderPreview(){const area=$('previewList'),log=$('previewLog');area.replaceChildren();log.replaceChildren();for(const s of previewData.scenarios){const box=el('div',undefined,'preview-card');box.append(el('strong',s.name),el('p',previewName(s.trigger.source,'sources')+' · кнопка '+s.trigger.button+' · '+(previewCatalog.events[s.trigger.event]||s.trigger.event)));for(const a of s.actions)box.append(el('p',previewName(a.target,'targets')+' — '+(previewCatalog.actions[a.action]||a.action)));const row=el('div',undefined,'preview-action');const b=el('select'),e=el('select');const src=previewCatalog.sources.find(x=>x.id===s.trigger.source);for(let i=1;i<=(src?.buttons||0);i++)energyOption(b,String(i),'Кнопка '+i);b.value=String(s.trigger.button);for(const [k,v] of Object.entries(previewCatalog.events))energyOption(e,k,v);e.value=s.trigger.event;row.append(b,e);button(row,'Имитировать событие',async()=>previewCall('test',{scenario_id:s.id,button:Number(b.value),event:e.value}));if(previewCatalog.queue_supported&&typeof crypto?.randomUUID==='function')button(row,'В очередь симуляций',async()=>queuePreview({scenario_id:s.id,button:Number(b.value),event:e.value}));button(row,'Изменить',async()=>{previewEdit=s.id;$('previewName').value=s.name;$('previewSource').value=s.trigger.source;previewButtons(s.trigger.button);$('previewEvent').value=s.trigger.event;previewActions=s.actions.map(x=>({...x}));$('previewSave').textContent='Сохранить изменения';$('previewCancel').hidden=false;renderPreviewActions();$('previewName').focus()});button(row,'Удалить',async()=>{if(confirm('Удалить черновик сценария?'))await previewCall('remove',{scenario_id:s.id})});box.append(row);area.append(box)}if(!previewData.scenarios.length)area.append(el('p','Нет сохранённых сценариев.'));for(const t of previewData.tests){const r=t.result,box=el('div',undefined,'preview-card');box.append(el('strong',t.name+' · '+outdoorFormat(t.ts)),el('p',r.source+' · кнопка '+r.button+' · '+r.event),el('p',r.matched?'Условие совпало — имитация':'Условие не совпало'));for(const a of r.planned)box.append(el('small',a.name+' — предполагается: '+a.label));box.append(el('p','Команд отправлено: 0','subtle'));log.append(box)}if(!previewData.tests.length)log.append(el('p','Нет тестов.'))}
@@ -1792,10 +1832,30 @@ $('previewSource').onchange=()=>previewButtons(1);$('previewButton').onchange=re
 $('previewSave').onclick=()=>{if(previewBusy||!isAdmin())return;const name=$('previewName').value.trim(),trigger={source:$('previewSource').value,button:Number($('previewButton').value),event:$('previewEvent').value},actions=previewActions.map(a=>({...a}));const error=previewValidateDraft(name,trigger,actions,previewCatalog);if(error){$('previewMessage').textContent=error;return}previewCall('save',{scenario_id:previewEdit,name,trigger,actions})};
 let labelEditing=null,labelBusy=false;
 function labelKey(r,type){return type==='zigbee'?'zigbee:'+r.gateway_id+'/'+r.cid:type==='yandex'?'yandex:'+r.id:'wifi:'+r.id}
-function openLabel(r,type){if(!isAdmin()||labelBusy)return;labelEditing={source:labelKey(r,type),type};$('labelOriginal').textContent='Исходное имя: '+(r.name||r.cid||r.id)+(r.room?' · '+r.room:'');$('labelAlias').value=r.local_alias||'';$('labelLocation').value=r.local_location||'';$('labelMessage').textContent='';const dl=$('labelLocations');dl.replaceChildren();for(const loc of [...new Set([...combinedInventory().map(x=>x.location),...yandexData.devices.map(x=>x.display_location||x.room)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))){const o=el('option');o.value=loc;dl.append(o)}$('labelDialog').showModal()}
+async function cloudRoomOptions(edit){
+ const box=el('label','План и помещение '),select=el('select');
+ box.id='cloudRoomBox';box.append(select);$('labelForm').insertBefore(box,$('labelForm').firstChild);
+ const add=(text,value)=>{const o=el('option',text);o.value=String(edit.targets.length);edit.targets.push(value);select.append(o)};
+ edit.targets=[];edit.select=select;
+ add('Оставить расположение',null);
+ add('Снять с плана и вернуть комнату Яндекса',{plan:0,revision:0,room:''});
+ const who=activeUser;
+ const current=()=>labelEditing===edit&&who===activeUser&&$('labelDialog').open;
+ select.onchange=()=>{if(current())$('labelLocation').disabled=select.selectedIndex>0};
+ try{
+  const list=await api('site-plans');if(!current())return;
+  for(const item of list.plans){
+   const plan=await api('site-plans/'+item.id);if(!current())return;
+   for(const room of plan.objects)if(room.kind==='room'){
+    add(plan.name+' · '+room.name,{plan:plan.id,revision:plan.revision,room:room.id});
+   }
+  }
+ }catch(e){if(current())$('labelMessage').textContent='Не удалось загрузить все помещения. '+e.message}
+}
+function openLabel(r,type){if(!isAdmin()||labelBusy)return;$('cloudRoomBox')?.remove();$('labelLocation').disabled=false;labelEditing={source:labelKey(r,type),type};$('labelOriginal').textContent='Исходное имя: '+(r.name||r.cid||r.id)+(r.room?' · '+r.room:'');$('labelAlias').value=r.local_alias||'';$('labelLocation').value=r.local_location||'';$('labelMessage').textContent='';const dl=$('labelLocations');dl.replaceChildren();for(const loc of [...new Set([...combinedInventory().map(x=>x.location),...yandexData.devices.map(x=>x.display_location||x.room)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))){const o=el('option');o.value=loc;dl.append(o)}$('labelDialog').showModal();if(type==='yandex')cloudRoomOptions(labelEditing)}
 function applyLabel(result){for(const [items,type] of [[deviceData,'wifi'],[zigbeeData.gateways,'gateway'],[zigbeeData.nodes,'zigbee'],[yandexData.devices,'yandex']])for(const r of items)if(labelKey(r,type)===result.source){r.local_alias=result.alias;r.local_location=result.location;r.display_name=result.alias||r.name||(r.cid?'Узел '+r.cid:'');r.display_location=result.location||(type==='yandex'?r.room||'':'')}}
-$('closeLabel').onclick=()=>{if(!labelBusy)$('labelDialog').close()};$('labelReset').onclick=()=>{$('labelAlias').value='';$('labelLocation').value=''};$('labelDialog').addEventListener('cancel',e=>{if(labelBusy)e.preventDefault()});
-$('labelForm').onsubmit=async e=>{e.preventDefault();if(labelBusy||!labelEditing)return;labelBusy=true;$('labelSave').disabled=true;try{const r=await api('device-labels',{source:labelEditing.source,alias:$('labelAlias').value,location:$('labelLocation').value});applyLabel(r);$('labelDialog').close();if($('detailDialog').open)renderDetail();if($('zigbeeDialog').open){const n=zigbeeData.nodes.find(x=>x.gateway_id===zigbeeSelected?.did&&x.cid===zigbeeSelected?.cid);if(n)$('zigbeeTitle').textContent=n.display_name||n.name||'Узел '+n.cid}if($('yandexDeviceDialog').open&&r.source.startsWith('yandex:')){const n=yandexData.devices.find(x=>labelKey(x,'yandex')===r.source);if(n)$('yandexDeviceTitle').textContent=n.display_name||n.name}renderDevices();if(!$('zigbee').hidden)renderZigbee();if(!$('yandex').hidden)renderYandexSelection();}catch(e){$('labelMessage').textContent=e.message}finally{labelBusy=false;$('labelSave').disabled=false}};
+$('closeLabel').onclick=()=>{if(!labelBusy)$('labelDialog').close()};$('labelReset').onclick=()=>{if(labelEditing?.select){labelEditing.select.selectedIndex=1;labelEditing.select.onchange()}$('labelAlias').value='';$('labelLocation').value=''};$('labelDialog').addEventListener('cancel',e=>{if(labelBusy)e.preventDefault()});
+$('labelForm').onsubmit=async e=>{e.preventDefault();if(labelBusy||!labelEditing)return;labelBusy=true;$('labelSave').disabled=true;try{const r=await api('device-labels',{source:labelEditing.source,alias:$('labelAlias').value,location:$('labelLocation').value,placement:labelEditing.select?labelEditing.targets[labelEditing.select.selectedIndex]:undefined});applyLabel(r);$('labelDialog').close();if($('detailDialog').open)renderDetail();if($('zigbeeDialog').open){const n=zigbeeData.nodes.find(x=>x.gateway_id===zigbeeSelected?.did&&x.cid===zigbeeSelected?.cid);if(n)$('zigbeeTitle').textContent=n.display_name||n.name||'Узел '+n.cid}if($('yandexDeviceDialog').open&&r.source.startsWith('yandex:')){const n=yandexData.devices.find(x=>labelKey(x,'yandex')===r.source);if(n)$('yandexDeviceTitle').textContent=n.display_name||n.name}renderDevices();if(!$('zigbee').hidden)renderZigbee();if(!$('yandex').hidden)renderYandexSelection();}catch(e){$('labelMessage').textContent=e.message}finally{labelBusy=false;$('labelSave').disabled=false}};
 if(typeof matchMedia==='function'){const mobileFilters=matchMedia('(max-width:760px)');$('deviceFilterPanel').open=!mobileFilters.matches;mobileFilters.addEventListener?.('change',e=>{$('deviceFilterPanel').open=!e.matches})}
 const subtabState={energy:'Overview',alerts:'Conditions'};
 const ruleDrafts={};const ruleFields=['alertName','alertSource','alertMetric','alertOp','alertThreshold','alertHold','alertDaily'];

@@ -33,8 +33,8 @@ pub(crate) fn inventory_in(tx:&rusqlite::Connection,vault:&Vault,path:&Path,user
         let label:Option<(String,String)>=tx.query_row("SELECT alias,location FROM device_labels WHERE source=?1",[&source],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (alias,location)=label.unwrap_or_default();
         let bounded=|key:&str|row.get(key).and_then(Value::as_str).unwrap_or("").chars().take(128).collect::<String>();
-        let name=if alias.is_empty(){bounded("name")}else{alias};
-        let location=if location.is_empty(){bounded("room")}else{location};
+        let name=if alias.is_empty(){bounded("name")}else{alias.clone()};
+        let label_room=location.clone();let location=if location.is_empty(){bounded("room")}else{location.clone()};
         let mut metrics=Vec::new();
         if let Some(values)=row.get("values").and_then(Value::as_array){
             for v in values.iter().take(256){
@@ -48,7 +48,7 @@ pub(crate) fn inventory_in(tx:&rusqlite::Connection,vault:&Vault,path:&Path,user
         }
         let kind=if metrics.iter().any(|m|matches!(m["id"].as_str(),Some("temperature"|"humidity"))){"climate".into()}else{bounded("type")};
         let relay=row["functions"].as_array().into_iter().flatten().find(|f|f["kind"]=="capabilities"&&f["type"]=="devices.capabilities.on_off"&&f["state"]["instance"]=="on").and_then(|f|f["state"]["value"].as_bool());
-        devices.push(json!({"id":source,"name":name,"location":location,"kind":kind,"transport":"yandex","online":state(row,fresh),"fresh":fresh,"updated_at":value["checked_at"],"metrics":metrics,"relay":if fresh{relay}else{None},"actions":{"switch":false}}));
+        devices.push(json!({"id":source,"name":name,"local_alias":alias,"local_location":label_room,"original_name":bounded("name"),"original_room":bounded("room"),"location":location,"kind":kind,"transport":"yandex","online":state(row,fresh),"fresh":fresh,"updated_at":value["checked_at"],"metrics":metrics,"relay":if fresh{relay}else{None},"actions":{"switch":false}}));
     }
     Ok(json!({"devices":devices,"cloud_available":true,"cache_fresh":fresh,"checked_at":value.get("checked_at").and_then(Value::as_str).filter(|s|s.len()<=64),"migration_preview":true}))
 }
@@ -69,6 +69,12 @@ pub fn check(db:&Storage,vault:&Vault,path:&Path)->Result<Value>{
         let db=Storage::open(&path).unwrap();let vault=Vault::open(&k).unwrap();let got=inventory(&db,&vault,&cache,"guest").unwrap();
         assert_eq!(got["devices"].as_array().unwrap().len(),1);assert_eq!(got["devices"][0]["name"],"Alias");assert_eq!(got["devices"][0]["metrics"].as_array().unwrap().len(),1);assert_eq!(got["devices"][0]["fresh"],false);
         assert!(!got.to_string().contains("never expose"));assert!(!got.to_string().contains("Hidden"));
+        let mut updated=data.clone();updated["devices"][0]["name"]=json!("Changed");updated["devices"][0]["room"]=json!("Cloud");
+        fs::write(&cache,fernet::Fernet::new(key).unwrap().encrypt(&serde_json::to_vec(&updated).unwrap())).unwrap();
+        let refreshed=inventory(&db,&vault,&cache,"guest").unwrap();
+        assert_eq!(refreshed["devices"][0]["name"],"Alias");
+        assert_eq!(refreshed["devices"][0]["location"],"Room");
+        assert_eq!(refreshed["devices"][0]["original_room"],"Cloud");
         drop(db);drop(conn);fs::remove_dir_all(dir).unwrap();
     }
 }
