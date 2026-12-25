@@ -26,6 +26,12 @@ public final class TileTemperatureTest {
   check(!TileTemperature.measurementFresh(true,"yandex",-1));
   check(!TileTemperature.measurementFresh(false,"zigbee",0));
   check(TileTemperature.measurementFresh(true,"zigbee",null));
+  check(!TileTemperature.measurementFresh(true,"yandex",Double.NaN));
+  check(!TileTemperature.measurementFresh(true,"yandex",Double.POSITIVE_INFINITY));
+  check(!TileTemperature.measurementFresh(true,"yandex",1800.01));
+  check(!TileTemperature.measurementFresh(true,"yandex","0"));
+  check(!TileTemperature.measurementFresh(false,"yandex",0));
+  check(TileTemperature.measurementFresh(true,"yandex",0));
   System.out.println("TileTemperature PASS");
  }
 }

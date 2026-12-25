@@ -19,7 +19,10 @@ pub fn backup(source:&Path,dest:&Path)->Result<Value>{
     let result=(||->Result<Value>{
         let mut dst=rusqlite::Connection::open_with_flags(dest,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         {
-            let backup=rusqlite::backup::Backup::new(src.connection(),&mut dst)?;
+            // Pin one WAL snapshot across steps so concurrent commits cannot restart the copy.
+            let snapshot=src.connection().unchecked_transaction()?;
+            snapshot.query_row("SELECT count(*) FROM sqlite_schema",[],|row|row.get::<_,i64>(0))?;
+            let backup=rusqlite::backup::Backup::new(&snapshot,&mut dst)?;
             // Bound retries; abort if the live writer is excessively busy.
             let deadline=std::time::Instant::now()+Duration::from_secs(30);
             loop{

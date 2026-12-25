@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-23",
-  "source_base": "565fb0b3f6fb31c4ddf1266f03950ef05471d63d",
+  "observed_date": "2026-12-25",
+  "source_base": "f61b90aacadf297051b644d159489bc701ff374d",
   "production": {
-    "core": "1.1.66",
-    "noise": "1.1.66",
+    "core": "1.1.69",
+    "noise": "1.1.69",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "23.12: 1.1.61 sampling stopped at authorized update. New 1.1.62 sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
+    "soak": "25.12: 1.1.69 single sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
-    "published": "0.5.82",
+    "published": "0.5.85",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "0.5.80 (owner report), 0.5.82 pending confirmation"
+    "installed_version": "0.5.80 (owner report), 0.5.85 pending confirmation"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",

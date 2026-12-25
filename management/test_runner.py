@@ -26,7 +26,7 @@ class Test:
     network: bool = False
     allow_ci_skip: bool = False
 
-CORE_TESTS=frozenset({"verify_streams_api","camera_path","video_api","ptz_api","hikvision_api","device_order","github_update"})
+CORE_TESTS=frozenset({"verify_streams_api","camera_path","video_api","ptz_api","hikvision_api","device_order","github_update","backup_wal"})
 
 def catalogue(binary):
     required={"update_ui_smoke","map_fit_smoke","web_connection_smoke","device_artwork_smoke",
@@ -51,6 +51,7 @@ def catalogue(binary):
         Test("github_update", (py, TESTS+"github_update_smoke.py", core), 120),
         Test("unified_update", (py, "deploy/test-unified-update.py"), 60),
         Test("backup_control", ("bash", "deploy/test-backup.sh")),
+        Test("backup_wal", (py, "deploy/test-backup-wal.py", core)),
         Test("backup_daily", (py, "deploy/test-daily-backup.py")),
         Test("backup_encrypted", (py, "deploy/test-encrypted-backup.py"), 120),
     ]
