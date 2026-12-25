@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "observed_date": "2026-12-25",
-  "source_base": "f61b90aacadf297051b644d159489bc701ff374d",
+  "source_base": "e9d55fea614169382ca144dfee0da5aa57efc417",
   "production": {
-    "core": "1.1.69",
-    "noise": "1.1.69",
+    "core": "1.1.70",
+    "noise": "1.1.70",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "25.12: 1.1.69 single sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
+    "soak": "25.12: 1.1.70 monitoring started, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
     "published": "0.5.85",
