@@ -77,7 +77,8 @@ async function editorSmoke(){
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
  assert(site.mount('overview'));assert.equal($('sitemap').parentNode,$('overviewPlanMount'));assert(!$('overviewPlanMount').hidden&&!$('sitemap').hidden);await site.open();
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
- assert(hasText($('siteWorld'),'23,5 °C · 48 %'));
+ assert(hasText($('siteWorld'),'23,5 °C'));
+ const temperature=$('siteWorld').children.find(n=>n.textContent==='23,5 °C');assert.equal(temperature.attrs.x,100);assert.equal(temperature.attrs.y,100);assert.equal(temperature.attrs.opacity,.45);assert(!hasText($('siteWorld'),'Термометр'));
  assert.equal(writes,0);
  assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert($('overviewPlanMount').hidden);await site.open();
  assert(!$('siteNew').hidden&&!$('siteAdd').hidden);
