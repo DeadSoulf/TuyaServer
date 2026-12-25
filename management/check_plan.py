@@ -18,7 +18,11 @@ assert config["agents"]["enabled"] is True
 assert config["agents"]["max_concurrent_threads_per_session"]==3
 data=json.loads((ROOT/"management/TASKS.json").read_text(encoding="utf-8"))
 assert data["schema_version"]==1
-tasks=data["tasks"]
+active=data["tasks"]
+closed=data.get("closed_tasks",[])
+assert all(t["status"]=="accepted" for t in closed)
+assert all(t["status"]!="accepted" for t in active)
+tasks=active+closed
 ids={t["id"]:t for t in tasks}
 assert len(ids)==len(tasks)
 assert set(f"TS-{i:02d}" for i in range(1,37))<=set(ids)
@@ -40,4 +44,4 @@ for i in ids:visit(i)
 state=json.loads((ROOT/"management/STATUS.json").read_text(encoding="utf-8"))
 assert state["schema_version"]==1
 assert state["agent_runtime"]["limit"]==config["agents"]["max_concurrent_threads_per_session"]
-print(f"PASS: {len(profiles)} Codex profiles, {len(tasks)} tasks, valid dependency DAG, concurrency=3")
+print(f"PASS: {len(profiles)} Codex profiles, {len(active)} active tasks, {len(closed)} archived, valid dependency DAG, concurrency=3")

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -11,26 +11,6 @@
       "status": "installed",
       "depends_on": [],
       "evidence": "12.12: Core и Noise 1.1.32, SHA-256/Ed25519 Noise проверены ранее доверенным ключом, служба active, TCP 8181 доступен, файлы идентичности и список клиентов не изменились, Core PID и /api/health OK. Полный вход с телефона после обновления не проверен. 13.12: Core и Noise 1.1.45 установлены с проверкой подписей, ключи и список клиентов сохранены. 22.12: read-only production /api/health confirms Core 1.1.60, service and Noise active, ports 8080/8181 listening. Candidate 1.1.61: github_update and unified_update isolated fixtures PASS. Daily backup service failed (backup deadline exceeded); do not install without verified backup/rehearsal and owner confirmation. 22.12: Native CI 51006655360 success on x86_64/aarch64, signed v1.1.61 published at d7f58dc. Fresh manual backup and restore rehearsal 39 files PASS; installed updater staged 1.1.61 and pinned verify-web-release PASS. No install request; production remains 1.1.60 health OK, Core/Noise active. 23.12: Native run 51237027600 both architectures PASS, v1.1.62 pinned trust PASS, installed via coordinated updater. Versions and health verified."
-    },
-    {
-      "id": "TS-02",
-      "title": "Единый Web на 8080",
-      "owner": "release",
-      "priority": "high",
-      "status": "accepted",
-      "depends_on": [],
-      "evidence": "8080 отвечает, менеджер видео доступен в установленном HTML."
-    },
-    {
-      "id": "TS-03",
-      "title": "Перенос реестра и отключение 8443",
-      "owner": "release",
-      "priority": "high",
-      "status": "accepted",
-      "depends_on": [
-        "TS-02"
-      ],
-      "evidence": "Перенесена одна камера с тем же ID; 8443 не прослушивается."
     },
     {
       "id": "TS-04",
@@ -390,15 +370,6 @@
       "evidence": "1.1.30 прерван после 194 циклов без ошибок; текущий длительный тест не найден. 13.12: Добавлен management/soak.py с контролем кадров, разовый замер 1.1.41 успешен. Суточный результат не получен. 13.12: Начало 13.12.2026 05:25:54 UTC на 1.1.45, первый замер без ошибок. Завершение проверять по событию finish. 23.12: 1.1.61 single sample PASS, 6/6 cameras. Await 24h finish. 23.12: 1.1.61 superseded by approved update. New 1.1.62 monitoring started, first sample PASS. Await finish. 23.12: В первых 76 замерах версии 1.1.62 не зарегистрированы ошибки. До завершения 24 часов не закрывать."
     },
     {
-      "id": "TS-36",
-      "title": "Биометрический вход Android",
-      "owner": "android",
-      "priority": "high",
-      "status": "accepted",
-      "depends_on": [],
-      "evidence": "Пользователь 11.12.2026 подтвердил, что отпечаток заработал после исправления 7603338."
-    },
-    {
       "id": "TS-37",
       "title": "Показания датчиков на плане помещений",
       "owner": "web",
@@ -507,6 +478,37 @@
       "status": "partial",
       "depends_on": [],
       "evidence": "Поворот, меню и горизонтальный свайп в одиночном Live. Проверить жесты, звук и возврат на телефоне. Остались боковая панель, скорость и порядок кнопок. 23.12: Подписанный APK android-v0.5.75 опубликован, CI 51249836905 success. Приёмка на телефоне ожидается. 24.12: 5 s hide, focus loss Stop, cutout insets and quality preference across single-stream cameras. Device acceptance pending."
+    }
+  ],
+  "closed_tasks": [
+    {
+      "id": "TS-02",
+      "title": "Единый Web на 8080",
+      "owner": "release",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [],
+      "evidence": "8080 отвечает, менеджер видео доступен в установленном HTML."
+    },
+    {
+      "id": "TS-03",
+      "title": "Перенос реестра и отключение 8443",
+      "owner": "release",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [
+        "TS-02"
+      ],
+      "evidence": "Перенесена одна камера с тем же ID; 8443 не прослушивается."
+    },
+    {
+      "id": "TS-36",
+      "title": "Биометрический вход Android",
+      "owner": "android",
+      "priority": "high",
+      "status": "accepted",
+      "depends_on": [],
+      "evidence": "Пользователь 11.12.2026 подтвердил, что отпечаток заработал после исправления 7603338."
     }
   ]
 }

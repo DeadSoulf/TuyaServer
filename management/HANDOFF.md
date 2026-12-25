@@ -328,3 +328,5 @@ TS-46–48. Кандидаты Core 1.1.63 и Android 0.5.75. См. CAMERA-UI-AU
 * Следующая итерация TS-21/23 описана в docs/event-queue-contract.md. Выполнены 11 проверок журнала, 16 проверок набора Web, включая отмену касания, потерю фокуса и отпускание. Изменения журнала не входят в пакет 1.1.63. Не активировать исполнение событий из истории симуляций.
 
 - Core 1.1.69 / Android 0.5.85: room-centered temperature overlay (45% opacity), sensor marker hidden in viewer, original placement retained in editor. Multiple readings displayed separately; no averaging.
+
+- 25.12: TS-02, TS-03, TS-36 перенесены из активного плана в closed_tasks; зависимости и история сохранены. TS-16/46 отложены владельцем. Остальные задачи не закрываются без приёмки.
