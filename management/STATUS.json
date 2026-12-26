@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-25",
-  "source_base": "e9d55fea614169382ca144dfee0da5aa57efc417",
+  "observed_date": "2026-12-26",
+  "source_base": "b83785f10444e0c130552d453e4ff8ddc82c5e86",
   "production": {
-    "core": "1.1.70",
-    "noise": "1.1.70",
+    "core": "1.1.71",
+    "noise": "1.1.71",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "25.12: 1.1.70 monitoring started, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
+    "soak": "26.12: 1.1.71 monitoring started, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
-    "published": "0.5.85",
+    "published": "0.5.86",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "0.5.80 (owner report), 0.5.85 pending confirmation"
+    "installed_version": "0.5.80 (owner report), 0.5.86 pending confirmation"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",
