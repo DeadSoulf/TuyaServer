@@ -76,11 +76,12 @@ pub fn evaluate<'a>(event: &Event<'_>, rules: &[Rule<'a>]) -> Result<Vec<Plan<'a
     if rules.len()>100 { bail!("too many rules"); }
     let mut plans=Vec::new();
     let mut seen=std::collections::BTreeSet::new();
+    // A single event must not toggle the same output through multiple rules.
+    let mut targets=std::collections::BTreeSet::new();
     for rule in rules {
         if rule.id<=0 || rule.revision<=0 || !seen.insert(rule.id) { bail!("invalid rule snapshot"); }
         if !rule.enabled || (rule.source,rule.device,rule.button,rule.kind)!=(event.source,event.device,event.button,event.kind) { continue; }
         if rule.actions.is_empty() || rule.actions.len()>20 { bail!("invalid rule actions"); }
-        let mut targets=std::collections::BTreeSet::new();
         for &(target,action) in rule.actions {
             if !opaque(target) || !matches!(action,"on"|"off"|"toggle") || !targets.insert(target) { bail!("invalid rule action"); }
             plans.push(Plan{rule_id:rule.id,revision:rule.revision,target,action});
@@ -133,7 +134,7 @@ fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], 
     let mut keys = std::collections::BTreeSet::new();
     for p in plans {
         if p.rule_id<=0 || p.revision<=0 || !opaque(p.target)
-            || !matches!(p.action,"on"|"off"|"toggle") || !keys.insert((p.rule_id,p.target)) {
+            || !matches!(p.action,"on"|"off"|"toggle") || !keys.insert(p.target) {
             bail!("invalid or duplicate command");
         }
     }
@@ -292,6 +293,20 @@ mod tests {
         assert_eq!(count(&c,"automation_command_v1"),2);
         assert!(accept(&mut c,&event("fixture:a",""),&[],102).is_err());
         assert!(accept(&mut c,&event("fixture:a","2"),&[],401).is_err());
+    }
+    #[test]
+    fn conflicting_rules_never_dispatch_twice() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        let e=event("fixture","42");
+        let actions=[("relay:a","toggle")];
+        let rule=|id|Rule{id,revision:1,source:"fixture",device:"hub/button",button:1,kind:"click",enabled:true,actions:&actions};
+        assert!(evaluate(&e,&[rule(1),rule(2)]).is_err());
+        for action in ["toggle","off"]{
+            let other=Plan{rule_id:2,revision:1,target:"relay:a",action};
+            assert!(accept(&mut c,&e,&[plan("relay:a"),other],101).is_err());
+        }
+        assert_eq!(count(&c,"automation_ingress_v1"),0);
+        assert_eq!(count(&c,"automation_command_v1"),0);
     }
     #[test]
     fn atomic_rollback_and_duplicate_plan() {

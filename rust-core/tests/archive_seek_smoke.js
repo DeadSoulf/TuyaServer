@@ -31,8 +31,15 @@ function runArchiveSeekChecks(html, equal) {
  equal(nodes.archiveStatus.textContent,'После выбранного времени записей нет');
  video.ended=true;video.onended();same(calls.splice(0),[]);
  ctx.archiveIndex=0;video.ended=false;video.onended();same(calls.splice(0),[]);
- video.ended=true;video.onended();same(calls.splice(0),[[1]]);
+ video.ended=true;video.onended();same(calls.splice(0),[[1,0]]);
  ctx.archiveIndex=1;video.onended();same(calls.splice(0),[]);equal(nodes.archiveStatus.textContent,'Конец доступной записи');
+ ctx.archiveIndex=0;
+ ctx.archiveSegments=[{start:110,end:130.5},{start:111,end:125},{start:120,end:130.5},{start:128,end:145}];
+ video.onended();same(calls.splice(0),[[3,2.5]]);
+ ctx.archiveSegments[3].start=130.5;
+ video.onended();same(calls.splice(0),[[3,0]]);
+ ctx.archiveWindow.before=130;
+ video.onended();same(calls.splice(0),[]);
 }
 if(typeof require==='function'){
  const fs=require('node:fs'),assert=require('node:assert/strict');

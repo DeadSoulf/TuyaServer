@@ -5,6 +5,12 @@ final class EventReplayCursor {
  long next, count;
  boolean gap;
 
+ EventReplayCursor copy(){
+  EventReplayCursor c=new EventReplayCursor();
+  c.next=next;c.count=count;c.gap=gap;
+  return c;
+ }
+
  boolean accept(long end,long high,boolean more,boolean lost,boolean reset,long[] ids){
   if(end<0||high<end||ids==null||ids.length>50)return false;
   if(reset){

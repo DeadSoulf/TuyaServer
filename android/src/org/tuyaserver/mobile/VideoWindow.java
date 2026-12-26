@@ -20,6 +20,17 @@ final class VideoWindow {
  }
  void clear(){wipe(data);data=null;waiting=false;next=-1;}
  static void wipe(byte[] b){if(b!=null)java.util.Arrays.fill(b,(byte)0);}
+ // Ordered, half-open wall-clock ranges. Never silently export across a hole.
+ static boolean covers(long[] starts,long[] ends,long from,long until){
+  if(from>=until||starts.length!=ends.length)return false;
+  long covered=from;
+  for(int i=0;i<starts.length;i++){
+   if(starts[i]>covered)return false;
+   covered=Math.max(covered,ends[i]);
+   if(covered>=until)return true;
+  }
+  return false;
+ }
  static int find(long[] ends,long second){
   int low=0,high=ends.length;
   while(low<high){int mid=(low+high)>>>1;if(ends[mid]<=second)low=mid+1;else high=mid;}

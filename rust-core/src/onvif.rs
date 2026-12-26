@@ -147,6 +147,22 @@ fn classify(mut rows:Vec<Value>,neighbors:Vec<Value>)->(Vec<Value>,Vec<Value>,Ve
         else if matches!(model_kind,"ipc"|"recorder")||matches!(protocol,"onvif"|"ssdp")||row["ssdp"]==true{"video_device"}
         else if matches!(protocol,"rtsp"|"mjpeg"|"http_camera"|"mdns")||row["mdns"]==true||evidence("rtsp_ports")||evidence("mjpeg_ports")||evidence("http_camera_ports"){"stream_candidate"}
         else{"other"};
+        // Driver hints are advisory only, never proof of a playable stream.
+        if class!="other"{
+            use crate::video_core::{DeviceDescriptor,DriverKind,preferred_driver};
+            let device=DeviceDescriptor{
+                id:String::new(),
+                manufacturer:row["vendor"].as_str().unwrap_or("").trim().to_owned(),
+                model:row["model"].as_str().unwrap_or("").trim().to_owned(),
+                onvif_available:protocol=="onvif",
+                rtsp_available:protocol=="rtsp"||evidence("rtsp_ports"),
+            };
+            if let Some(driver)=preferred_driver(&device){
+                row["driver_hint"]=json!(match driver{
+                    DriverKind::Hikvision=>"Hikvision",DriverKind::Onvif=>"ONVIF",DriverKind::Rtsp=>"RTSP"
+                });
+            }
+        }
         row["classification"]=json!(class);
         match class{"video_device"=>devices.push(row),"stream_candidate"=>streams.push(row),_=>other.push(row)}
     }
@@ -176,6 +192,20 @@ fn discover(nets:&[Network])->anyhow::Result<Vec<Value>>{
 mod tests{
     use super::*;
     fn fixture(id:&str)->String{format!(r#"<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESS}" xmlns:d="{DISCOVERY}" xmlns:n="{DEVICE}"><s:Header><a:RelatesTo>{id}</a:RelatesTo><a:Action>{DISCOVERY}/ProbeMatches</a:Action></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><d:Types>n:NetworkVideoTransmitter</d:Types><d:XAddrs>http://127.0.0.1/evil</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#)}
+    #[test]fn driver_hints_require_evidence_and_exclude_unknown_hosts(){
+        let (devices,streams,other,_)=classify(vec![
+            json!({"protocol":"onvif","vendor":" Hikvision "}),
+            json!({"protocol":"onvif"}),
+            json!({"protocol":"rtsp"}),
+            json!({"protocol":"mdns","rtsp_open_ports":[554]}),
+            json!({"protocol":"lan_hint","model":"DS-ignored"})
+        ],vec![]);
+        assert_eq!(devices[0]["driver_hint"],"Hikvision");
+        assert_eq!(devices[1]["driver_hint"],"ONVIF");
+        assert_eq!(streams[0]["driver_hint"],"RTSP");
+        assert!(streams[1].get("driver_hint").is_none());
+        assert!(other[0].get("driver_hint").is_none());
+    }
     // Explicit operator-only smoke; never runs in ordinary cargo test/CI.
     #[test]#[ignore="requires explicit authorized LAN and TUYA_NETWORKS"]fn authorized_lan_smoke(){
         assert!(std::env::var("TUYA_NETWORKS").is_ok(),"missing configured LAN");

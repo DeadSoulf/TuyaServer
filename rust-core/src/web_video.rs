@@ -282,13 +282,17 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  if !matches!(timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(request.into()))).await,Ok(Ok(()))){return}
  let deadline=Instant::now()+Duration::from_secs(300);
  let mut check=tokio::time::interval(Duration::from_secs(15));check.tick().await;
+ // Control frames cannot keep a stalled video subscription open forever.
+ let mut media_deadline=Instant::now()+Duration::from_secs(12);
  loop{
   tokio::select!{
    _=tokio::time::sleep_until(deadline)=>break,
+   _=tokio::time::sleep_until(media_deadline)=>break,
    _=check.tick()=>{if authorize(app.clone(),h.clone(),id.clone(),true).await.is_err(){break}},
    msg=socket.recv()=>match msg{Some(Ok(Message::Ping(b)))=>{if !send(&mut socket,Message::Pong(b)).await{break}},Some(Ok(Message::Pong(_)))=>{},_=>break},
    msg=upstream.next()=>match msg{
-    Some(Ok(UpMessage::Binary(b)))=>{if b.len()>4*1024*1024||!send(&mut socket,Message::Binary(b)).await{break}},
+    Some(Ok(UpMessage::Binary(b)))=>{if b.is_empty()||b.len()>4*1024*1024||!send(&mut socket,Message::Binary(b)).await{break}
+     media_deadline=Instant::now()+Duration::from_secs(12);},
     Some(Ok(UpMessage::Text(t)))=>{
      if t.len()>1024{break}
      let Ok(v)=serde_json::from_str::<Value>(&t)else{break};
@@ -367,13 +371,15 @@ async fn mobile_live_for(app:Shared,h:HeaderMap,id:String,q:LiveQuery,clip:bool)
  let deadline=Instant::now()+Duration::from_secs(300);
  let stream=futures_util::stream::unfold(Some((upstream,permit,app,h,id,deadline,Instant::now(),true)),|state|async move{
   let (mut up,permit,app,h,id,deadline,mut checked,mut first)=state?;
+  let media_deadline=deadline.min(Instant::now()+Duration::from_secs(12));
   let result=async{
    loop{
     if Instant::now()>=deadline{return Ok(None)}
     if checked.elapsed()>=Duration::from_secs(15){
      authorize_for(app.clone(),h.clone(),id.clone(),true,true).await.map_err(|_|std::io::Error::other("video authorization ended"))?;checked=Instant::now();
     }
-    let wait=deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(12));
+    let wait=media_deadline.saturating_duration_since(Instant::now());
+    if wait.is_zero(){return Err(std::io::Error::other("video stalled"))}
     match timeout(wait,up.next()).await{
      Ok(Some(Ok(UpMessage::Binary(b)))) if !b.is_empty()&&b.len()<=4*1024*1024=>{
       if checked.elapsed()>=Duration::from_secs(15){authorize_for(app.clone(),h.clone(),id.clone(),true,true).await.map_err(|_|std::io::Error::other("video authorization ended"))?;checked=Instant::now();}

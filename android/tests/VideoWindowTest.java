@@ -10,6 +10,11 @@ public final class VideoWindowTest {
   long[] ends={10,20,49};check(VideoWindow.find(ends,0)==0);
   check(VideoWindow.find(ends,10)==1&&VideoWindow.find(ends,30)==2);
   check(VideoWindow.find(ends,49)==-1&&VideoWindow.find(new long[0],1)==-1);
+  long[] s={10,15,20,40}, e={20,17,30,50};
+  check(VideoWindow.covers(s,e,10,30)&&VideoWindow.covers(s,e,18,29));
+  check(!VideoWindow.covers(s,e,9,10)&&!VideoWindow.covers(s,e,29,41));
+  check(!VideoWindow.covers(s,e,30,31)&&VideoWindow.covers(s,e,40,50));
+  check(!VideoWindow.covers(s,e,41,41)&&!VideoWindow.covers(s,ends,10,12));
   System.out.println("Video window PASS");
  }
 }

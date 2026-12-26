@@ -34,6 +34,9 @@ public final class EventReplayCursorTest {
   check(b.next==0&&b.count==0&&b.gap);
   check(b.accept(1,1,false,false,false,new long[]{1}));
   check(b.next==1&&b.count==1&&b.gap);
+  EventReplayCursor staged=b.copy();
+  check(staged.accept(2,2,false,false,false,new long[]{2}));
+  check(staged.gap&&staged.count==2&&b.next==1&&b.count==1);
   System.out.println("EventReplayCursor PASS");
  }
 }

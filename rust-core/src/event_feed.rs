@@ -17,7 +17,7 @@ fn stream(c:&Connection,table:&str,projection:&str,after:Option<i64>,diagnostic:
     let after=after.unwrap_or(0);
     if after<0{bail!("invalid cursor")}
     if !exists{return Ok(json!({"items":[],"next":0,"high":0,"more":false,"gap":false,"reset":after>0}))}
-    let (min,max):(Option<i64>,Option<i64>)=c.query_row(&format!("SELECT min(id),max(id) FROM {table}"),[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (min,max):(Option<i64>,Option<i64>)=c.query_row(&format!("SELECT (SELECT min(id) FROM {table}),(SELECT max(id) FROM {table})"),[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let seq:Option<i64>=c.query_row("SELECT seq FROM sqlite_sequence WHERE name=?1",[table],|r|r.get(0)).optional()?;
     let high=seq.unwrap_or(0).max(max.unwrap_or(0));
     let reset=after>high;
@@ -49,6 +49,19 @@ pub(crate) fn feed(c:&Connection,after:&Cursor)->Result<Value>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn replacement_alert_changes_summary_even_when_count_is_constant(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("schema22.sql")).unwrap();
+        for expected in 1..=2{
+            c.execute("UPDATE alert_events SET acknowledged=1",[]).unwrap();
+            c.execute("INSERT INTO alert_events(rule_id,ts,kind,message) VALUES(1,1,'alert','test')",[]).unwrap();
+            let page=feed(&c,&Cursor::default()).unwrap();
+            assert_eq!(page["summary"]["unread"],1);
+            assert_eq!(page["summary"]["latest_unread_id"],expected);
+        }
+        c.execute("UPDATE alert_events SET acknowledged=1",[]).unwrap();
+        assert_eq!(feed(&c,&Cursor::default()).unwrap()["summary"]["latest_unread_id"],0);
+    }
     #[test]fn replay_is_bounded_independent_and_reports_retention_and_rewind(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch(include_str!("schema22.sql")).unwrap();

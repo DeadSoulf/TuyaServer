@@ -58,7 +58,9 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
         let rows=q.query_map([MAX_BATCH],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
+    let mut completions=Vec::with_capacity(pending.len());
     for (id,scenario,button,event,snap,created) in &pending{
+        let mut audit_id=None;
         let (state,result)=if now<*created||now.saturating_sub(*created)>MAX_AGE_SECONDS{
             ("rejected",json!({"reason":"expired_or_clock_changed","commands_sent":0}))
         }else if snapshot(&tx,*scenario)?.as_ref()!=Some(snap){
@@ -71,10 +73,10 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
             let result=crate::automation::simulate(&tx,*scenario,*button as u64,event,now);
             match result{
                 Ok(v)=>{
-                    let recorded:bool=tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM scenario_tests WHERE id>?1 AND scenario_id=?2 AND ts=?3 AND result_json=?4)",
-                        params![previous,scenario,now,v.to_string()],|r|r.get(0))?;
-                    if !recorded{bail!("simulation log was not recorded")}
+                    audit_id=tx.query_row(
+                        "SELECT id FROM scenario_tests WHERE id>?1 AND scenario_id=?2 AND ts=?3 AND result_json=?4",
+                        params![previous,scenario,now,v.to_string()],|r|r.get::<_,i64>(0)).optional()?;
+                    if audit_id.is_none(){bail!("simulation log was not recorded")}
                     ("done",v)
                 },
                 Err(e)=>{if e.downcast_ref::<rusqlite::Error>().is_some(){return Err(e)}
@@ -87,13 +89,21 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
         if tx.execute("UPDATE event_work_queue SET state=?2,finished=?3,result_json=?4 WHERE id=?1 AND state='pending'",params![id,state,now,result.to_string()])?!=1{
             bail!("queue completion was not recorded")
         }
+        completions.push((*id,*scenario,state,result.to_string(),audit_id));
     }
-    // An AFTER trigger may undo a transition despite a successful row count.
-    for (id,_,_,_,_,_) in &pending{
+    // Later writes can change an earlier outcome or erase its audit row.
+    // Recheck the exact result and audit identity before committing the batch.
+    for (id,scenario,state,result,audit_id) in completions{
         let finished:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND state IN ('done','rejected') AND finished=?2)",
-            params![id,now],|r|r.get(0))?;
+            "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND scenario_id=?2 AND state=?3 AND finished=?4 AND result_json=?5)",
+            params![id,scenario,state,now,result],|r|r.get(0))?;
         if !finished{bail!("queue completion did not persist")}
+        if let Some(audit)=audit_id{
+            let recorded:bool=tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scenario_tests WHERE id=?1 AND scenario_id=?2 AND ts=?3 AND result_json=?4)",
+                params![audit,scenario,now,result],|r|r.get(0))?;
+            if !recorded{bail!("simulation audit did not persist")}
+        }
     }
     tx.commit()?;Ok(pending.len())
 }
@@ -170,6 +180,9 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
         let mut c=Connection::open_in_memory().unwrap();fixture(&c);
         for n in 1..=2{enqueue(&c,request(n),100).unwrap();}
         for trigger in [
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN DELETE FROM scenario_tests WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET state='rejected' WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET result_json='{}' WHERE id=1; END",
             "CREATE TRIGGER fault BEFORE INSERT ON scenario_tests WHEN EXISTS(SELECT 1 FROM scenario_tests) BEGIN SELECT RAISE(IGNORE); END",
             "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.state='done' BEGIN UPDATE event_work_queue SET state='pending' WHERE id=NEW.id; END",
         ]{

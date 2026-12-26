@@ -119,9 +119,9 @@ fn rows(c:&Connection,sql:&str)->Result<Vec<Value>>{
 /// Small shared read-only summary. Missing/stale data is never a normal state.
 pub(crate) fn alert_summary(c:&Connection)->Result<Value>{
     let (rules,active,unknown):(i64,i64,i64)=c.query_row("SELECT count(*),COALESCE(sum(state='active'),0),COALESCE(sum(state IN ('unknown','waiting','pending')),0) FROM alert_rules WHERE enabled=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let unread:i64=c.query_row("SELECT count(*) FROM alert_events WHERE acknowledged=0",[],|r|r.get(0))?;
+    let (unread,latest):(i64,i64)=c.query_row("SELECT count(*),coalesce(max(id),0) FROM alert_events WHERE acknowledged=0",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let (cr,ca,cu):(i64,i64,i64)=if compound_exists(c)?{c.query_row("SELECT count(*),COALESCE(sum(state='active'),0),COALESCE(sum(state IN ('unknown','waiting','pending')),0) FROM compound_alert_rules WHERE enabled=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?}else{(0,0,0)};
-    Ok(json!({"enabled_rules":rules+cr,"active_rules":active+ca,"unknown_or_pending":unknown+cu,"unread":unread,"smoke_water_verified":false}))
+    Ok(json!({"enabled_rules":rules+cr,"active_rules":active+ca,"unknown_or_pending":unknown+cu,"unread":unread,"latest_unread_id":latest,"smoke_water_verified":false}))
 }
 pub(crate) fn alert_listing(c:&Connection)->Result<Value>{
     Ok(json!({"rules":rows(c,"SELECT * FROM alert_rules ORDER BY id")?,"events":rows(c,"SELECT * FROM alert_events ORDER BY id DESC LIMIT 100")?,"unread":c.query_row("SELECT count(*) FROM alert_events WHERE acknowledged=0",[],|r|r.get::<_,i64>(0))?,"interval":INTERVAL,"timezone":timezone(c)?}))

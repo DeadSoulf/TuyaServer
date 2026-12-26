@@ -15,6 +15,7 @@ public final class AlertJob extends JobService {
  private static final String CHANNEL="tuya.alert.summary";
  private static WeakReference<MainActivity> owner=new WeakReference<>(null);
  private static int previous=-1;
+ private static long previousId;
  private Future<?> work;
  private JobParameters active;
 
@@ -48,36 +49,36 @@ public final class AlertJob extends JobService {
   final int generation=a.generation;
   active=params;
   work=a.executor.submit(()->{
-   int unread=-1;
+   int unread=-1;long latest=0;
    try{
     JSONObject data=client.get("/alerts/summary",token);
-    unread=data.optInt("unread",-1);
+    unread=data.optInt("unread",-1);latest=data.optLong("latest_unread_id",0);
    }catch(Api.Failure e){if(e.status==401||e.status==403)unread=-2;}
    catch(Exception ignored){}
-   final int count=unread;
+   final int count=unread;final long latestId=latest;
    new Handler(Looper.getMainLooper()).post(()->{
     if(active!=params)return;
     active=null;work=null;
     try{
      if(!enabled(a)||a.generation!=generation||client!=a.api||!token.equals(a.token)||!a.admin())return;
      if(count==-2){disable(a);return;}
-     if(!a.visible&&count>=0)showCount(count);
+     if(!a.visible&&count>=0)showCount(count,latestId);
     }finally{jobFinished(params,false);}
    });
   });
   return true;
  }
- private void showCount(int count){
+ private void showCount(int count,long latestId){
   NotificationManager nm=getSystemService(NotificationManager.class);
-  if(count==0){nm.cancel(NOTICE);previous=0;return;}
-  if(count==previous||!nm.areNotificationsEnabled())return;
+  if(count==0){nm.cancel(NOTICE);previous=0;previousId=0;return;}
+  if((count==previous&&latestId==previousId)||!nm.areNotificationsEnabled())return;
   Intent launch=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
   PendingIntent open=PendingIntent.getActivity(this,NOTICE,launch,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
   Notification n=b.setSmallIcon(R.drawable.nav_automation).setContentTitle("TuyaServer")
    .setContentText("Непрочитанных уведомлений · "+count).setContentIntent(open)
    .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).build();
-  try{nm.notify(NOTICE,n);previous=count;}catch(SecurityException ignored){}
+  try{nm.notify(NOTICE,n);previous=count;previousId=latestId;}catch(SecurityException ignored){}
  }
  @Override public boolean onStopJob(JobParameters params){
   if(active==params){active=null;if(work!=null)work.cancel(true);work=null;}

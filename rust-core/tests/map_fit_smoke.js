@@ -27,7 +27,14 @@ assert.equal(reading(zig,{profile:{kind:'climate',fresh:true,metrics:[{label:'Т
 assert.equal(reading(zig,{profile:{kind:'climate',fresh:true,metrics:[{label:'Температура',unit:'°C',value:null}]}}),'— °C');
 assert.equal(reading({type:'wifi',raw:{profile:{kind:'smart_meter',metrics:[{label:'Температура корпуса',unit:'°C',value:42}]}}},null),'');
 assert.equal(reading({type:'esphome',raw:{online:true,entities:[{kind:'sensor',class:'temperature',unit:'°C',value:-5.2}]}},null),'-5,2 °C');
-assert.equal(reading({type:'yandex',raw:{values:[{instance:'temperature',unit:'unit.temperature.celsius',value:21}]}},null),'21 °C (кэш)');
+const sampleTime=Math.floor(Date.now()/1000);
+const yaReading=(time,state='online')=>reading({type:'yandex',raw:{state,values:[
+ {type:'devices.properties.float',instance:'temperature',unit:'unit.temperature.celsius',value:21,last_updated:time},
+ {type:'devices.properties.float',instance:'humidity',unit:'unit.percent',value:42,last_updated:sampleTime}
+]}},null);
+assert.equal(yaReading(sampleTime),'21 °C · 42 % (кэш)');
+for(const time of [null,undefined,sampleTime-1801,sampleTime+60])assert.equal(yaReading(time),'— °C · 42 % (кэш)');
+assert.equal(yaReading(sampleTime,'offline'),'— °C · — % (кэш)');
 assert.equal(reading({type:'esphome',raw:{online:false,entities:[{kind:'sensor',class:'temperature',unit:'°C',value:10}]}},null),'— °C');
 assert.match(s,/api\('cards\/live'\)/);
 assert.match(s,/performance\.now\(\)-mapReadAt<=45000/);

@@ -39,7 +39,7 @@ final class CameraVideo {
  private BytesSource source;
  private Future<?> pending,ahead;
  private final VideoWindow window=new VideoWindow();
- private boolean waitingNext;
+ private boolean waitingNext,resumeArchive,restorePaused;
  private long liveStarted;
 
  private final Runnable reconnect=()->openLive();
@@ -72,9 +72,20 @@ final class CameraVideo {
   info=a.text(live?"Подключение к видеопотоку…":"Выберите период архива",14,MainActivity.MUTED);panel.addView(info);
   surface=new SurfaceView(a);panel.addView(surface,new LinearLayout.LayoutParams(-1,a.dp(220)));
   surface.getHolder().addCallback(new SurfaceHolder.Callback(){
-   @Override public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(current()&&live&&player==null)openLive();}
+   @Override public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(current()&&player==null){
+    if(live)openLive();
+    else if(resumeArchive&&archiveLoaded){resumeArchive=false;seekAt(selectedSecond);if(restorePaused)playingRequested=false;restorePaused=false;}
+   }}
    @Override public void surfaceChanged(SurfaceHolder h,int format,int width,int height){}
-   @Override public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;cancelMedia();}
+   @Override public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;
+   if(!live){
+    // Listing the archive does not require the display surface.
+    if(!archiveLoaded)return;
+    restorePaused=!playingRequested&&ready&&index>=0;
+    resumeArchive=(playingRequested||restorePaused)&&index>=0;
+    if(resumeArchive)selectedSecond=playhead();
+   }
+   cancelMedia();}
   });
   toggle=a.button(live?"Остановить эфир":"Пауза / продолжить",()->{if(current()&&ready&&player!=null){try{if(player.isPlaying()){if(live){cancelMedia();info.setText("Поток остановлен. Нажмите «Переподключить».");}else{player.pause();playingRequested=false;}}else{player.start();playingRequested=true;a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}}catch(IllegalStateException ignored){}}});
   panel.addView(toggle);
@@ -130,7 +141,7 @@ final class CameraVideo {
   epoch++;if(pending!=null){pending.cancel(true);pending=null;}
   sound.setVisibility(android.view.View.GONE);
   ready=false;playingRequested=false;a.handler.removeCallbacks(progressTick);
-  if(player!=null){player.setOnPreparedListener(null);player.setOnCompletionListener(null);player.setOnErrorListener(null);player.release();player=null;}
+  if(player!=null){player.setOnInfoListener(null);player.setOnPreparedListener(null);player.setOnCompletionListener(null);player.setOnErrorListener(null);player.release();player=null;}
   if(source!=null){source.close();source=null;}
   toggle.setEnabled(false);
  }
@@ -168,7 +179,12 @@ final class CameraVideo {
  private MediaPlayer prepare(int request){
   MediaPlayer p=new MediaPlayer();player=p;ready=false;toggle.setEnabled(false);
   p.setDisplay(surface.getHolder());p.setVolume(0,0);
-  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;detectSound(m);toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live){int duration=Math.max(0,m.getDuration());if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested){m.start();prefetch(request);}});
+  // Some fragmented streams announce their audio track only after preparation.
+  p.setOnInfoListener((m,what,extra)->{
+   if(what==MediaPlayer.MEDIA_INFO_METADATA_UPDATE&&ready&&current()&&epoch==request&&player==m)detectSound(m);
+   return false;
+  });
+  p.setOnPreparedListener(m->{if(!current()||epoch!=request||player!=m)return;ready=true;detectSound(m);toggle.setEnabled(true);info.setText(live?(client.noise==null?"Онлайн · HTTPS":"Онлайн · Noise · фрагменты"):"Архив · "+label(clips.get(index)));if(!live){int duration=Math.max(0,m.getDuration());if(offsetMs>0)m.seekTo(Math.min(offsetMs,Math.max(0,duration-1)));a.handler.removeCallbacks(progressTick);a.handler.post(progressTick);}if(playingRequested)m.start();if(playingRequested||!live)prefetch(request);});
   p.setOnCompletionListener(m->{if(!current()||epoch!=request||player!=m)return;if(!playingRequested)return;
    if(live&&client.noise==null){cancelMedia();if(android.os.SystemClock.elapsedRealtime()-liveStarted<5000){info.setText("Поток прерван. Нажмите «Переподключить».");return;}info.setText("Обновление эфира…");a.handler.postDelayed(reconnect,500);return;}
    if(!live&&index+1>=clips.size()){playingRequested=false;a.handler.removeCallbacks(progressTick);info.setText("Конец доступных записей");return;}
@@ -223,7 +239,7 @@ final class CameraVideo {
   secondary=picker;picker.setOnDismissListener(ignored->{if(secondary==picker)secondary=null;});picker.show();
  }
  private void updateProgress(){
-  if(!current()||live||!ready||player==null)return;
+  if(!current()||live||!ready||player==null||!playingRequested)return;
   try{selectedSecond=clips.get(index).start+player.getCurrentPosition()/1000L;timeline.cursor(selectedSecond);}catch(IllegalStateException ignored){return;}
   a.handler.postDelayed(progressTick,500);
  }
@@ -275,7 +291,7 @@ final class CameraVideo {
   }catch(Exception e){a.handler.post(()->fail(e,request));}});
  }
  private void loadArchive(){
-  if(!current())return;cancelMedia();clips.clear();index=-1;archiveLoaded=false;
+  if(!current())return;cancelMedia();resumeArchive=false;restorePaused=false;clips.clear();index=-1;archiveLoaded=false;
   starts=ends=new long[0];timeline.setRanges(dayStart,dayEnd,starts,ends);selectedSecond=dayStart;
   final int request=epoch;long end=endTime(),start=startTime(end);if(end<=start){info.setText("В выбранном периоде пока нет записей.");return;}
   info.setText("Загрузка списка записей…");
@@ -285,7 +301,7 @@ final class CameraVideo {
    ArrayList<Clip> list=new ArrayList<>();
    for(int i=0;i<rows.length();i++){JSONObject row=rows.optJSONObject(i);if(row==null)continue;long f=row.optLong("file",-1);double s=row.optDouble("start"),e=row.optDouble("end");if(f>=946684800L&&Double.isFinite(s)&&Double.isFinite(e)&&e>s&&e-s<=120&&s<end&&e>start&&f==(long)Math.floor(s))list.add(new Clip(f,(long)Math.floor(s),(long)Math.ceil(e)));}
    list.sort(Comparator.comparingLong(c->c.start));
-   a.handler.post(()->{if(!current()||epoch!=request)return;pending=null;clips.addAll(list);archiveLoaded=true;starts=new long[clips.size()];ends=new long[clips.size()];for(int i=0;i<clips.size();i++){starts[i]=clips.get(i).start;ends[i]=clips.get(i).end;}timeline.setRanges(dayStart,dayEnd,starts,ends);info.setText(clips.isEmpty()?"Записей нет":"Выберите время на шкале");if(eventsOnOpen){eventsOnOpen=false;showEvents();}else if(!clips.isEmpty()){selectedSecond=Math.max(dayStart,clips.get(0).start);if(dayEnd>System.currentTimeMillis()/1000L){Clip last=clips.get(clips.size()-1);long desired=Math.max(dayStart,last.end-60);selectedSecond=ArchiveRange.containing(starts,ends,desired)>=0?desired:Math.max(dayStart,last.start);}timeline.cursor(selectedSecond);if(surfaceReady)seekAt(selectedSecond);}});
+   a.handler.post(()->{if(!current()||epoch!=request)return;pending=null;clips.addAll(list);archiveLoaded=true;starts=new long[clips.size()];ends=new long[clips.size()];for(int i=0;i<clips.size();i++){starts[i]=clips.get(i).start;ends[i]=clips.get(i).end;}timeline.setRanges(dayStart,dayEnd,starts,ends);info.setText(clips.isEmpty()?"Записей нет":"Выберите время на шкале");if(eventsOnOpen){eventsOnOpen=false;showEvents();}else if(!clips.isEmpty()){selectedSecond=Math.max(dayStart,clips.get(0).start);if(dayEnd>System.currentTimeMillis()/1000L){Clip last=clips.get(clips.size()-1);long desired=Math.max(dayStart,last.end-60);selectedSecond=ArchiveRange.containing(starts,ends,desired)>=0?desired:Math.max(dayStart,last.start);}timeline.cursor(selectedSecond);if(surfaceReady)seekAt(selectedSecond);else resumeArchive=true;}});
   }catch(Exception e){a.handler.post(()->fail(e,request));}});
  }
  private void openClip(int chosen,boolean shortClip){openClip(chosen,shortClip,0);}
@@ -316,6 +332,9 @@ final class CameraVideo {
   long from=playhead(),until=Math.min(Math.min(from+seconds,dayEnd),System.currentTimeMillis()/1000L);
   if(!archiveLoaded||until<=from||ArchiveRange.containing(starts,ends,from)<0){
    exportStatus.setText("Выберите время с записью");return;
+  }
+  if(!VideoWindow.covers(starts,ends,from,until)){
+   exportStatus.setText("В выбранном интервале есть пропуск. Сократите длительность или измените начало.");return;
   }
   final int request=++saveGeneration;
   final java.util.concurrent.atomic.AtomicBoolean gate=new java.util.concurrent.atomic.AtomicBoolean(true);

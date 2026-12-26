@@ -1903,6 +1903,11 @@ function siteMapReading(d,live){
   const t=vs.find(v=>v.instance==='temperature'&&v.unit==='unit.temperature.celsius');
   const h=vs.find(v=>v.instance==='humidity'&&v.unit==='unit.percent');
   hasTemp=!!t;hasHumidity=!!h;temp=t?.value;humidity=h?.value;
+  const now=Math.floor(Date.now()/1000);
+  const recent=v=>raw.state==='online'&&v?.type==='devices.properties.float'&&
+   Number.isFinite(v.last_updated)&&v.last_updated>0&&Math.floor(v.last_updated)<=now&&now-Math.floor(v.last_updated)<=1800;
+  if(!recent(t))temp=null;
+  if(!recent(h))humidity=null;
   cached=true;fresh=true;
  }
  const parts=[];
@@ -2263,7 +2268,8 @@ async function fetchCompatible(id,file,signal){
 }
 function prefetchArchiveNext(){
  if(videoTab!=='archive'||!cameraVisible()||archiveIndex<0||archiveAhead||archiveIndex+1>=archiveSegments.length)return;
- const id=$('archiveCamera').value,file=archiveSegments[archiveIndex+1].file,abort=new AbortController();
+ const next=archiveContinuation();if(!next)return;
+ const id=$('archiveCamera').value,file=archiveSegments[next.index].file,abort=new AbortController();
  const mode=$('archiveCodec').value,ahead={id,file,mode,abort,promise:null,blob:null};archiveAhead=ahead;
  const fetchNext=async()=>{if(mode==='compatible')return fetchCompatible(id,file,abort.signal);const r=await fetch('/api/video/'+encodeURIComponent(id)+'/segment/'+file,{credentials:'same-origin',cache:'no-store',signal:abort.signal});if(!r.ok||r.headers.get('Content-Type')!=='video/mp4')return null;return boundedVideoBlob(r,16*1024*1024,abort.signal)};
  ahead.promise=fetchNext().then(blob=>{ahead.blob=blob;return blob}).catch(()=>null);
@@ -2418,6 +2424,17 @@ function archiveAt(t,play=true){
  }
  const s=archiveSegments[i];openArchiveSegment(i,Math.max(0,t-s.start),play);
 }
+// Skip fully duplicated recordings and seek past overlaps in the next file.
+function archiveContinuation(){
+ const current=archiveSegments[archiveIndex];
+ if(!current||!archiveWindow||current.end>=archiveWindow.before)return null;
+ for(let i=archiveIndex+1;i<archiveSegments.length;i++){
+  const s=archiveSegments[i];
+  if(s.start>=archiveWindow.before)break;
+  if(s.end>current.end)return {index:i,offset:Math.max(0,current.end-s.start)};
+ }
+ return null;
+}
 async function openArchiveSegment(i,offset=0,play=true){if(i<0||i>=archiveSegments.length)return;const id=$('archiveCamera').value,s=archiveSegments[i],v=$('archiveVideo');if(!validVideoId(id))return;
  archiveIndex=-1;cancelArchiveVideo();archiveIndex=i;archiveSeek=offset;archiveWantPlay=play;const epoch=archivePlayEpoch,who=activeUser,t=Math.floor(s.start+offset);
  if(!archiveView||t<archiveView.after||t>=archiveView.before)setArchiveView(t);
@@ -2443,7 +2460,7 @@ async function openArchiveSegment(i,offset=0,play=true){if(i<0||i>=archiveSegmen
 $('archiveVideo').onloadedmetadata=()=>{const v=$('archiveVideo');if(archiveIndex<0)return;v.playbackRate=Number($('archiveSpeed').value);if(archiveSeek!=null){v.currentTime=Math.max(0,Math.min(archiveSeek,Math.max(0,v.duration-.05)));archiveSeek=null}if(archiveWantPlay)v.play().catch(()=>{$('archiveStatus').textContent+=' · нажмите Play'})};
 $('archiveVideo').onplaying=()=>prefetchArchiveNext();
 $('archiveVideo').ontimeupdate=()=>{if(archiveIndex<0||!archiveSegments[archiveIndex])return;const t=archiveSegments[archiveIndex].start+$('archiveVideo').currentTime;if(archiveView&&(t<archiveView.after||t>=archiveView.before))setArchiveView(Math.floor(t));$('archiveCursor').value=Math.floor(t);$('archiveTime').textContent=clock(t);drawArchive()};
-$('archiveVideo').onended=()=>{if(archiveIndex<0||!$('archiveVideo').ended)return;const next=archiveSegments[archiveIndex+1];if(next&&archiveWindow&&next.start<archiveWindow.before)openArchiveSegment(archiveIndex+1);else $('archiveStatus').textContent='Конец доступной записи'};
+$('archiveVideo').onended=()=>{if(archiveIndex<0||!$('archiveVideo').ended)return;const next=archiveContinuation();if(next)openArchiveSegment(next.index,next.offset);else $('archiveStatus').textContent='Конец доступной записи'};
 $('archiveVideo').onerror=()=>{if(archiveIndex>=0)$('archiveStatus').textContent='Не удалось воспроизвести фрагмент. Проверьте кодек или выберите другое время.'};
 $('archiveTimeline').onclick=e=>{if(!archiveView)return;const rect=e.currentTarget.getBoundingClientRect(),f=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));const t=Math.min(archiveView.before-1,Math.floor(archiveView.after+f*(archiveView.before-archiveView.after)));archiveAt(t)};
 $('archiveCursor').oninput=()=>{$('archiveTime').textContent=clock(Number($('archiveCursor').value));drawArchive()};
@@ -2776,6 +2793,7 @@ function cameraDiscoveryPorts(item,key){return Array.isArray(item[key])?item[key
 function cameraDiscoveryLabel(item){
  const ways=[];
  if(item.sadp||item.protocol==='sadp'){const kind={ipc:'IP-камера',recorder:'Видеорегистратор',intercom_or_access:'Домофон / СКУД',unknown:'Тип не определён'}[item.device_kind]||'Тип не определён';ways.push(['SADP',item.vendor,item.model,kind].filter(Boolean).join(' · '));if(item.sdk_port)ways.push('SDK '+item.sdk_port);if(item.sadp_http_port)ways.push('HTTP '+item.sadp_http_port);if(item.device_kind==='recorder')ways.push('Каналы: '+(Number(item.analog_channels||0)+Number(item.digital_channels||0)))}
+ if(['Hikvision','ONVIF','RTSP'].includes(item.driver_hint))ways.push('Рекомендуемый драйвер · '+item.driver_hint);
  if(item.mac)ways.push('MAC '+item.mac);
  if(item.protocol==='onvif')ways.push('ONVIF '+(item.onvif_port||'порт не определён'));
  if(item.protocol==='ssdp'||item.ssdp)ways.push('SSDP · HTTP '+(item.http_port||'порт неизвестен'));

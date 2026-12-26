@@ -52,13 +52,16 @@ public final class MainActivity extends Activity {
   return cursor.accept(stream.optLong("next",-1),stream.optLong("high",-1),stream.optBoolean("more"),stream.optBoolean("gap"),stream.optBoolean("reset"),ids);
  }
  boolean applyCatchup(JSONObject feed){
+  EventReplayCursor[] staged={catchup[0].copy(),catchup[1].copy(),catchup[2].copy()};
   if(feed==null||feed.optInt("contract_version")!=1)return false;
   boolean more=false;
   String[] keys={"alert","compound","zigbee"};
   for(int i=0;i<keys.length;i++){
    JSONObject stream=feed.optJSONObject(keys[i]);
-   if(acceptStream(catchup[i],stream))more|=stream.optBoolean("more");
+   if(!acceptStream(staged[i],stream))return false;
+   more|=stream.optBoolean("more");
   }
+  System.arraycopy(staged,0,catchup,0,staged.length);
   return more;
  }
 
