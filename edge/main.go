@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {
@@ -127,7 +127,37 @@ func flush(ctx context.Context, cl *http.Client, endpoint string, s *State) erro
 	}
 	return nil
 }
+
+// Reserve sequence numbers before use. A crash only skips unused numbers.
+// Seq on disk remains compatible with 0.1.0 and the diagnostic once command.
+// In normal service the last 60 samples are buffered in RAM, never on NAND.
+const reservationSize uint64 = 1440
+
+func (s *State) reserve(path string, high uint64) (uint64, error) {
+	if s.Seq < high {
+		return high, nil
+	}
+	if s.Seq == ^uint64(0) {
+		return high, errors.New("sequence exhausted")
+	}
+	end := s.Seq + min(reservationSize, ^uint64(0)-s.Seq)
+	snapshot := State{Node: s.Node, Site: s.Site, Seq: end, Dropped: s.Dropped}
+	if err := writeJSON(path, snapshot); err != nil {
+		return high, err
+	}
+	return end, nil
+}
+
 func run(ctx context.Context, dir string, once bool) error {
+	// Serialize both commands on the directory, since state.json is replaced.
+	lock, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("cannot lock node data directory: %w", err)
+	}
 	b, e := os.ReadFile(filepath.Join(dir, "node.json"))
 	if e != nil {
 		return e
@@ -144,9 +174,11 @@ func run(ctx context.Context, dir string, once bool) error {
 	path := filepath.Join(dir, "state.json")
 	s := State{Node: c.Node, Site: c.Site}
 	if b, e = os.ReadFile(path); e == nil {
-		if json.Unmarshal(b, &s) != nil || s.Node != c.Node || s.Site != c.Site || len(s.Queue) > 60 {
+		var saved State
+		if json.Unmarshal(b, &saved) != nil || saved.Node != c.Node || saved.Site != c.Site || len(saved.Queue) > 60 || saved.Seq < uint64(len(saved.Queue)) {
 			return errors.New("invalid state or node mismatch")
 		}
+		s = saved
 		for i, r := range s.Queue {
 			if r.Node != s.Node || r.Site != s.Site || r.Seq == 0 || r.Seq != s.Seq-uint64(len(s.Queue)-1-i) {
 				return errors.New("bad queue")
@@ -156,22 +188,37 @@ func run(ctx context.Context, dir string, once bool) error {
 		return e
 	}
 	start := time.Now().Unix()
+	high := s.Seq
+	var nextLog time.Time
 	for {
-		if s.Seq == ^uint64(0) {
-			return errors.New("sequence exhausted")
+		if ctx.Err() != nil {
+			return nil
 		}
-		s.appendSample(start)
-		if e = writeJSON(path, &s); e != nil {
-			return e
+		if once {
+			if s.Seq == ^uint64(0) {
+				return errors.New("sequence exhausted")
+			}
+			s.appendSample(start)
+			if e = writeJSON(path, &s); e != nil {
+				return e
+			}
+		} else {
+			high, e = s.reserve(path, high)
+			if e != nil {
+				return e
+			}
+			s.appendSample(start)
 		}
 		call, cancel := context.WithTimeout(ctx, 25*time.Second)
 		e = flush(call, cl, c.Endpoint, &s)
 		cancel()
-		// State is checkpointed before transmission. Replays are idempotent.
-		if e != nil {
-			log.Printf("%v, pending=%d dropped=%d", e, len(s.Queue), s.Dropped)
-		} else if once || s.Seq%60 == 1 {
-			log.Printf("ack seq=%d", s.Seq)
+		if time.Now().After(nextLog) {
+			if e != nil {
+				log.Printf("%v, pending=%d dropped=%d", e, len(s.Queue), s.Dropped)
+			} else {
+				log.Printf("ack seq=%d", s.Seq)
+			}
+			nextLog = time.Now().Add(time.Hour)
 		}
 		if once {
 			return e

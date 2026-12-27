@@ -309,7 +309,16 @@ func serve(dir, addr string) error {
 	if err != nil {
 		return err
 	}
-	if !hubAddress(addr, hub.Host) {
+	host := hub.Host
+	var relay net.IP
+	if raw, ok := os.LookupEnv("EDGE_RELAY_IP"); ok {
+		relay = privateHubIP(raw)
+		host, _, _ = net.SplitHostPort(addr)
+		if relay == nil || relay.IsLoopback() || !relay.IsPrivate() {
+			return errors.New("invalid relay")
+		}
+	}
+	if !hubAddress(addr, host) {
 		return fmt.Errorf("listener must match the configured private hub IP and specify a port")
 	}
 	pair, err := tls.X509KeyPair([]byte(hub.Cert), []byte(hub.Key))
@@ -323,5 +332,14 @@ func serve(dir, addr string) error {
 	s := http.Server{Addr: addr, Handler: hubReportHandler(dir), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, Certificates: []tls.Certificate{pair}}}
+	if relay != nil {
+		s.TLSConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			peer, ok := hello.Conn.RemoteAddr().(*net.TCPAddr)
+			if !ok || !peer.IP.Equal(relay) {
+				return nil, errors.New("unexpected relay")
+			}
+			return nil, nil
+		}
+	}
 	return s.ListenAndServeTLS("", "")
 }

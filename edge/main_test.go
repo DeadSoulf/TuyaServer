@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -40,5 +43,66 @@ func TestStateMismatch(t *testing.T) {
 	}
 	if err := run(context.Background(), d, true); err == nil || err.Error() != "invalid state or node mismatch" {
 		t.Fatal(err)
+	}
+}
+
+func TestReserveAtBoundaryAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := State{Node: "n", Site: "s", Seq: 17, Queue: []Report{{Node: "n", Site: "s", Seq: 17}}}
+	end, err := s.reserve(path, s.Seq)
+	if err != nil || end != 1457 || s.Seq != 17 || len(s.Queue) != 1 {
+		t.Fatal("legacy state not preserved", err)
+	}
+	// No additional filesystem operations are needed inside the lease.
+	bad := filepath.Join(path, "impossible")
+	for i := 0; i < 1440; i++ {
+		if got, err := s.reserve(bad, end); err != nil || got != end {
+			t.Fatal("unexpected write", i, err)
+		}
+		s.Seq++
+	}
+	if got, err := s.reserve(bad, end); err == nil || got != end {
+		t.Fatal("failed reservation granted")
+	}
+	var restarted State
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &restarted) != nil || restarted.Seq != end || len(restarted.Queue) != 0 {
+		t.Fatal("invalid checkpoint", err)
+	}
+	next, err := restarted.reserve(path, restarted.Seq)
+	if err != nil || next != 2897 {
+		t.Fatal("next block", err)
+	}
+	restarted.appendSample(1)
+	if restarted.Seq != 1458 {
+		t.Fatal("reused sequence")
+	}
+}
+
+func TestReserveOverflow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := State{Node: "n", Site: "s", Seq: ^uint64(0) - 1}
+	end, err := s.reserve(path, s.Seq)
+	if err != nil || end != ^uint64(0) {
+		t.Fatal("overflow")
+	}
+	s.Seq++
+	if _, err := s.reserve(path, end); err == nil {
+		t.Fatal("exhaustion not detected")
+	}
+}
+
+func TestExclusiveState(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), dir, false); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatal("expected lock contention", err)
 	}
 }
