@@ -609,16 +609,19 @@ public final class MainActivity extends Activity {
   }
   if(esp)addEspHome(d);else addDevice(d);
  }
+ int edgeSearchGeneration;
  void edgeRequest(String action,String node,String id,String mac,int attempt){
+  if(action.equals("nodes")&&attempt==0)edgeSearchGeneration++;
+  final int epoch=edgeSearchGeneration;
   if(!admin()||!visible||token==null)return;
   final int g=generation;
   if(busy){
-   if(attempt<40)handler.postDelayed(()->{if(g==generation)edgeRequest(action,node,id,mac,attempt+1);},3000);
+   if(attempt<40)handler.postDelayed(()->{if(g==generation&&epoch==edgeSearchGeneration)edgeRequest(action,node,id,mac,attempt+1);},3000);
    return;
   }
   final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
   request(()->out[0]=client.post("/edge/discovery",t,new JSONObject().put("action",action).put("node",node).put("id",id).put("mac",mac)),()->{
-   if(!visible||!admin()||g!=generation)return;
+   if(!visible||!admin()||g!=generation||epoch!=edgeSearchGeneration)return;
    JSONObject data=out[0];String state=data.optString("state"),task=data.optString("id");
    if(action.equals("nodes")){
     JSONArray nodes=arr(data,"nodes");ArrayList<String> labels=new ArrayList<>(),ids=new ArrayList<>();
@@ -627,24 +630,27 @@ public final class MainActivity extends Activity {
     if(ids.isEmpty()){status.setText("Нет доступных узлов Edge");return;}
     status.setText("Выберите объект");
     new AlertDialog.Builder(this).setTitle("Вспомогательные серверы").setItems(labels.toArray(new String[0]),(d,w)->{
-     String n=ids.get(w);new AlertDialog.Builder(this).setTitle(n).setItems(new String[]{"Поиск DHCP и ARP","Добавленные устройства"},(a,i)->{if(g==generation)edgeRequest(i==0?"start":"saved",n,"","",0);}).show();
+     String n=ids.get(w);new AlertDialog.Builder(this).setTitle(n).setItems(new String[]{"Поиск DHCP и ARP","Добавленные устройства"},(a,i)->{if(g==generation&&epoch==edgeSearchGeneration)edgeRequest(i==0?"start":"saved",n,"","",0);}).show();
     }).setNegativeButton("Закрыть",null).show();return;
    }
    if(state.equals("pending")&&attempt<35){
     status.setText(node+" · ожидание ответа Edge…");
-    handler.postDelayed(()->{if(g==generation)edgeRequest("result",node,task,"",attempt+1);},5000);return;
+    handler.postDelayed(()->{if(g==generation&&epoch==edgeSearchGeneration)edgeRequest("result",node,task,"",attempt+1);},5000);return;
    }
-   if(state.equals("saved")&&!action.equals("saved")){status.setText("Сохранено в реестре Edge");return;}
+   if(state.equals("saved")&&!action.equals("saved")){status.setText("Сохранено в реестре Edge");edgeRequest("result",node,id,"",0);return;}
    if(!state.equals("saved")&&!state.equals("ready")){status.setText(state.equals("offline")?"Нет связи с Edge":"Поиск недоступен. Проверьте Edge и повторите.");return;}
    JSONArray devices=arr(data,"devices");ArrayList<String> names=new ArrayList<>();
    for(int i=0;i<devices.length();i++){
     JSONObject r=devices.optJSONObject(i);String s=r.optString("state");
-    names.add(("added".equals(s)?"Уже добавлено":"new".equals(s)?"Новое":"Изменился адрес")+" · "+r.optString("name")+"\n"+r.optString("ip")+" · "+r.optString("mac"));
+    names.add(("added".equals(s)?"Уже добавлено":"new".equals(s)?"Новое":"address_changed".equals(s)?"Изменился адрес":"Конфликт адресов")+" · "+r.optString("name")+"\n"+r.optString("ip")+" · "+r.optString("mac"));
    }
-   status.setText(node+" · устройств: "+names.size());
+   status.setText(node+" · устройств: "+names.size()+(names.size()>=128?" · лимит снимка":""));
    new AlertDialog.Builder(this).setTitle(node+" · "+names.size()).setItems(names.toArray(new String[0]),(d,w)->{
-    JSONObject r=devices.optJSONObject(w);String s=r.optString("state");if(s.equals("added")||g!=generation)return;
-    new AlertDialog.Builder(this).setMessage(names.get(w)).setPositiveButton(s.equals("new")?"Добавить в реестр":"Обновить адрес",(a,i)->{if(g==generation)edgeRequest(s.equals("new")?"add":"update",node,task,r.optString("mac"),0);}).setNegativeButton("Отмена",null).show();
+    JSONObject r=devices.optJSONObject(w);String s=r.optString("state");if(g!=generation||epoch!=edgeSearchGeneration)return;
+    if(!s.equals("new")&&!s.equals("address_changed")){
+     new AlertDialog.Builder(this).setTitle(s.equals("added")?"Уже добавлено":"Конфликт адресов").setMessage(names.get(w)+"\n"+r.optString("site")+" · "+r.optString("node")+" · "+r.optString("protocol")).setPositiveButton("Закрыть",null).show();return;
+    }
+    new AlertDialog.Builder(this).setMessage(names.get(w)).setPositiveButton(s.equals("new")?"Добавить в реестр":"Обновить адрес",(a,i)->{if(g==generation&&epoch==edgeSearchGeneration)edgeRequest(s.equals("new")?"add":"update",node,task,r.optString("mac"),0);}).setNegativeButton("Отмена",null).show();
    }).setNegativeButton("Закрыть",null).show();
   },false);
  }
