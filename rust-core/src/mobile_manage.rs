@@ -118,6 +118,7 @@ macro_rules! change{($name:ident,$ty:ty,$is_admin:expr,$f:expr)=>{
 change!(device_add,web::registry::Device,true,|app,c,_,b|web::registry::save_device(app,c,b,true));
 change!(order_save,w::Order,true,w::order_write);
 async fn prefs_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<w::PersonalSave>)->ApiResult{mutate_with_guard(app,h,false,1,move|a,c,u|w::personal_write(a,c,u,b)).await}
+change!(site_move,w::SiteMove,true,w::site_move);
 change!(site_save,w::SiteSave,true,w::site_write);
 change!(site_remove,w::SiteDelete,true,|_,c,_,b|w::site_delete(c,b));
 async fn label(State(app):State<Shared>,h:HeaderMap,Json(b):Json<admin::Label>)->ApiResult{mutate_with_guard(app,h,true,2,move|a,c,u|Ok(Json(admin::label_write(a,c,u,b).map_err(invalid)?))).await}
@@ -146,6 +147,7 @@ change!(schedule_remove,Id,true,|_,c,u:&PublicAccount,b:Id|{
 });
 pub(super) fn routes()->Router<Shared>{
  Router::new().route("/api/v1/cameras/verify-streams",post(cameras_verify_streams)).route("/api/v1/cameras/probe",post(cameras_probe)).route("/api/v1/cameras",get(cameras_list).post(cameras_save)).route("/api/v1/cameras/archive",post(cameras_archive)).route("/api/v1/cameras/apply",post(cameras_apply)).route("/api/v1/cameras/restart-frigate",post(cameras_restart)).route("/api/v1/device-order",get(order).post(order_save)).route("/api/v1/personal-preferences",get(prefs).post(prefs_save))
+ .route("/api/v1/site-plans/move",post(site_move))
  .route("/api/v1/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024)))
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))

@@ -1,4 +1,4 @@
-"""Source-level regression: Android must not edit the server's floor plan."""
+"""Source-level regression: Android moves individual markers only on capable writable servers."""
 from pathlib import Path
 import re
 root = Path(__file__).resolve().parents[1]
@@ -9,6 +9,17 @@ editors = (src / "MobileEditors.java").read_text(encoding="utf-8")
 all_java = "\n".join(p.read_text(encoding="utf-8") for p in src.rglob("*.java"))
 assert "MAP_EDIT" not in all_java
 assert "/site-plans/save" not in all_java and "/site-plans/remove" not in all_java
+assert 'client.post("/site-plans/move",auth,body)' in main
+move = main.split(" boolean canMoveMarker(){",1)[1].split(" void renderMap(){",1)[0]
+for guard in ('admin()', 'extra.optBoolean("writable")','extra.optBoolean("marker_move")','mapData.optLong("id")==planId','view!=mapView','status==409'):
+    assert guard in move, guard
+assert re.findall(r'\.put\("([^"]+)"',move)==["id","revision","marker","x","y"]
+assert 'if(g!=generation||!visible||tab!=MAP||busy||extra!=before||mapData!=plan' in main
+assert 'handler.removeCallbacks(planPoll)' in main and 'client.get("/site-plans",auth)' in main
+assert 'choice=0;' in main and 'if(choice>0)openPlan(choice);' in main
+assert 'initial+delta/scale' in canvas
+assert 'ACTION_CANCEL:dragging=null' in canvas and 'ACTION_POINTER_DOWN:dragging=null' in canvas
+assert 'marker!=null&&moved&&!multi' in canvas and 'mover.move(marker.optString("id"),dragX,dragY)' in canvas
 assert "graphicPlan(" not in all_java and "mapObject(" not in all_java
 assert "tab=admin()?MAP:HOME;" in main
 assert 'a.get("/site-plans/"+id,t)' in main
@@ -31,7 +42,7 @@ assert "catchup[2].gap" in main and "account.equals(eventAccount))replayEvents(f
 assert "ScaleGestureDetector" in canvas and "ox+=x-lastX" in canvas
 assert not re.search(r"\.put\s*\(|\.remove\s*\(", canvas.replace("artwork.put(", ""))
 assert "TileTemperature" in canvas
-print("ANDROID MAP VIEWER PASS: no editing paths, direct navigation, plan and live sensor viewer preserved")
+print("ANDROID MAP VIEWER PASS: no full-plan writes, direct navigation, plan and live sensor viewer preserved")
 
 # Device discovery/registration belongs to Settings; normal device grid remains usable.
 settings_tools = main.split(" void renderDeviceSettings(){", 1)[1].split(" void renderDevices(){", 1)[0]

@@ -6,6 +6,24 @@ import org.json.*;
 import java.util.*;
 
 final class MapCanvas extends View{
+ interface MoveMarker{void move(String marker,float x,float y);}
+ MoveMarker mover;
+ private JSONObject dragging;
+ private float dragX,dragY;
+ void setMover(MoveMarker callback){mover=callback;dragging=null;invalidate();}
+ boolean draggingMarker(){return dragging!=null;}
+ private JSONObject hitMarker(float x,float y){
+  JSONObject hit=null;
+  double distance=Math.max(16*scale,24*getResources().getDisplayMetrics().density);
+  for(int i=objects.length()-1;i>=0;i--){
+   JSONObject o=objects.optJSONObject(i);
+   if(o==null||o.optString("device").isEmpty()||!("device".equals(o.optString("kind"))||"camera".equals(o.optString("kind"))))continue;
+   double d=Math.hypot(x-ox-f(o,"x")*scale,y-oy-f(o,"y")*scale);
+   if(d<distance){hit=o;distance=d;}
+  }
+  return hit;
+ }
+ private float coordinate(float initial,float delta){return Math.max(-4000f,Math.min(4000f,initial+delta/scale));}
  interface OpenDevice{void open(JSONObject d);}
  private final JSONArray objects;JSONArray devices;final OpenDevice action;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
  final Map<String,Bitmap> artwork=new HashMap<>();
@@ -46,7 +64,8 @@ final class MapCanvas extends View{
    if(background!=null){float x=f(o,"x"),y=f(o,"y"),w=f(o,"w"),h=f(o,"h"),k=Math.min(w/background.getWidth(),h/background.getHeight()),bw=background.getWidth()*k,bh=background.getHeight()*k;float l=x+(w-bw)/2,t=y+(h-bh)/2;c.save();c.rotate(f(o,"angle"),x,y);c.drawBitmap(background,null,new RectF(l,t,l+bw,t+bh),imagePaint);c.restore();}break;
   }
   for(String kind:new String[]{"building","room","wall","window","door","furniture","camera","device"})for(int i=0;i<objects.length();i++){JSONObject o=objects.optJSONObject(i);if(o==null||!kind.equals(o.optString("kind")))continue;float x=f(o,"x"),y=f(o,"y");
-   if(!roomTemperature(o).isEmpty())continue;
+   if(mover==null&&!roomTemperature(o).isEmpty())continue;
+   if(o==dragging){x=dragX;y=dragY;}
    p.setStyle(Paint.Style.FILL);p.setColor(0xff302c26);
    if(rect(o)){c.save();c.rotate(f(o,"angle"),x,y);RectF r=new RectF(x,y,x+f(o,"w"),y+f(o,"h"));switch(kind){case "wall":p.setColor(0xffa99b88);break;case "window":p.setColor(0xff6aabc3);break;case "door":p.setColor(0xffb88d57);break;case "furniture":p.setColor(0xff64564b);break;default:break;}c.drawRoundRect(r,kind.equals("room")?4:1,kind.equals("room")?4:1,p);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);p.setColor(0xffe4bd78);c.drawRoundRect(r,2,2,p);if(kind.equals("door")){float l=f(o,"w");c.drawArc(new RectF(x-l,y-l,x+l,y+l),0,90,false,p);c.drawLine(x,y,x,y+l,p);}p.setStyle(Paint.Style.FILL);c.restore();}
    else{
@@ -57,7 +76,7 @@ final class MapCanvas extends View{
    if(kind.equals("device")){String value=reading(find(o.optString("device")));if(!value.isEmpty()){p.setTextSize(14);p.setTypeface(Typeface.DEFAULT_BOLD);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3);p.setColor(0xff28241d);c.drawText(value,x+16,y+20,p);p.setStyle(Paint.Style.FILL);p.setColor(0xfff4f1eb);c.drawText(value,x+16,y+20,p);p.setTypeface(Typeface.DEFAULT);}}
   }
   for(int i=0;i<objects.length();i++){JSONObject r=objects.optJSONObject(i);if(r==null||!"room".equals(r.optString("kind")))continue;
-   ArrayList<String> values=new ArrayList<>();for(int j=0;j<objects.length();j++){JSONObject o=objects.optJSONObject(j);if(o==null)continue;JSONObject room=roomFor(o);if(room==null||!room.optString("id").equals(r.optString("id")))continue;String t=roomTemperature(o);if(!t.isEmpty())values.add(t);}
+   if(mover!=null)continue;ArrayList<String> values=new ArrayList<>();for(int j=0;j<objects.length();j++){JSONObject o=objects.optJSONObject(j);if(o==null)continue;JSONObject room=roomFor(o);if(room==null||!room.optString("id").equals(r.optString("id")))continue;String t=roomTemperature(o);if(!t.isEmpty())values.add(t);}
    if(values.isEmpty())continue;
    double a=Math.toRadians(f(r,"angle"));float w=f(r,"w"),h=f(r,"h"),x=f(r,"x")+(float)(w*Math.cos(a)-h*Math.sin(a))/2,y=f(r,"y")+(float)(w*Math.sin(a)+h*Math.cos(a))/2;
    p.setTypeface(Typeface.DEFAULT_BOLD);p.setTextSize(44);float widest=1;for(String t:values)widest=Math.max(widest,p.measureText(t));float size=Math.min(44,Math.min(44*w*.85f/widest,h/(values.size()*1.5f)));p.setTextSize(size);p.setColor(0x73edf4ff);p.setTextAlign(Paint.Align.CENTER);
@@ -78,11 +97,23 @@ final class MapCanvas extends View{
  }
  @Override public boolean onTouchEvent(MotionEvent e){
   zoom.onTouchEvent(e);switch(e.getActionMasked()){
-   case MotionEvent.ACTION_DOWN:getParent().requestDisallowInterceptTouchEvent(true);downX=lastX=e.getX();downY=lastY=e.getY();multi=moved=false;return true;
-   case MotionEvent.ACTION_POINTER_DOWN:multi=true;return true;
-   case MotionEvent.ACTION_MOVE:if(!multi&&!zoom.isInProgress()){float x=e.getX(),y=e.getY();if(Math.hypot(x-downX,y-downY)>8)moved=true;if(moved){ox+=x-lastX;oy+=y-lastY;invalidate();}lastX=x;lastY=y;}return true;
-   case MotionEvent.ACTION_UP:getParent().requestDisallowInterceptTouchEvent(false);if(!moved&&!multi){performClick();float x=(e.getX()-ox)/scale,y=(e.getY()-oy)/scale;for(int i=objects.length()-1;i>=0;i--){JSONObject o=objects.optJSONObject(i);if(o==null||rect(o)||!roomTemperature(o).isEmpty())continue;if(Math.hypot(x-f(o,"x"),y-f(o,"y"))<=Math.max(16,24/scale)){JSONObject d=find(o.optString("device"));if(d!=null){action.open(d);break;}}}}return true;
-   case MotionEvent.ACTION_CANCEL:getParent().requestDisallowInterceptTouchEvent(false);return true;
+   case MotionEvent.ACTION_DOWN:getParent().requestDisallowInterceptTouchEvent(true);downX=lastX=e.getX();downY=lastY=e.getY();multi=moved=false;
+    dragging=mover==null?null:hitMarker(downX,downY);
+    if(dragging!=null){dragX=f(dragging,"x");dragY=f(dragging,"y");}
+    return true;
+   case MotionEvent.ACTION_POINTER_DOWN:dragging=null;invalidate();multi=true;return true;
+   case MotionEvent.ACTION_MOVE:if(!multi&&!zoom.isInProgress()){float x=e.getX(),y=e.getY();if(Math.hypot(x-downX,y-downY)>8)moved=true;if(moved){
+     if(dragging!=null){dragX=coordinate(f(dragging,"x"),x-downX);dragY=coordinate(f(dragging,"y"),y-downY);}
+     else{ox+=x-lastX;oy+=y-lastY;}
+     invalidate();
+    }lastX=x;lastY=y;}return true;
+   case MotionEvent.ACTION_UP:getParent().requestDisallowInterceptTouchEvent(false);if(mover!=null){
+     JSONObject marker=dragging;dragging=null;invalidate();
+     if(marker!=null&&moved&&!multi)mover.move(marker.optString("id"),dragX,dragY);
+     return true;
+    }
+    if(!moved&&!multi){performClick();float x=(e.getX()-ox)/scale,y=(e.getY()-oy)/scale;for(int i=objects.length()-1;i>=0;i--){JSONObject o=objects.optJSONObject(i);if(o==null||rect(o)||!roomTemperature(o).isEmpty())continue;if(Math.hypot(x-f(o,"x"),y-f(o,"y"))<=Math.max(16,24/scale)){JSONObject d=find(o.optString("device"));if(d!=null){action.open(d);break;}}}}return true;
+   case MotionEvent.ACTION_CANCEL:dragging=null;invalidate();getParent().requestDisallowInterceptTouchEvent(false);return true;
   }return true;
  }
  @Override public boolean performClick(){super.performClick();return true;}

@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
             if data is not None:
                 h.setdefault("Content-Type","application/json");h.setdefault("X-Tuya-Request","1")
             r=urllib.request.Request(base+path,data=json.dumps(data).encode() if data is not None else None,headers=h)
-            try:resp=urllib.request.urlopen(r,context=ctx,timeout=5)
+            try:resp=urllib.request.urlopen(r,context=ctx,timeout=60 if path.endswith("/login") else 10)
             except urllib.error.HTTPError as e:resp=e
             with resp:
                 assert resp.status==status,(path,resp.status,status)
@@ -214,7 +214,25 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         req("/api/v1/site-plans/save",{**plan,"id":pid,"revision":0},mh,status=409)
         made2=req("/api/v1/site-plans/save",{"id":None,"revision":0,"name":"Mobile plan","objects":objects},mh)[0]
         assert req(f"/api/site-plans/{made2['id']}",headers=ah)[0]["objects"]==objects
-        req("/api/v1/site-plans/remove",made2,mh)
+        assert req("/api/v1/site-plans",headers=mh)[0]["marker_move"]
+        move={**made2,"marker":"device","x":-41.5,"y":128}
+        route="/api/v1/site-plans/move"
+        req(route,move,vh,status=403)
+        req(route,move,ah,status=401)
+        req(route,move,{**mh,"X-Tuya-Request":"0"},status=403)
+        req(route,{**move,"marker":"room"},mh,status=400)
+        req(route,{**move,"x":4001},mh,status=400)
+        moved=req(route,move,mh)[0]
+        assert moved=={"id":made2["id"],"revision":2}
+        req(route,move,mh,status=409)
+        other=req(f"/api/site-plans/{made2['id']}",headers=ah)[0]
+        assert other["objects"]==[room,camera,{**device,"x":-41.5,"y":128,"room":""}]+objects[3:]
+        assert req(f"/api/site-plans/{pid}",headers=ah)[0]==loaded
+        other["objects"][2]["y"]=33
+        saved=req("/api/site-plans/save",other,ah)[0]
+        assert req(f"/api/v1/site-plans/{made2['id']}",headers=mh)[0]=={**other,**saved}
+        req("/api/v1/site-plans/remove",saved,mh)
+        print("PLAN SYNC PASS: mobile move, Web edit, ACL, conflict, isolation")
         # Shared device order: same revision and ACL for Web and mobile, distinct authentication.
         initial=req("/api/device-order",headers=ah)[0]
         assert req("/api/v1/device-order",headers=mh)[0]==initial

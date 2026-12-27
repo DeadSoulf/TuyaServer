@@ -69,7 +69,7 @@ fn site_store(c:&Connection,b:&SiteSave)->std::result::Result<Value,ApiError>{
         if name==b.name&&old==raw{return Ok(json!({"id":id,"revision":rev}))}
         let next=rev.checked_add(1).ok_or_else(bad)?;
         if c.query_row("SELECT EXISTS(SELECT 1 FROM obsidian_site_plans WHERE name=?1 AND id<>?2)",params![b.name,id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(bad())}
-        c.execute("UPDATE obsidian_site_plans SET name=?2,objects_json=?3,revision=?4 WHERE id=?1 AND revision=?5",params![id,b.name,raw,next,rev]).map_err(internal)?;
+        if c.execute("UPDATE obsidian_site_plans SET name=?2,objects_json=?3,revision=?4 WHERE id=?1 AND revision=?5",params![id,b.name,raw,next,rev]).map_err(internal)?!=1{return Err(conflict())}
         Ok(json!({"id":id,"revision":next}))
     }else{
         if b.revision!=0||c.query_row("SELECT count(*) FROM obsidian_site_plans",[],|r|r.get::<_,i64>(0)).map_err(internal)?>=12||c.query_row("SELECT EXISTS(SELECT 1 FROM obsidian_site_plans WHERE name=?1)",[&b.name],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(bad())}
@@ -84,7 +84,7 @@ pub(in crate::http) fn mobile_plans(c:&Connection,u:&PublicAccount)->ApiResult{
         let mut q=c.prepare("SELECT id,name,revision FROM obsidian_site_plans ORDER BY id").map_err(internal)?;
         plans=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     }
-    Ok(Json(json!({"plans":plans,"writable":false})))
+    Ok(Json(json!({"plans":plans,"writable":false,"marker_move":true})))
 }
 pub(in crate::http) fn mobile_plan(app:&App,c:&Connection,u:&PublicAccount,id:i64)->ApiResult{
     is_admin(u)?;
@@ -113,13 +113,60 @@ pub(super) async fn site_get(State(app):State<Shared>,h:HeaderMap,axum::extract:
         tx.commit().map_err(internal)?;Ok(result)
     }).await
 }
-pub(in crate::http) fn site_write(app:&App,c:&Connection,u:&PublicAccount,b:SiteSave)->ApiResult{
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::http) struct SiteMove {
+    id: i64,
+    revision: i64,
+    marker: String,
+    x: f64,
+    y: f64,
+}
+
+// Called under the same immediate transaction as a full plan save.
+// Never reconstruct a plan from the filtered mobile response.
+pub(in crate::http) fn site_move(app:&App,c:&Connection,u:&PublicAccount,b:SiteMove)->ApiResult {
+    is_admin(u)?;
+    let (name,raw,revision)=site_row(c,b.id).map_err(internal)?.ok_or_else(conflict)?;
+    if revision!=b.revision {return Err(conflict())}
+    let mut objects:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
+    // Same inverse rotation and last matching room as Web siteRoomAt.
+    let room=objects.iter().rev().find(|r| {
+        if r.kind!="room" {return false}
+        let (sin,cos)=(-r.angle).to_radians().sin_cos();
+        let (dx,dy)=(b.x-r.x,b.y-r.y);
+        let (x,y)=(dx*cos-dy*sin,dx*sin+dy*cos);
+        x>=-1e-8 && y>=-1e-8 && x<=r.w+1e-8 && y<=r.h+1e-8
+    }).map(|r|r.id.clone()).unwrap_or_default();
+    let marker=objects.iter_mut().find(|o|o.id==b.marker && matches!(o.kind.as_str(),"device"|"camera")).ok_or_else(bad)?;
+    let (mut sources,_)=prefs_visible(app,c,u)?;
+    sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
+    if app.production {sources.extend(super::super::cameras::plan_sources(c).map_err(internal)?);}
+    if !sources.contains(&marker.device) {return Err(denied())}
+    marker.room=room;
+    marker.x=b.x;
+    marker.y=b.y;
+    Ok(Json(site_store(c,&SiteSave{id:Some(b.id),name,revision,objects})?))
+}
+
+pub(in crate::http) fn site_write(app:&App,c:&Connection,u:&PublicAccount,mut b:SiteSave)->ApiResult{
         is_admin(u)?;
         if !site_shape(&b){return Err(bad())}
         let(mut sources,_)=prefs_visible(app,c,u)?;
         sources.extend(crate::esphome_store::sources(c).map_err(internal)?);
     if app.production{sources.extend(super::super::cameras::plan_sources(c).map_err(internal)?);}
         if b.objects.iter().any(|o|!o.device.is_empty()&&!sources.contains(&o.device)){return Err(denied())}
+        // Reads redact unavailable sources. A round trip must not detach them.
+        if let Some(id)=b.id {
+            let (_,raw,revision)=site_row(c,id).map_err(internal)?.ok_or_else(conflict)?;
+            if revision!=b.revision {return Err(conflict())}
+            let old:Vec<SiteObject>=serde_json::from_str(&raw).map_err(internal)?;
+            for prior in old.iter().filter(|o|!o.device.is_empty() && !sources.contains(&o.device)) {
+                let marker=b.objects.iter_mut().find(|o|o.id==prior.id && o.kind==prior.kind).ok_or_else(conflict)?;
+                if !marker.device.is_empty() {return Err(conflict())}
+                marker.device.clone_from(&prior.device);
+            }
+        }
         Ok(Json(site_store(c,&b)?))
 }
 pub(in crate::http) fn site_delete(c:&Connection,b:SiteDelete)->ApiResult{
@@ -136,6 +183,19 @@ pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn site_plan_ignored_update_is_not_success() {
+        let c=Connection::open_in_memory().unwrap();
+        let mut b=SiteSave{id:None,revision:0,name:"House".into(),objects:vec![]};
+        let saved=site_store(&c,&b).ok().unwrap();
+        let id=saved["id"].as_i64().unwrap();
+        c.execute_batch("CREATE TRIGGER ignore_write BEFORE UPDATE ON obsidian_site_plans BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        b.id=Some(id);
+        b.revision=1;
+        b.name="Other".into();
+        assert!(matches!(site_store(&c,&b),Err(ApiError(StatusCode::CONFLICT,_))));
+        assert_eq!(site_row(&c,id).unwrap().unwrap(),("House".into(),"[]".into(),1));
+    }
     #[test]fn site_static_webp_background_validation(){
         let sample="UklGRjIAAABXRUJQVlA4ICYAAADQAgCdASogABgAPm00lkekIyIhKAgAgA2JaQAAPaOgAP77IYAAAA==";
         assert!(plan_image(sample));assert!(!plan_image("https://example.com/a.webp"));assert!(!plan_image("PHN2Zz4="));

@@ -1,4 +1,5 @@
 {
+  "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":false},
   "schema_version": 1,
   "observed_date": "2026-12-27",
   "source_base": "d8ec779a9e475cd96363a58d0e7a684729d36e8f",

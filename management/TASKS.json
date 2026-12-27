@@ -3,6 +3,7 @@
   "updated": "2026-12-27",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
+    {"id": "PLAN-SYNC", "title": "Общие координаты меток Web и Android", "owner": "core", "priority": "high", "status": "tested", "depends_on": [], "evidence": "personal_smoke.py и map_fit_smoke.js PASS, проверки Android по исходному коду PASS. Установка и проверка на телефоне отдельно."},
     {
       "id": "EDGE-01",
       "title": "Ядро Edge Lite",

@@ -60,6 +60,10 @@ async function editorSmoke(){
   setAttribute(k,v){this.attrs[k]=String(v)}
   addEventListener(k,v){this.handlers[k]=v}
   querySelectorAll(){return []}
+  contains(){return false}
+  setPointerCapture(){}
+  createSVGPoint(){return {matrixTransform(){return this}}}
+  getScreenCTM(){return {inverse(){return null}}}
  }
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new E(id));return nodes.get(id)};
  const editorNodes=['siteNew','siteRename','siteDelete','siteCommit','siteUndo','siteRedo','siteList'].map($);
@@ -73,16 +77,17 @@ async function editorSmoke(){
  const apartment={id:2,name:'Квартира',revision:1,objects:[image]};
  let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
  const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
+ let poll,hold,detailReads=0;
  const api=async(path,body)=>{
   if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable:true};
-  if(path==='site-plans/1')return clone(stored);
+  if(path==='site-plans/1'){detailReads++;const data=clone(stored);if(hold)await hold;return data}
   if(path==='site-plans/2')return clone(apartment);
-  if(path==='site-plans/save'){writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
+  if(path==='site-plans/save'){if(body.revision!==stored.revision)throw Object.assign(Error('Conflict'),{httpStatus:409});writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
   if(path==='cameras'||path==='frigate/status')return {cameras:[]};
   if(path==='cards/live')return {wifi:[],zigbee:{nodes:[raw]}};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:()=>0,activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
@@ -110,6 +115,30 @@ async function editorSmoke(){
  assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert.equal($('sitemap').parentNode,$('overviewPlanMount'));
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(stored.objects.some(o=>o.kind==='wall'));assert.equal(writes,1);
+ const before=detailReads;await poll();assert.equal(detailReads,before);
+ stored.revision++;stored.objects[1].x=320;
+ await poll();assert.equal(detailReads,before+1);assert.equal(writes,1);
+ assert($('siteSave').textContent.includes('ревизия 3'));
+ assert(site.mount('siteEditor'));await site.open();
+ const h=$('siteSvg').handlers;
+ const start={pointerId:1,target:{closest:s=>s==='[data-object]'?{dataset:{object:'d'}}:null},button:0,clientX:50,clientY:50};
+ const move={...start,clientX:180};
+ h.pointerdown(start);h.pointermove(move);await poll();h.pointercancel({...move,type:'pointercancel'});
+ assert.equal(writes,1);assert($('siteCommit').disabled);
+ h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
+ assert.equal(writes,2);assert(stored.objects[1].x>320);assert.equal(stored.revision,4);
+ stored.revision++;let resume;hold=new Promise(done=>resume=done);
+ const pending=poll();await Promise.resolve();await Promise.resolve();
+ h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
+ resume();await pending;hold=null;
+ assert.equal(writes,2);assert(!$('siteCommit').disabled);
+ assert($('sitePlanStatus').textContent.includes('Экспортируйте черновик'));
+ await poll();assert(!$('siteCommit').disabled);assert.equal(writes,2);
+ await $('siteReload').onclick();assert($('siteCommit').disabled);
+ $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
+ h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
+ assert.equal(writes,2);assert(!$('siteCommit').disabled);
+ console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
  assert(!site.mount('energy'));assert($('sitemap').hidden&&$('overviewPlanMount').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
  deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('overviewPlanMount').hidden&&$('sitemap').hidden);
  console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');

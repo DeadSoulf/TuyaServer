@@ -139,7 +139,7 @@ public final class MainActivity extends Activity {
   }
   if(visible)handler.postDelayed(this,30000);
  }};
- final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&(tab<=FAVORITES||tab==HOME||tab==MAP&&cameraDialog==null||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
+ final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&!(tab==MAP&&mapView!=null&&mapView.draggingMarker())&&(tab<=FAVORITES||tab==HOME||tab==MAP&&cameraDialog==null||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
  @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
  @Override protected void onNewIntent(android.content.Intent intent){
   super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
@@ -256,8 +256,8 @@ public final class MainActivity extends Activity {
   if(livePreview!=null){livePreview.relayout();return;}
   if(token!=null&&content!=null)render();
  }
- @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
- @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
+ @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(planPoll);handler.postDelayed(planPoll,5000);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(planPoll);handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();closeAccountDialog();unlockMethods.cancel();}
  @Override protected void onDestroy(){AlertJob.disable(this);closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();authExecutor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}
  int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -483,9 +483,9 @@ public final class MainActivity extends Activity {
    if(selected==HOME){weekUsage=out[7];weekMeter=loadedMeter[0];if(fetchedWeek[0])weekLoadedAt=android.os.SystemClock.elapsedRealtime();}
    status.setText("●  На связи · "+user);if(sameMapList&&mapData!=null&&mapView!=null&&mapView.isAttachedToWindow()){mapView.updateDevices(mapSources());return;}render();home.ensureDetail();
    if((selected==MAP)&&mapObjectChosen&&extra!=null&&mapData==null&&arr(extra,"plans").length()>0){
-    JSONArray plans=arr(extra,"plans");long choice=plans.optJSONObject(0).optLong("id");
+    JSONArray plans=arr(extra,"plans");long choice=0;
     for(int i=0;i<plans.length();i++)if(plans.optJSONObject(i).optLong("id")==planId)choice=planId;
-    openPlan(choice);
+    if(choice>0)openPlan(choice);else{mapObjectChosen=false;planId=0;render();}
    }
   },false);
  }
@@ -845,16 +845,71 @@ public final class MainActivity extends Activity {
   }).show();
  }
  JSONArray mapSources(){JSONArray rows=new JSONArray();for(int i=0;i<devices.length();i++)rows.put(devices.optJSONObject(i));if(admin())for(int i=0;i<mapCameras.length();i++)rows.put(mapCameras.optJSONObject(i));return rows;}
+ // Poll the small revision list independently of the slower telemetry cycle.
+ boolean checkingPlans;
+ final Runnable planPoll=new Runnable(){public void run(){
+  if(!visible)return;
+  handler.postDelayed(this,5000);
+  if(tab!=MAP||!admin()||token==null||busy||checkingPlans||cameraDialog!=null||mapPopupVisible||extra==null)return;
+  final int g=generation;final Api client=api;final String auth=token;
+  final JSONObject before=extra,plan=mapData;
+  checkingPlans=true;
+  executor.execute(()->{
+   try{
+    JSONObject list=client.get("/site-plans",auth);
+    handler.post(()->{
+     checkingPlans=false;
+     if(g!=generation||!visible||tab!=MAP||busy||extra!=before||mapData!=plan||cameraDialog!=null||mapPopupVisible)return;
+     if(mapView!=null&&mapView.draggingMarker())return;
+     if(!before.toString().equals(list.toString()))load();
+    });
+   }catch(Exception e){
+    handler.post(()->{
+     checkingPlans=false;
+     if(g!=generation||tab!=MAP||!visible||busy)return;
+     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Разблокируйте вход.");return;}
+     if(e instanceof Api.Failure&&((Api.Failure)e).status==403){extra=null;mapData=null;render();}
+     status.setText("Не удалось обновить планы. "+error(e));
+    });
+   }
+  });
+ }};
+ boolean canMoveMarker(){
+  return tab==MAP&&admin()&&token!=null&&extra!=null&&extra.optBoolean("writable")&&extra.optBoolean("marker_move")
+    &&mapObjectChosen&&mapData!=null&&planId>0&&mapData.optLong("id")==planId&&mapData.optLong("revision")>0;
+ }
+ void moveMarker(MapCanvas view,String marker,float x,float y){
+  if(!visible||view!=mapView||!canMoveMarker()||marker.isEmpty())return;
+  if(busy){Toast.makeText(this,"Идёт обновление. Повторите перемещение.",Toast.LENGTH_SHORT).show();return;}
+  final Api client=api;final String auth=token;final long id=planId,revision=mapData.optLong("revision");
+  final String[] message={null};
+  request(()->{
+   JSONObject body=new JSONObject().put("id",id).put("revision",revision).put("marker",marker).put("x",x).put("y",y);
+   try{
+    JSONObject saved=client.post("/site-plans/move",auth,body);
+    if(saved.optLong("id")!=id||saved.optLong("revision")<revision)message[0]="Сохранение не подтверждено";
+   }catch(Exception e){
+    if(e instanceof Api.Failure&&((Api.Failure)e).status==401)throw e;
+    message[0]=e instanceof Api.Failure&&((Api.Failure)e).status==409?
+      "План изменился. Проверьте положение метки после обновления.":"Перемещение не подтверждено. "+error(e);
+   }
+  },()->{
+   if(message[0]!=null)Toast.makeText(this,message[0],Toast.LENGTH_LONG).show();
+   if(tab==MAP&&planId==id)mapData=null;
+   load();
+  },true);
+ }
  void renderMap(){
   mapView=null;
   JSONArray plans=arr(extra,"plans");
   if(plans.length()==0){caption(card("План дома"),extra==null?"Загрузка…":"Нет сохранённого плана. Настройте его в веб-интерфейсе.");return;}
   if(!mapObjectChosen){
+   addSpacedButton(card("Планы"),"Выбрать объект",()->chooseMapPopup(arr(extra,"plans")));
    chooseMapPopup(plans);
    return;
   }
   LinearLayout map=card("");
-  addSpacedButton(map,"← Квартира / Участок",()->{mapObjectChosen=false;mapData=null;chooseMapPopup(arr(extra,"plans"));});
+  addSpacedButton(map,"← Квартира / Участок",()->{if(!busy)chooseMapPopup(arr(extra,"plans"));});
   addSpacedButton(map,"Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
   MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}")){
@@ -863,6 +918,15 @@ public final class MainActivity extends Activity {
    else status.setText("Камера отключена или ожидает применения настроек");
   }else showDevice(d);});
   mapView=view;
+  caption(map,mapData.optString("name"));
+  if(canMoveMarker()){
+   CheckBox edit=new CheckBox(this);edit.setText("Перемещать метки перетаскиванием");edit.setTextColor(TEXT);
+   edit.setOnCheckedChangeListener((button,checked)->{
+    if(checked)view.setMover((marker,x,y)->moveMarker(view,marker,x,y));
+    else view.setMover(null);
+   });
+   map.addView(edit);
+  }
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
   map.addView(button("Вписать",()->view.post(()->{view.fit();view.invalidate();})));
@@ -877,7 +941,7 @@ public final class MainActivity extends Activity {
   addSpacedButton(choices,"Участок",()->{popup.dismiss();chooseMapObject(plans,"Участок");});
   popup.setOnDismissListener(()->mapPopupVisible=false);
   View anchor=bottomNav!=null?bottomNav:root;
-  anchor.post(()->{if(tab==MAP&&!mapObjectChosen&&mapPopupVisible&&anchor.getWindowToken()!=null)popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));else mapPopupVisible=false;});
+  anchor.post(()->{if(tab==MAP&&mapPopupVisible&&anchor.getWindowToken()!=null)popup.showAtLocation(anchor,Gravity.BOTTOM|Gravity.LEFT,dp(12),dp(78));else mapPopupVisible=false;});
  }
  void chooseMapObject(JSONArray plans,String space){
   ArrayList<Long> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();

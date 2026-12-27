@@ -697,7 +697,7 @@ button:disabled{opacity:.65;cursor:not-allowed}
 <p data-site-editor class="subtle">Условные координаты, не обмерный чертёж. Планы хранятся на сервере. Сектор камеры задаётся вручную; управление — только разрешёнными устройствами.</p>
 <section><div class="site-toolbar"><label>План<select id="sitePlan"></select></label><button data-site-editor id="siteNew" type="button">+ План / этаж</button><button data-site-editor id="siteRename" type="button">Название</button><button data-site-editor id="siteDelete" type="button">Удалить план</button><button data-site-editor id="siteCommit" class="primary" type="button" disabled>Сохранить на сервере</button><button data-site-editor id="siteReload" type="button">Загрузить с сервера</button></div><p id="sitePlanStatus" class="subtle" role="status"></p></section><div id="map-layout"><section><div class="site-toolbar"><button id="siteMinus" aria-label="Уменьшить">−</button><button id="sitePlus" aria-label="Увеличить">+</button><button id="siteFit">Вписать карту</button><button data-site-editor id="siteResetView">Сбросить вид</button><span id="siteZoom" class="subtle">100%</span><button id="siteRefresh">Обновить устройства</button></div>
 <svg id="siteSvg" viewBox="0 0 800 600" role="img" aria-label="Интерактивная схема территории"><defs><pattern id="siteGrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#302d29" stroke-width="1"/></pattern></defs><g id="siteWorld"></g></svg>
-<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В режиме редактирования можно перемещать объекты. У привязанных датчиков отображаются температура и влажность; «—» означает отсутствие свежих данных, «кэш» — облачный снимок.</p><div class="site-toolbar"><button data-site-editor id="siteExport">Экспорт JSON</button><button data-site-editor id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button data-site-editor id="siteLegacy" type="button">Импорт старой карты</button><span data-site-editor id="siteSave" role="status" class="subtle"></span></div></section>
+<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В сохранённом плане перемещение датчика или камеры сохраняется автоматически, если нет других правок. Черновики сохраняйте кнопкой «Сохранить на сервере». У привязанных датчиков отображаются температура и влажность; «—» означает отсутствие свежих данных, «кэш» — облачный снимок.</p><div class="site-toolbar"><button data-site-editor id="siteExport">Экспорт JSON</button><button data-site-editor id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button data-site-editor id="siteLegacy" type="button">Импорт старой карты</button><span data-site-editor id="siteSave" role="status" class="subtle"></span></div></section>
 <section id="siteInspector"><h2 data-site-editor>Слои карты</h2><div data-site-editor id="obsMapLayers" class="obs-map-layers"><label><input type="checkbox" data-layer="building" checked>Строения</label><label><input type="checkbox" data-layer="room" checked>Помещения</label><label><input type="checkbox" data-layer="wall" checked>Стены</label><label><input type="checkbox" data-layer="door" checked>Двери</label><label><input type="checkbox" data-layer="window" checked>Окна</label><label><input type="checkbox" data-layer="furniture" checked>Мебель</label><label><input type="checkbox" data-layer="device" checked>Устройства</label><label><input type="checkbox" data-layer="camera" checked>Камеры и секторы</label></div><h2 data-site-editor>Объекты карты</h2><div data-site-editor id="siteAdd" class="site-toolbar" hidden><button data-site-add="building">Строение</button><button data-site-add="room">Помещение</button><button data-site-add="wall">Стена</button><button data-site-add="door">Дверь</button><button data-site-add="window">Окно</button><button data-site-add="furniture">Мебель</button><button data-site-add="device">Устройство</button><button data-site-add="camera">Камера</button></div><div data-site-editor class="site-toolbar"><button id="siteUndo" type="button">↶ Отмена</button><button id="siteRedo" type="button">↷ Повтор</button><button id="siteDuplicate" type="button">Копировать</button><label><input id="siteSnap" type="checkbox" checked> Привязка к сетке</label></div><div data-site-editor><h3>Устройства из реестра</h3><input id="siteSearch" placeholder="Поиск датчиков и камер" aria-label="Поиск устройств"><div id="sitePalette"></div></div><div data-site-editor id="siteList" class="site-list"></div><div id="siteFields" class="site-form"></div><p id="siteStatus" class="subtle" role="status"></p></section></div></div></div>
 <div id="diagnostics" class="page" hidden><div class="device-header"><div><h1>Диагностика</h1><p>Проверка сервера и SQLite</p></div><button id="uiDiagRefresh">Обновить</button></div><div id="uiDiagSummary" class="grid"></div><section><div class="section-heading"><h2>Состояние служб</h2><button id="obsDiagExport" type="button" disabled>Экспорт JSON</button></div><div id="obsDiagServices" class="system-list"></div><p id="obsDiagStamp" class="subtle"></p></section><section><div class="section-heading"><h2>Время физического опроса</h2><span class="subtle">С момента запуска ядра</span></div><div class="scroll"><table><thead><tr><th>Тип</th><th>Операций</th><th>Среднее чтение</th><th>Макс. чтение</th><th>Средний интервал успешных чтений</th><th>Макс. интервал</th></tr></thead><tbody id="obsPollTiming"></tbody></table></div><p id="obsPollTimingStatus" class="subtle"></p></section><section><details><summary>Подробные данные диагностики</summary><pre id="diag"></pre></details></section></div>
 <div id="events" class="page" hidden><div class="device-header"><div><h1>Журнал событий</h1><p>Последние 100 записей сервера</p></div><button id="uiEventRefresh">Обновить</button></div><section><div class="site-toolbar"><label>Поиск<input id="uiEventSearch" type="search" placeholder="Текст события"></label><label>Дата<input id="obsEventDate" type="date"></label><button id="obsEventReset" type="button">Сбросить фильтры</button><button id="obsEventCsv" type="button">CSV</button><button id="obsEventJson" type="button">JSON</button><span id="uiEventCount" class="subtle"></span></div><div id="obsEventStats" class="grid"></div><div class="scroll" id="eventRows" aria-live="polite"></div><section><h2>Активность по часам</h2><p class="subtle">По загруженным записям и выбранному фильтру</p><div id="obsEventActivity" class="obs-activity" role="img" aria-label="Количество событий по часам"></div><div class="obs-activity-labels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div></section></section></div>
@@ -1945,7 +1945,7 @@ const site=(()=>{
   const ids=new Set(),result=raw.map(o=>{
    if(!o||typeof o.id!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(o.id)||ids.has(o.id)||!Object.hasOwn(names,o.kind))throw Error('Некорректный объект или повтор идентификатора');
    ids.add(o.id);
-   const text=(v,f)=>String(v||f).replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim().slice(0,100)||f;
+   const text=(v,f)=>Array.from(String(v||f).replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim()).slice(0,100).join('')||f;
    const linked=['device','camera'].includes(o.kind);
    if(o.kind==='image'&&(typeof o.image!=='string'||o.image.length>150000||!/^UklGR[A-Za-z0-9+/]*={0,2}$/.test(o.image)))throw Error('Некорректный фон WebP');
    return {id:o.id,kind:o.kind,name:text(o.name,names[o.kind]),x:bound(o.x,-4000,4000,100),y:bound(o.y,-4000,4000,100),w:bound(o.w,20,1000,120),h:bound(o.h,20,1000,80),angle:bound(o.angle,0,359,0),fov:bound(o.fov,10,180,90),range:bound(o.range,20,600,100),device:linked&&typeof o.device==='string'?o.device.slice(0,400):'',room:linked&&typeof o.room==='string'?o.room:'',...(o.kind==='image'?{image:o.image}:{})}
@@ -2010,12 +2010,13 @@ const site=(()=>{
  $('siteReload').onclick=()=>pull(true);
  $('siteNew').onclick=async()=>{if(busy||!writable||!discard())return;const name=prompt('Название этажа или территории','Новый план')?.trim().slice(0,100);if(!name)return;planId=null;revision=0;objects=[];planName=name;dirty=true;selectPlan();resetView();status()};
  $('siteRename').onclick=()=>{if(busy||!writable)return;const name=prompt('Название плана',planName)?.trim().slice(0,100);if(name&&name!==planName){planName=name;save();status('Название: '+planName)}};
- $('siteCommit').onclick=async()=>{
+ $('siteCommit').onclick=commitPlan;
+ async function commitPlan(){
   if(busy||!dirty||!writable||!loaded)return;
   const n=++seq,who=activeUser,body={id:planId,revision,name:planName,objects:structuredClone(objects)};busy=true;setEdit(false);status();
   let message='';
   try{const d=await api('site-plans/save',body);if(n!==seq||who!==activeUser)return;planId=d.id;revision=d.revision;dirty=false;const list=await api('site-plans');if(n!==seq||who!==activeUser)return;plans=list.plans;writable=list.writable===true;selectPlan();message='Сохранено: '+planName}
-  catch(e){if(n===seq&&who===activeUser)message=e.message+' · черновик можно экспортировать; не повторяйте без проверки'}
+  catch(e){if(n===seq&&who===activeUser)message=!dirty?'План сохранён, список пока не обновлён':e.httpStatus===409?'План изменён на другом устройстве. Экспортируйте черновик и загрузите новую версию с сервера.':e.message+' · черновик можно экспортировать; не повторяйте без проверки'}
   finally{if(n===seq&&who===activeUser){busy=false;setEdit(editorMode);status(message);panel()}}
  };
  $('siteDelete').onclick=async()=>{
@@ -2107,9 +2108,23 @@ const site=(()=>{
  $('siteEdit').onclick=()=>{if(busy||!writable)return;setEdit(!edit);draw();panel()};
  $('sitePlus').onclick=()=>zoom(scale*1.2);$('siteMinus').onclick=()=>zoom(scale/1.2);$('siteFit').onclick=fit;$('siteResetView').onclick=()=>{scale=1;ox=oy=0;draw()};
  svg.addEventListener('wheel',e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.12:1/1.12),point(e))},{passive:false});
- svg.addEventListener('pointerdown',e=>{if(e.button!==0||busy)return;const id=e.target.closest('[data-object]')?.dataset.object,p=point(e);if(!id&&!edit){selected=null;panel();draw()}if(id){selected=id;panel();draw();if(!edit){const o=get();if(o?.kind==='camera'&&o.device.startsWith('camera:')&&mapCameras.has(o.device))run(()=>openMapCamera(mapCameras.get(o.device).raw.id));return}}drag={id:id||null,p,ox,oy,x:get()?.x,y:get()?.y,w:get()?.w,h:get()?.h,resize:!!e.target.closest('[data-resize]')};svg.setPointerCapture(e.pointerId)});
- svg.addEventListener('pointermove',e=>{if(!drag)return;const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.id){const o=get();if(o){if(drag.resize){const a=o.angle*Math.PI/180;o.w=bound(snap(drag.w+(dx*Math.cos(a)+dy*Math.sin(a))/scale),20,1000,20);o.h=bound(snap(drag.h+(-dx*Math.sin(a)+dy*Math.cos(a))/scale),20,1000,20)}else{o.x=bound(snap(drag.x+dx/scale),-4000,4000,0);o.y=bound(snap(drag.y+dy/scale),-4000,4000,0)}}}else{ox=drag.ox+dx;oy=drag.oy+dy}draw()});
- const finish=()=>{if(!drag)return;if(drag.id){const o=get();if(o?.device&&!drag.resize){o.room=siteRoomAt(objects,o.x,o.y);}if(snapshot()!==baseline)save();panel()}drag=null};svg.addEventListener('pointerup',finish);svg.addEventListener('pointercancel',finish);
+ svg.addEventListener('pointerdown',e=>{if(e.button!==0||busy||drag)return;const id=e.target.closest('[data-object]')?.dataset.object,p=point(e);if(!id&&!edit){selected=null;panel();draw()}if(id){selected=id;panel();draw();if(!edit){const o=get();if(o?.kind==='camera'&&o.device.startsWith('camera:')&&mapCameras.has(o.device))run(()=>openMapCamera(mapCameras.get(o.device).raw.id));return}}drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:get()?.x,y:get()?.y,w:get()?.w,h:get()?.h,resize:!!e.target.closest('[data-resize]')};svg.setPointerCapture(e.pointerId)});
+ svg.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.pointerId)return;const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.id){const o=get();if(o){if(drag.resize){const a=o.angle*Math.PI/180;o.w=bound(snap(drag.w+(dx*Math.cos(a)+dy*Math.sin(a))/scale),20,1000,20);o.h=bound(snap(drag.h+(-dx*Math.sin(a)+dy*Math.cos(a))/scale),20,1000,20)}else{o.x=bound(snap(drag.x+dx/scale),-4000,4000,0);o.y=bound(snap(drag.y+dy/scale),-4000,4000,0)}}}else{ox=drag.ox+dx;oy=drag.oy+dy}draw()});
+ function finish(e){
+  if(!drag||e.pointerId!==drag.pointerId)return;
+  const start=drag,o=get();drag=null;
+  if(!o||o.id!==start.id)return;
+  if(e.type!=='pointerup'){
+   Object.assign(o,{x:start.x,y:start.y,w:start.w,h:start.h});draw();panel();return
+  }
+  const moved=!start.resize&&(o.x!==start.x||o.y!==start.y);
+  const auto=moved&&planId&&!dirty&&['device','camera'].includes(o.kind);
+  if(moved&&o.device)o.room=siteRoomAt(objects,o.x,o.y);
+  if(snapshot()!==baseline)save();
+  panel();
+  if(auto)return commitPlan()
+ }
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,finish);
  $('siteAdd').onclick=e=>{const k=e.target.closest('[data-site-add]')?.dataset.siteAdd;add(k,(380-ox)/scale,(280-oy)/scale)};
  svg.addEventListener('dragover',e=>{if(edit&&e.dataTransfer.types.includes('application/x-tuyaserver-device')){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
  svg.addEventListener('drop',e=>{if(!edit)return;const k=e.dataTransfer.getData('application/x-tuyaserver-device'),d=lookup().get(k);if(!d)return;e.preventDefault();const p=point(e);add(d.type==='camera'?'camera':'device',(p.x-ox)/scale,(p.y-oy)/scale,k,d.name)});
@@ -2133,6 +2148,34 @@ const site=(()=>{
  async function open(inventoryReady=false){if(!isAdmin()||$('sitemap').hidden)return;resetAccount();
  inventoryValid=false;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();if(!inventoryReady)await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel();await refreshMapReadings()}
  $('siteRefresh').onclick=()=>run(()=>open());
+ // Check only revisions until the visible plan changes. Never replace an edit in flight.
+ let polling=false,offline=false;
+ async function syncPlan(){
+  const n=seq,who=activeUser,id=planId;
+  const current=()=>n===seq&&who===activeUser&&who===account&&isAdmin()&&id===planId&&
+   !document.hidden&&!$('panel').hidden&&!$('sitemap').hidden&&!busy&&!dirty&&!drag&&
+   !$('siteFields').contains(document.activeElement);
+  if(polling||!current())return;
+  polling=true;
+  try{
+   if(!loaded){await pull(false);return}
+   const list=await api('site-plans');
+   if(!current())return;
+   const entry=list.plans.find(p=>p.id===id);
+   if(!entry&&(id||list.plans.length&&!editorMode)){await pull(false);return}
+   if(entry&&entry.revision!==revision){
+    const fresh=await api('site-plans/'+id);
+    if(!current()||fresh.id!==id)return;
+    objects=normalize(fresh.objects);planName=fresh.name;revision=fresh.revision;
+    undo=[];redo=[];baseline=snapshot();if(!get())selected=null;
+    writable=list.writable===true;setEdit(editorMode);draw()
+   }else if(writable!==(list.writable===true)){writable=list.writable===true;setEdit(editorMode)}
+   if(JSON.stringify(plans)!==JSON.stringify(list.plans)){plans=list.plans;selectPlan();status()}
+   if(offline){offline=false;status()}
+  }catch(e){if(current()){offline=true;status('Не удалось обновить план. Повторим автоматически.')}}
+  finally{polling=false}
+ }
+ setInterval(syncPlan,5000);
  setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},30000);
  return {open,mode,mount,allowNavigation,updateEsp(){if(!edit&&!busy&&!drag){draw();panel()}}};
 })();
