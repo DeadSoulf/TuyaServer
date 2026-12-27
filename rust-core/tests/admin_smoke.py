@@ -102,6 +102,9 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         if climates:
             from urllib.parse import urlencode
             req("/api/climate/history?"+urlencode({"did":climates[0]["id"],"metric":"temperature"}),headers=ah)
+        req("/api/edge/nodes",status=401)
+        req("/api/edge/nodes",headers=wh,status=403)
+        assert req("/api/edge/nodes",headers=ah)[0]=={"state":"disabled","nodes":[]}
         req("/api/scenario-preview",headers=wh,status=403)
         req("/api/alerts",headers=wh,status=403)
         req("/api/timezone",{"timezone":"UTC"},wh,status=403)
