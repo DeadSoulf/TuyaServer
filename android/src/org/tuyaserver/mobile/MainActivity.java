@@ -553,6 +553,7 @@ public final class MainActivity extends Activity {
   tools.addView(button("+ Добавить устройство",()->addDevice(null)));
   tools.addView(button("Найти устройства Zigbee через шлюз",()->refreshZigbee()));
   tools.addView(button("Поиск ESPHome",()->scanEspHome()));
+  tools.addView(button("Поиск через Edge",()->edgeRequest("nodes","","","",0)));
   tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
   caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
  }
@@ -588,14 +589,73 @@ public final class MainActivity extends Activity {
    }catch(JSONException e){status.setText("Некорректный шлюз");}
   }).setNegativeButton("Отмена",null).show();
  }
+ String discoveryState(JSONObject d){
+  JSONObject r=d.optJSONObject("registry");return r==null?"unknown":r.optString("state","unknown");
+ }
+ String discoveryStatus(JSONObject d){
+  switch(discoveryState(d)){
+   case "added":return "Уже добавлено";
+   case "address_changed":return "Изменился адрес";
+   case "address_conflict":return "Конфликт адресов";
+   case "new":return "Новое";
+   default:return "Не идентифицировано";
+  }
+ }
+ void pickDiscovery(JSONObject d,boolean esp){
+  if(!admin()||!visible)return;
+  String s=discoveryState(d);
+  if("added".equals(s)||"address_conflict".equals(s)||"address_changed".equals(s)){
+   status.setText(discoveryStatus(d)+" · "+d.optString("address"));return;
+  }
+  if(esp)addEspHome(d);else addDevice(d);
+ }
+ void edgeRequest(String action,String node,String id,String mac,int attempt){
+  if(!admin()||!visible||token==null)return;
+  final int g=generation;
+  if(busy){
+   if(attempt<40)handler.postDelayed(()->{if(g==generation)edgeRequest(action,node,id,mac,attempt+1);},3000);
+   return;
+  }
+  final Api client=api;final String t=token;final JSONObject[] out=new JSONObject[1];
+  request(()->out[0]=client.post("/edge/discovery",t,new JSONObject().put("action",action).put("node",node).put("id",id).put("mac",mac)),()->{
+   if(!visible||!admin()||g!=generation)return;
+   JSONObject data=out[0];String state=data.optString("state"),task=data.optString("id");
+   if(action.equals("nodes")){
+    JSONArray nodes=arr(data,"nodes");ArrayList<String> labels=new ArrayList<>(),ids=new ArrayList<>();
+    for(int i=0;i<nodes.length();i++){JSONObject n=nodes.optJSONObject(i);if(n==null||"revoked".equals(n.optString("status")))continue;
+     ids.add(n.optString("node"));labels.add(n.optString("site")+" · "+n.optString("node")+("recent".equals(n.optString("status"))?"":" · нет связи"));}
+    if(ids.isEmpty()){status.setText("Нет доступных узлов Edge");return;}
+    status.setText("Выберите объект");
+    new AlertDialog.Builder(this).setTitle("Вспомогательные серверы").setItems(labels.toArray(new String[0]),(d,w)->{
+     String n=ids.get(w);new AlertDialog.Builder(this).setTitle(n).setItems(new String[]{"Поиск DHCP и ARP","Добавленные устройства"},(a,i)->{if(g==generation)edgeRequest(i==0?"start":"saved",n,"","",0);}).show();
+    }).setNegativeButton("Закрыть",null).show();return;
+   }
+   if(state.equals("pending")&&attempt<35){
+    status.setText(node+" · ожидание ответа Edge…");
+    handler.postDelayed(()->{if(g==generation)edgeRequest("result",node,task,"",attempt+1);},5000);return;
+   }
+   if(state.equals("saved")&&!action.equals("saved")){status.setText("Сохранено в реестре Edge");return;}
+   if(!state.equals("saved")&&!state.equals("ready")){status.setText(state.equals("offline")?"Нет связи с Edge":"Поиск недоступен. Проверьте Edge и повторите.");return;}
+   JSONArray devices=arr(data,"devices");ArrayList<String> names=new ArrayList<>();
+   for(int i=0;i<devices.length();i++){
+    JSONObject r=devices.optJSONObject(i);String s=r.optString("state");
+    names.add(("added".equals(s)?"Уже добавлено":"new".equals(s)?"Новое":"Изменился адрес")+" · "+r.optString("name")+"\n"+r.optString("ip")+" · "+r.optString("mac"));
+   }
+   status.setText(node+" · устройств: "+names.size());
+   new AlertDialog.Builder(this).setTitle(node+" · "+names.size()).setItems(names.toArray(new String[0]),(d,w)->{
+    JSONObject r=devices.optJSONObject(w);String s=r.optString("state");if(s.equals("added")||g!=generation)return;
+    new AlertDialog.Builder(this).setMessage(names.get(w)).setPositiveButton(s.equals("new")?"Добавить в реестр":"Обновить адрес",(a,i)->{if(g==generation)edgeRequest(s.equals("new")?"add":"update",node,task,r.optString("mac"),0);}).setNegativeButton("Отмена",null).show();
+   }).setNegativeButton("Закрыть",null).show();
+  },false);
+ }
  void scanEspHome(){
   if(!admin()||busy||token==null)return;Api client=api;String t=token;JSONObject[] out=new JSONObject[1];
   request(()->out[0]=client.post("/esphome/discover",t,new JSONObject()),()->{
    if(!visible||!admin())return;
    JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> devicesFound=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
-   for(int i=0;i<rows.length();i++){JSONObject n=rows.optJSONObject(i);if(n!=null&&n.optInt("api_port")>0){devicesFound.add(n);names.add(n.optString("name")+" · "+n.optString("address"));}}
+   for(int i=0;i<rows.length();i++){JSONObject n=rows.optJSONObject(i);if(n!=null&&n.optInt("api_port")>0){devicesFound.add(n);names.add(discoveryStatus(n)+" · "+n.optString("name")+" · "+n.optString("address"));}}
    if(devicesFound.isEmpty()){new AlertDialog.Builder(this).setTitle("ESPHome").setMessage("Не получены объявления Native API. Можно добавить адрес вручную.").setPositiveButton("Вручную",(d,w)->addEspHome(null)).setNegativeButton("Закрыть",null).show();return;}
-   new AlertDialog.Builder(this).setTitle("ESPHome · неподтверждённые узлы").setItems(names.toArray(new String[0]),(d,w)->addEspHome(devicesFound.get(w))).setNegativeButton("Закрыть",null).show();
+   new AlertDialog.Builder(this).setTitle("ESPHome · неподтверждённые узлы").setItems(names.toArray(new String[0]),(d,w)->pickDiscovery(devicesFound.get(w),true)).setNegativeButton("Закрыть",null).show();
   },false);
  }
  void addEspHome(JSONObject candidate){
@@ -628,10 +688,10 @@ public final class MainActivity extends Activity {
    if(!visible||!admin())return;status.setText("Поиск завершён");
    JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> found=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
    for(int i=0;i<rows.length();i++){JSONObject d=rows.optJSONObject(i);if(d==null)continue;
-    found.add(d);labels.add(d.optString("id")+" · "+d.optString("address")+" · Tuya "+d.optString("version"));
+    found.add(d);labels.add(discoveryStatus(d)+" · "+d.optString("id")+" · "+d.optString("address")+" · Tuya "+d.optString("version"));
    }
    if(found.isEmpty()){new AlertDialog.Builder(this).setTitle("Поиск устройств").setMessage("За 8 секунд не получено объявлений Tuya 3.4/3.5. Устройство может быть в другой сети или не передавать объявления.").setPositiveButton("Добавить вручную",(d,w)->addDevice(null)).setNegativeButton("Закрыть",null).show();return;}
-   new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->addDevice(found.get(w))).setNegativeButton("Закрыть",null).show();
+   new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->pickDiscovery(found.get(w),false)).setNegativeButton("Закрыть",null).show();
   });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Войдите заново.");return;}
     String message=e instanceof Api.Failure&&((Api.Failure)e).status==404?"Обновите сервер до Core 1.1.27 для поиска устройств.":e instanceof Api.Failure&&((Api.Failure)e).status==409?"Пассивный поиск занят. Повторите позже.":error(e);
