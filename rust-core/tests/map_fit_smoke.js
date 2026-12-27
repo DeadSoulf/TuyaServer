@@ -68,11 +68,15 @@ async function editorSmoke(){
  $('siteSearch').value='';
  const room={id:'r',kind:'room',name:'Кухня',x:0,y:0,w:200,h:200,angle:0,fov:90,range:100,device:'',room:''};
  const marker={id:'d',kind:'device',name:'Термометр',x:80,y:100,w:120,h:80,angle:0,fov:90,range:100,device:'zigbee:g/d',room:'r'};
+ const sample='UklGRjIAAABXRUJQVlA4ICYAAADQAgCdASogABgAPm00lkekIyIhKAgAgA2JaQAAPaOgAP77IYAAAA==';
+ const image={...room,id:'bg',kind:'image',name:'Фон плана',w:800,h:600,image:sample};
+ const apartment={id:2,name:'Квартира',revision:1,objects:[image]};
  let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
  const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
  const api=async(path,body)=>{
-  if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision}],writable:true};
+  if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable:true};
   if(path==='site-plans/1')return clone(stored);
+  if(path==='site-plans/2')return clone(apartment);
   if(path==='site-plans/save'){writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
   if(path==='cameras'||path==='frigate/status')return {cameras:[]};
   if(path==='cards/live')return {wifi:[],zigbee:{nodes:[raw]}};
@@ -86,6 +90,15 @@ async function editorSmoke(){
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(hasText($('siteWorld'),'23,5 °C'));
  const temperature=$('siteWorld').children.find(n=>n.textContent==='23,5 °C');assert.equal(temperature.attrs.x,100);assert.equal(temperature.attrs.y,100);assert.equal(temperature.attrs.opacity,.45);assert(!hasText($('siteWorld'),'Термометр'));
+ assert.equal(writes,0);
+ $('sitePlan').value='2';await $('sitePlan').onchange();
+ const bg=$('siteWorld').children.find(n=>n.tag==='image');
+ assert.equal(bg.attrs.href,'data:image/webp;base64,'+sample);
+ assert.equal(bg.attrs.preserveAspectRatio,'xMidYMid meet');
+ assert.equal(bg.attrs.width,800);assert.equal(bg.attrs.height,600);
+ $('sitePlan').value='1';await $('sitePlan').onchange();
+ assert(hasText($('siteWorld'),'23,5 °C'));
+ assert(!$('siteWorld').children.some(n=>n.tag==='image'));
  assert.equal(writes,0);
  assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert($('overviewPlanMount').hidden);await site.open();
  assert(!$('siteNew').hidden&&!$('siteAdd').hidden);

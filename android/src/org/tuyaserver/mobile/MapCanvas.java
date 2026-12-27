@@ -9,10 +9,11 @@ final class MapCanvas extends View{
  interface OpenDevice{void open(JSONObject d);}
  private final JSONArray objects;JSONArray devices;final OpenDevice action;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
  final Map<String,Bitmap> artwork=new HashMap<>();
+ Bitmap background;boolean backgroundDecoded=false;
  final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
  final ScaleGestureDetector zoom;float scale=1,ox=0,oy=0,lastX,lastY,downX,downY;boolean moved=false,multi=false;
  MapCanvas(Context c,JSONArray a,JSONArray d,OpenDevice fn){super(c);objects=a;devices=d;action=fn;setContentDescription("Интерактивная карта дома");zoom=new ScaleGestureDetector(c,new ScaleGestureDetector.SimpleOnScaleGestureListener(){@Override public boolean onScale(ScaleGestureDetector detector){multi=true;float n=Math.max(.025f,Math.min(12f,scale*detector.getScaleFactor()));float x=detector.getFocusX(),y=detector.getFocusY();ox=x-(x-ox)*n/scale;oy=y-(y-oy)*n/scale;scale=n;invalidate();return true;}});}
- boolean rect(JSONObject o){return Arrays.asList("building","room","wall","door","window","furniture").contains(o.optString("kind"));}
+ boolean rect(JSONObject o){return Arrays.asList("building","room","wall","door","window","furniture","image").contains(o.optString("kind"));}
  float f(JSONObject o,String k){return (float)o.optDouble(k,0);}
  void updateDevices(JSONArray d){devices=d;invalidate();}
  @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){fit();}
@@ -40,6 +41,10 @@ final class MapCanvas extends View{
  String roomTemperature(JSONObject o){if(!"device".equals(o.optString("kind"))||roomFor(o)==null)return "";String t=reading(find(o.optString("device"))).split(" · ",2)[0];return t.endsWith(" °C")?t:"";}
  @Override protected void onDraw(Canvas c){
   c.drawColor(0xff121214);c.save();c.translate(ox,oy);c.scale(scale,scale);
+  for(int i=0;i<objects.length();i++){JSONObject o=objects.optJSONObject(i);if(o==null||!"image".equals(o.optString("kind")))continue;
+   if(!backgroundDecoded){backgroundDecoded=true;String raw=o.optString("image");if(raw.length()<=150000)try{byte[] bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);if(opts.outWidth>0&&opts.outHeight>0&&opts.outWidth<=4096&&opts.outHeight<=4096&&"image/webp".equals(opts.outMimeType))background=BitmapFactory.decodeByteArray(bytes,0,bytes.length);}catch(IllegalArgumentException ignored){}}
+   if(background!=null){float x=f(o,"x"),y=f(o,"y"),w=f(o,"w"),h=f(o,"h"),k=Math.min(w/background.getWidth(),h/background.getHeight()),bw=background.getWidth()*k,bh=background.getHeight()*k;float l=x+(w-bw)/2,t=y+(h-bh)/2;c.save();c.rotate(f(o,"angle"),x,y);c.drawBitmap(background,null,new RectF(l,t,l+bw,t+bh),imagePaint);c.restore();}break;
+  }
   for(String kind:new String[]{"building","room","wall","window","door","furniture","camera","device"})for(int i=0;i<objects.length();i++){JSONObject o=objects.optJSONObject(i);if(o==null||!kind.equals(o.optString("kind")))continue;float x=f(o,"x"),y=f(o,"y");
    if(!roomTemperature(o).isEmpty())continue;
    p.setStyle(Paint.Style.FILL);p.setColor(0xff302c26);

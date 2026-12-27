@@ -1923,7 +1923,7 @@ function siteFitBounds(objects){
  if(!objects.length)return {scale:1,ox:0,oy:0};
  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
  for(const o of objects){
-  const rect=['building','room','wall','door','window','furniture'].includes(o.kind),r=o.kind==='camera'?Math.max(o.range,12):12;
+  const rect=['building','room','wall','door','window','furniture','image'].includes(o.kind),r=o.kind==='camera'?Math.max(o.range,12):12;
   const rad=(o.angle||0)*Math.PI/180,pts=rect?[[0,0],[o.w,0],[0,o.h],[o.w,o.h]].map(([x,y])=>[o.x+x*Math.cos(rad)-y*Math.sin(rad),o.y+x*Math.sin(rad)+y*Math.cos(rad)]):[[o.x-r,o.y-r],[o.x+r,o.y+r]];const a=Math.min(...pts.map(p=>p[0])),b=Math.min(...pts.map(p=>p[1])),c=Math.max(...pts.map(p=>p[0])),d=Math.max(...pts.map(p=>p[1]));
   const label=o.x+(rect?8:16)+Math.min(100,String(o.name||'').length)*8;
   left=Math.min(left,a);top=Math.min(top,b);right=Math.max(right,c,label,o.kind==='device'?o.x+210:o.x);bottom=Math.max(bottom,d,o.y+24);
@@ -1932,7 +1932,7 @@ function siteFitBounds(objects){
  return {scale,ox:400-(left+right)*scale/2,oy:300-(top+bottom)*scale/2};
 }
 const site=(()=>{
- const key='tuyaserver.site.v1',names={building:'Строение',room:'Помещение',wall:'Стена',door:'Дверь',window:'Окно',furniture:'Мебель',device:'Устройство',camera:'Камера'};
+ const key='tuyaserver.site.v1',names={building:'Строение',room:'Помещение',wall:'Стена',door:'Дверь',window:'Окно',furniture:'Мебель',image:'Фон плана',device:'Устройство',camera:'Камера'};
  let objects=[],selected=null,edit=false,scale=1,ox=0,oy=0,drag=null,inventoryValid=false,plans=[],planId=null,revision=0,planName='Новый план',dirty=false,writable=false,busy=false,loaded=false,seq=0,account=null;const layers=new Set(Object.keys(names));let mapCameras=new Map(),cameraStatusAt=0,mapReadings=new Map(),mapReadBusy=false,mapReadGeneration=0,mapReadAt=0;
  const bound=(v,lo,hi,fallback)=>Number.isFinite(Number(v))?Math.min(hi,Math.max(lo,Number(v))):fallback;
  const currentCamera=k=>{const d=mapCameras.get(k);return d&&Date.now()-cameraStatusAt>60000?{...d,online:false,status:d.raw.enabled?'Данные устарели — обновите карту':'Отключена'}:d};
@@ -1945,12 +1945,14 @@ const site=(()=>{
    ids.add(o.id);
    const text=(v,f)=>String(v||f).replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim().slice(0,100)||f;
    const linked=['device','camera'].includes(o.kind);
-   return {id:o.id,kind:o.kind,name:text(o.name,names[o.kind]),x:bound(o.x,-4000,4000,100),y:bound(o.y,-4000,4000,100),w:bound(o.w,20,1000,120),h:bound(o.h,20,1000,80),angle:bound(o.angle,0,359,0),fov:bound(o.fov,10,180,90),range:bound(o.range,20,600,100),device:linked&&typeof o.device==='string'?o.device.slice(0,400):'',room:linked&&typeof o.room==='string'?o.room:''}
+   if(o.kind==='image'&&(typeof o.image!=='string'||o.image.length>150000||!/^UklGR[A-Za-z0-9+/]*={0,2}$/.test(o.image)))throw Error('Некорректный фон WebP');
+   return {id:o.id,kind:o.kind,name:text(o.name,names[o.kind]),x:bound(o.x,-4000,4000,100),y:bound(o.y,-4000,4000,100),w:bound(o.w,20,1000,120),h:bound(o.h,20,1000,80),angle:bound(o.angle,0,359,0),fov:bound(o.fov,10,180,90),range:bound(o.range,20,600,100),device:linked&&typeof o.device==='string'?o.device.slice(0,400):'',room:linked&&typeof o.room==='string'?o.room:'',...(o.kind==='image'?{image:o.image}:{})}
   });
+  if(result.filter(o=>o.kind==='image').length>1)throw Error('Допускается один фон на план');
   const rooms=new Set(result.filter(o=>o.kind==='room').map(o=>o.id));for(const o of result)if(!rooms.has(o.room))o.room='';return result
  }
  const get=()=>objects.find(o=>o.id===selected);
- const shape=o=>['building','room','wall','door','window','furniture'].includes(o.kind);
+ const shape=o=>['building','room','wall','door','window','furniture','image'].includes(o.kind);
  let editorMode=false,undo=[],redo=[],baseline=null;
  const snapshot=()=>JSON.stringify({name:planName,objects});
  function checkpoint(){const next=snapshot();if(baseline!==null&&next!==baseline){undo.push(baseline);if(undo.length>50)undo.shift();redo=[]}baseline=next}
@@ -1969,11 +1971,11 @@ const site=(()=>{
  function palette(){const box=$('sitePalette');box.replaceChildren();if(!editorMode||!inventoryValid)return;const q=$('siteSearch').value.trim().toLowerCase();for(const [k,d] of lookup()){if(q&&!((d.name+' '+(d.location||'')).toLowerCase().includes(q)))continue;const b=el('button',d.name+(objects.some(o=>o.device===k)?' · на плане':''));b.type='button';b.draggable=true;b.onclick=()=>add(d.type==='camera'?'camera':'device',(400-ox)/scale,(300-oy)/scale,k,d.name);b.ondragstart=e=>{e.dataTransfer.setData('application/x-tuyaserver-device',k);e.dataTransfer.effectAllowed='copy'};box.append(b)}}
  $('siteSearch').oninput=palette;
  $('siteUndo').onclick=()=>restore(undo,redo);$('siteRedo').onclick=()=>restore(redo,undo);
- $('siteDuplicate').onclick=()=>{const o=get();if(!edit||busy||!o||objects.length>=300)return;const n={...o,id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),x:bound(o.x+20,-4000,4000,0),y:bound(o.y+20,-4000,4000,0)};objects.push(n);selected=n.id;save();draw();panel()};
+ $('siteDuplicate').onclick=()=>{const o=get();if(!edit||busy||!o||o.kind==='image'||objects.length>=300)return;const n={...o,id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),x:bound(o.x+20,-4000,4000,0),y:bound(o.y+20,-4000,4000,0)};objects.push(n);selected=n.id;save();draw();panel()};
  function status(message=''){
   $('siteSave').textContent=planName+' · '+(dirty?'Есть несохранённые изменения':planId?'Сохранено на сервере · ревизия '+revision:'Новый план');
   $('sitePlanStatus').textContent=message||(busy?'Обмен с сервером…':!loaded?'Загрузите планы с сервера':!writable?'Режим просмотра':dirty?'Черновик не отправлен на сервер':!plans.length?'Нет сохранённых планов. Создайте план в настройках.':editorMode?'Планы: '+plans.length+' из 12':'Готовый план · '+planName);
-  $('siteCommit').disabled=busy||!writable||!dirty||!loaded;$('sitePlan').disabled=busy||!loaded;$('siteNew').disabled=busy||!writable||plans.length>=12;$('siteRename').disabled=busy||!writable;$('siteDelete').disabled=busy||!writable||!planId;$('siteReload').disabled=busy;$('siteEdit').disabled=busy||!writable;$('siteImport').disabled=busy||!writable;$('siteLegacy').disabled=busy||!writable;$('siteAdd').hidden=!edit||busy||!writable;$('siteUndo').disabled=!edit||busy||!undo.length;$('siteRedo').disabled=!edit||busy||!redo.length;$('siteDuplicate').disabled=!edit||busy||!get();$('siteEdit').hidden=true;
+  $('siteCommit').disabled=busy||!writable||!dirty||!loaded;$('sitePlan').disabled=busy||!loaded;$('siteNew').disabled=busy||!writable||plans.length>=12;$('siteRename').disabled=busy||!writable;$('siteDelete').disabled=busy||!writable||!planId;$('siteReload').disabled=busy;$('siteEdit').disabled=busy||!writable;$('siteImport').disabled=busy||!writable;$('siteLegacy').disabled=busy||!writable;$('siteAdd').hidden=!edit||busy||!writable;$('siteUndo').disabled=!edit||busy||!undo.length;$('siteRedo').disabled=!edit||busy||!redo.length;$('siteDuplicate').disabled=!edit||busy||!get()||get()?.kind==='image';$('siteEdit').hidden=true;
  }
  function save(){checkpoint();dirty=true;status()}
  function discard(){return !dirty||confirm('Отказаться от несохранённых изменений плана? Перед этим можно экспортировать JSON.')}
@@ -2050,6 +2052,7 @@ const site=(()=>{
    const temp=value.split(' · ')[0].replace(' (кэш)','');
    if(r&&temp.endsWith(' °C')){if(!roomTemps.has(r.id))roomTemps.set(r.id,[]);roomTemps.get(r.id).push({temp,cached:value.includes('(кэш)')});centered.add(o.id);}
   }
+  for(const o of objects.filter(o=>o.kind==='image'))world.append(node('image',{x:o.x,y:o.y,width:o.w,height:o.h,href:'data:image/webp;base64,'+o.image,transform:'rotate('+o.angle+' '+o.x+' '+o.y+')',preserveAspectRatio:'xMidYMid meet','pointer-events':'none'}));
   for(const kind of ['building','room','wall','window','door','furniture','camera','device'])for(const o of objects.filter(o=>o.kind===kind&&(edit||layers.has(kind)))){
    if(centered.has(o.id))continue;
    const g=node('g',{'data-object':o.id});const active=o.id===selected,stroke=active?'#e4bd78':'#8b7453';
@@ -2081,7 +2084,7 @@ const site=(()=>{
   $('siteZoom').textContent=Math.round(scale*100)+'%';
  }
  function panel(){
-  const o=get(),list=lookup(),box=$('siteFields');$('siteInspector').hidden=!editorMode&&!o?.device;$('siteDuplicate').disabled=!edit||busy||!o;palette();$('siteList').replaceChildren();box.replaceChildren();$('siteStatus').textContent='';
+  const o=get(),list=lookup(),box=$('siteFields');$('siteInspector').hidden=!editorMode&&!o?.device;$('siteDuplicate').disabled=!edit||busy||!o||o.kind==='image';palette();$('siteList').replaceChildren();box.replaceChildren();$('siteStatus').textContent='';
   for(const x of objects.filter(x=>edit||layers.has(x.kind))){const b=el('button',x.name+' · '+names[x.kind]);b.setAttribute('aria-pressed',String(x.id===selected));b.onclick=()=>{selected=x.id;draw();panel()};$('siteList').append(b)}
   if(!objects.length)$('siteList').append(el('p','Нет объектов. Включите редактирование.'));
   if(!o)return;

@@ -1,10 +1,11 @@
 //! Shared site plans and geometry validation.
 use super::*;
+use base64ct::{Base64, Encoding};
 use super::personal::prefs_visible;
 /* Shared administrator-only site plans. Geometry is metadata, not control authorization. */
 #[derive(Clone,Debug,serde::Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
-struct SiteObject{id:String,kind:String,name:String,x:f64,y:f64,w:f64,h:f64,angle:f64,fov:f64,range:f64,device:String,#[serde(default)]room:String}
+struct SiteObject{id:String,kind:String,name:String,x:f64,y:f64,w:f64,h:f64,angle:f64,fov:f64,range:f64,device:String,#[serde(default)]room:String,#[serde(default,skip_serializing_if="String::is_empty")]image:String}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::http) struct SiteSave{id:Option<i64>,revision:i64,name:String,objects:Vec<SiteObject>}
@@ -14,11 +15,36 @@ pub(in crate::http) struct SiteDelete{id:i64,revision:i64}
 fn site_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn site_name(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.chars().count()<=100&&!s.chars().any(char::is_control)}
 fn camera_source(s:&str)->bool{s.strip_prefix("camera:").is_some_and(|id|id.len()==36&&id.starts_with("cam_")&&id[4..].bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()))}
+// Only bounded, static WebP data. Never accept external URLs or SVG.
+fn plan_image(s:&str)->bool {
+    if s.len()>150_000{return false}
+    let Ok(b)=Base64::decode_vec(s) else{return false};
+    if b.len()<20||b.get(..4)!=Some(b"RIFF")||b.get(8..12)!=Some(b"WEBP")||u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize+8!=b.len(){return false}
+    let u24=|x:&[u8]| u32::from_le_bytes([x[0],x[1],x[2],0]);
+    let mut pos=12;let mut dims=None;let mut picture=false;
+    while pos+8<=b.len(){
+        let n=u32::from_le_bytes(b[pos+4..pos+8].try_into().unwrap()) as usize;
+        let Some(end)=(pos+8).checked_add(n) else{return false};
+        if end>b.len(){return false}
+        let d=&b[pos+8..end];
+        match &b[pos..pos+4]{
+            b"VP8X" if n==10=>{if d[0]&2!=0{return false}dims=Some((1+u24(&d[4..7]),1+u24(&d[7..10])))},
+            b"VP8 " if n>=10&&d[3..6]==[0x9d,1,0x2a]=>{if picture{return false}picture=true;let wh=(u16::from_le_bytes([d[6],d[7]]) as u32&0x3fff,u16::from_le_bytes([d[8],d[9]]) as u32&0x3fff);if !valid_image_size(wh){return false}if dims.is_none(){dims=Some(wh)}},
+            b"VP8L" if n>=5&&d[0]==0x2f=>{if picture{return false}picture=true;let bits=u32::from_le_bytes(d[1..5].try_into().unwrap());let wh=(1+(bits&0x3fff),1+((bits>>14)&0x3fff));if !valid_image_size(wh){return false}if dims.is_none(){dims=Some(wh)}},
+            b"ANIM"|b"ANMF"|b"VP8X"|b"VP8 "|b"VP8L"=>return false,
+            _=>{}
+        }
+        pos=end+(n&1);
+    }
+    pos==b.len()&&picture&&dims.is_some_and(valid_image_size)
+}
+fn valid_image_size((w,h):(u32,u32))->bool{(1..=4096).contains(&w)&&(1..=4096).contains(&h)&&w*h<=16_777_216}
 fn site_shape(b:&SiteSave)->bool{
     let mut ids=BTreeSet::new();
     let rooms=b.objects.iter().filter(|o|o.kind=="room").map(|o|o.id.as_str()).collect::<BTreeSet<_>>();
-    b.revision>=0&&b.id.is_none_or(|v|v>0)&&site_name(&b.name)&&b.objects.len()<=300&&b.objects.iter().all(|o|{
-        site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"wall"|"door"|"window"|"furniture"|"device"|"camera")&&
+    b.revision>=0&&b.id.is_none_or(|v|v>0)&&site_name(&b.name)&&b.objects.len()<=300&&b.objects.iter().filter(|o|o.kind=="image").count()<=1&&b.objects.iter().all(|o|{
+        site_id(&o.id)&&ids.insert(&o.id)&&site_name(&o.name)&&matches!(o.kind.as_str(),"building"|"room"|"wall"|"door"|"window"|"furniture"|"device"|"camera"|"image")&&
+        (if o.kind=="image"{o.device.is_empty()&&o.room.is_empty()&&plan_image(&o.image)}else{o.image.is_empty()})&&
         (-4000. ..=4000.).contains(&o.x)&&(-4000. ..=4000.).contains(&o.y)&&(20. ..=1000.).contains(&o.w)&&(20. ..=1000.).contains(&o.h)&&
         (0. ..=359.).contains(&o.angle)&&(10. ..=180.).contains(&o.fov)&&(20. ..=600.).contains(&o.range)&&
         (o.device.is_empty()||matches!(o.kind.as_str(),"device"|"camera")&&(if camera_source(&o.device){o.kind=="camera"}else{mobile::source_valid(&o.device)||crate::esphome_store::source_valid(&o.device)}))&&
@@ -110,11 +136,19 @@ pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Jso
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn site_static_webp_background_validation(){
+        let sample="UklGRjIAAABXRUJQVlA4ICYAAADQAgCdASogABgAPm00lkekIyIhKAgAgA2JaQAAPaOgAP77IYAAAA==";
+        assert!(plan_image(sample));assert!(!plan_image("https://example.com/a.webp"));assert!(!plan_image("PHN2Zz4="));
+        let mut b=SiteSave{id:None,revision:0,name:"Test".into(),objects:vec![SiteObject{id:"img".into(),kind:"image".into(),name:"Background".into(),x:0.,y:0.,w:800.,h:600.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new(),image:sample.into()}]};
+        assert!(site_shape(&b));let c=Connection::open_in_memory().unwrap();let r=site_store(&c,&b).ok().unwrap();let id=r["id"].as_i64().unwrap();
+        let (_,raw,_)=site_row(&c,id).unwrap().unwrap();let objects:Vec<SiteObject>=serde_json::from_str(&raw).unwrap();assert_eq!(objects[0].image,sample);
+        b.objects.push(b.objects[0].clone());assert!(!site_shape(&b));b.objects.pop();b.objects[0].kind="wall".into();assert!(!site_shape(&b));
+    }
     #[test]fn site_plan_bounds_rooms_revisions_and_isolation(){
         let c=Connection::open_in_memory().unwrap();
         assert!(!site_exists(&c).unwrap());
         let mut b=SiteSave{id:None,revision:0,name:"Первый этаж".into(),objects:vec![]};
-        let o=SiteObject{id:"r".into(),kind:"room".into(),name:"Кухня".into(),x:10.,y:20.,w:100.,h:100.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new()};
+        let o=SiteObject{id:"r".into(),kind:"room".into(),name:"Кухня".into(),x:10.,y:20.,w:100.,h:100.,angle:0.,fov:90.,range:100.,device:String::new(),room:String::new(),image:String::new()};
         let mut d=o.clone();d.id="d".into();d.kind="device".into();d.room="r".into();d.device="wifi:lamp".into();
         let mut camera=d.clone();camera.kind="camera".into();camera.device="camera:cam_0123456789abcdef0123456789abcdef".into();b.objects=vec![o.clone(),camera.clone()];assert!(site_shape(&b));camera.kind="device".into();b.objects=vec![o.clone(),camera];assert!(!site_shape(&b));
         for kind in ["wall","door","window","furniture"] {
@@ -174,7 +208,7 @@ pub(in crate::http) fn place_cloud(c:&Connection,source:&str,name:&str,target:Op
                         if !objects.iter().any(|o|matches!(o.kind.as_str(),"device"|"camera")&&(o.x-x).abs()<135.&&(o.y-y).abs()<36.){point=Some((x,y));break}
                     }
                     let (x,y)=point.ok_or_else(||anyhow::anyhow!("no free marker position"))?;
-                    objects.push(SiteObject{id:marker.clone(),kind:"device".into(),name:title.clone(),x,y,w:100.,h:50.,angle:0.,fov:90.,range:100.,device:source.into(),room:r.id});
+                    objects.push(SiteObject{id:marker.clone(),kind:"device".into(),name:title.clone(),x,y,w:100.,h:50.,angle:0.,fov:90.,range:100.,device:source.into(),room:r.id,image:String::new()});
                 }
             }else{objects.retain(|o|!managed(o));}
         }
