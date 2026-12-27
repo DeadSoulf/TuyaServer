@@ -258,7 +258,7 @@ func status(dir string) error {
 
 func hubReportHandler(dir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/report" || r.URL.RawQuery != "" {
+		if r.Method != http.MethodPost || (r.URL.Path != "/v1/report" && r.URL.Path != "/v1/discovery") || r.URL.RawQuery != "" {
 			w.WriteHeader(404)
 			return
 		}
@@ -267,6 +267,10 @@ func hubReportHandler(dir string) http.HandlerFunc {
 			return
 		}
 		cert := r.TLS.VerifiedChains[0][0]
+		if r.URL.Path == "/v1/discovery" {
+			receiveResult(dir, w, r, cert)
+			return
+		}
 		var report Report
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
@@ -291,6 +295,10 @@ func hubReportHandler(dir string) http.HandlerFunc {
 					code = 409
 				}
 				return nil
+			}
+			if pending, ok := pendingTask(dir, report.Node); ok {
+				w.Header().Set(taskHeader, pending.ID)
+				w.Header().Set(expiryHeader, strconv.FormatInt(pending.Expires, 10))
 			}
 			row.Report = report
 			row.Seen = time.Now().Unix()

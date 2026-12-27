@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {
@@ -124,6 +124,10 @@ func flush(ctx context.Context, cl *http.Client, endpoint string, s *State) erro
 			return fmt.Errorf("hub HTTP %d", r.StatusCode)
 		}
 		s.Queue = s.Queue[1:]
+		// Process only after the final telemetry ACK. Never hold up queued reports.
+		if len(s.Queue) == 0 && r.Header.Get(taskHeader) != "" {
+			return sendInventory(ctx, cl, endpoint, r.Header, "/inventory/devices.json")
+		}
 	}
 	return nil
 }
