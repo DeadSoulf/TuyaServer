@@ -2,6 +2,7 @@
   "schema_version": 1,
   "observed_date": "2026-12-26",
   "source_base": "b83785f10444e0c130552d453e4ff8ddc82c5e86",
+  "edge": {"release":"edge-v0.1.0","scope":"telemetry","signed_manifest_verified":true,"routeros_acceptance":"pending","deployment":"lab_only"},
   "production": {
     "core": "1.1.71",
     "noise": "1.1.71",

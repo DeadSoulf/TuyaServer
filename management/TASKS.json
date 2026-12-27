@@ -1,8 +1,178 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
+    {
+      "id": "EDGE-01",
+      "title": "Ядро Edge Lite",
+      "owner": "core",
+      "priority": "high",
+      "status": "tested",
+      "depends_on": [],
+      "evidence": "Агент и локальный журнал телеметрии. Проверены четыре архитектуры Linux."
+    },
+    {
+      "id": "EDGE-02",
+      "title": "Менеджер узлов",
+      "owner": "core",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-01"
+      ],
+      "evidence": "CLI Hub для выдачи, отзыва и списка. Интеграция в Core, Web и Android открыта."
+    },
+    {
+      "id": "EDGE-03",
+      "title": "Транспорт Edge",
+      "owner": "core",
+      "priority": "high",
+      "status": "tested",
+      "depends_on": [
+        "EDGE-01"
+      ],
+      "evidence": "Исходящий HTTPS с mTLS, тесты трёх узлов и двух площадок. Тест WAN ожидается."
+    },
+    {
+      "id": "EDGE-04",
+      "title": "Идентификация и отзыв",
+      "owner": "security",
+      "priority": "critical",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-03"
+      ],
+      "evidence": "Индивидуальные сертификаты, проверка узла и локации, отзыв. Открыты ротация и одноразовая регистрация."
+    },
+    {
+      "id": "EDGE-05",
+      "title": "Локальное оборудование",
+      "owner": "devices",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "EDGE-04"
+      ],
+      "evidence": "Инвентаризация разрешённых шлюзов и устройств, без доступа к чужой площадке."
+    },
+    {
+      "id": "EDGE-06",
+      "title": "Синхронизация",
+      "owner": "core",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-03",
+        "EDGE-04"
+      ],
+      "evidence": "Проверена очередь из 60 отчётов и повтор после перезапуска. Открыта синхронизация событий устройств."
+    },
+    {
+      "id": "EDGE-07",
+      "title": "Автономные сценарии",
+      "owner": "automation",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "EDGE-05",
+        "EDGE-06"
+      ],
+      "evidence": "Потребуются локальные права, сроки действия и исключение повторных команд."
+    },
+    {
+      "id": "EDGE-08",
+      "title": "Медиаканал Edge",
+      "owner": "video",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "EDGE-04",
+        "EDGE-05"
+      ],
+      "evidence": "Камеры и архив не входят в контейнер телеметрии."
+    },
+    {
+      "id": "EDGE-09",
+      "title": "Хранилище",
+      "owner": "core",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-01"
+      ],
+      "evidence": "Постоянный state.json с атомарной заменой. Нужна проверка внешнего носителя RouterOS."
+    },
+    {
+      "id": "EDGE-10",
+      "title": "Мониторинг",
+      "owner": "core",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-02",
+        "EDGE-06"
+      ],
+      "evidence": "Hub показывает время, версию, архитектуру, память процесса и нагрузку. Открыты уведомления и панель."
+    },
+    {
+      "id": "EDGE-11",
+      "title": "Обновления Edge",
+      "owner": "release",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-01"
+      ],
+      "evidence": "Отдельное подписание и ручное обновление. Автоматической установки пока нет."
+    },
+    {
+      "id": "EDGE-12",
+      "title": "Локации",
+      "owner": "web",
+      "priority": "high",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-02",
+        "EDGE-04"
+      ],
+      "evidence": "Поддержаны несколько узлов одной площадки. Открыты интерфейсы и делегирование прав."
+    },
+    {
+      "id": "EDGE-13",
+      "title": "Резервирование транспорта",
+      "owner": "core",
+      "priority": "high",
+      "status": "todo",
+      "depends_on": [
+        "EDGE-03"
+      ],
+      "evidence": "Нужно проверить смену канала без повторного выполнения команд."
+    },
+    {
+      "id": "EDGE-14",
+      "title": "Изоляция Edge",
+      "owner": "security",
+      "priority": "critical",
+      "status": "partial",
+      "depends_on": [
+        "EDGE-04"
+      ],
+      "evidence": "Проверены подмена Node и Site и повтор после отзыва. Независимая приёмка на RouterOS открыта."
+    },
+    {
+      "id": "EDGE-15",
+      "title": "Контейнер RouterOS",
+      "owner": "release",
+      "priority": "high",
+      "status": "released",
+      "depends_on": [
+        "EDGE-01",
+        "EDGE-03",
+        "EDGE-04"
+      ],
+      "evidence": "Собраны arm64, armv7, armv5 и amd64. ARM проверен под QEMU. Физический импорт не выполнен. edge-v0.1.0, CI 52079767215. Подпись SHA256SUMS и все файлы проверены."
+    },
     {
       "id": "TS-01",
       "title": "Обновление Core и Noise",

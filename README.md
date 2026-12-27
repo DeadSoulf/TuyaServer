@@ -1,5 +1,7 @@
 # TuyaServer
 
+[Edge Lite для RouterOS](edge/README.md) · [Первый подписанный выпуск 0.1.0](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.0). Отдельный Hub и агенты нескольких локаций. Пилот собирает только телеметрию.
+
 Нативный сервер умного дома на Rust. Стабильная базовая версия **1.0.0**, утверждена владельцем 30.11.2026.
 
 - Ядро: `rust-core/` (Rust, SQLite, HTTPS).
