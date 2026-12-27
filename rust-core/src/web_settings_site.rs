@@ -96,6 +96,23 @@ pub(in crate::http) fn mobile_plan(app:&App,c:&Connection,u:&PublicAccount,id:i6
     for o in &mut objects{if !o.device.is_empty()&&!sources.contains(&o.device){o.device.clear()}}
     Ok(Json(json!({"id":id,"name":name,"revision":revision,"objects":objects})))
 }
+pub(super) async fn site_readings(State(app):State<Shared>,h:HeaderMap)->ApiResult {
+    work(app,move|app,db|{
+        let tx=db.connection().unchecked_transaction().map_err(internal)?;
+        let u=account(app,&tx,&h)?;
+        is_admin(&u)?;
+        let policy=Policy::load(&tx,&u.username).map_err(internal)?;
+        let (mut devices,_)=mobile::plan_devices(app,&tx,&policy,&u,false)?;
+        // No relay state, command permissions or account data on the map endpoint.
+        for d in &mut devices {
+            if let Some(fields)=d.as_object_mut() {
+                fields.retain(|key,_|matches!(key.as_str(),"id"|"kind"|"transport"|"online"|"fresh"|"metrics"));
+            }
+        }
+        tx.commit().map_err(internal)?;
+        Ok(Json(json!({"devices":devices})))
+    }).await
+}
 pub(super) async fn site_list(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
         let tx=db.connection().unchecked_transaction().map_err(internal)?;

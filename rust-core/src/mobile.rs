@@ -129,6 +129,28 @@ pub(super) fn history_in(app:&App,c:&Connection,user:&str,domain:Domain,id:&str,
     }
     crate::history::history_in(c,user,domain,id,metric,period)
 }
+// Keep the sensor identities, measurements and freshness identical in both clients.
+pub(super) fn plan_devices(app:&App,tx:&Connection,policy:&Policy,u:&PublicAccount,actions:bool)
+    ->std::result::Result<(Vec<Value>,bool),ApiError>{
+    let wifi=web::live_wifi(app,tx,policy,&u.username)?;
+    let zig=web::live_zigbee(app,tx,policy,&u.username)?;
+    let mut devices=vec![];
+    for (rows,child) in [(wifi.as_array().expect("wifi"),false),(zig["nodes"].as_array().expect("zigbee"),true)]{
+        for d in rows{
+            let source=d["source_key"].as_str().unwrap_or("");
+            let relay=if child{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
+            let permitted=if let (Some(pilot),Some(expected))=(&app.pilot,relay){
+                actions&&pilot.mobile_enabled()&&(app.live_since.is_none()||d["profile"]["fresh"]==true)&&pilot.can_switch(tx,&u.username,source,expected).map_err(internal)?
+            }else{false};
+            devices.push(descriptor(d,child,permitted));
+        }
+    }
+    let cloud=cloud(app,tx,&u.username);let available=cloud.is_some();
+    if let Some(v)=cloud{if let Some(items)=v["devices"].as_array(){devices.extend(items.iter().cloned())}}
+    devices.extend(crate::modules::esphome_devices(tx,u.role=="admin",app.live_since,now().map_err(internal)?).map_err(internal)?);
+    devices.sort_by(|a,b| (a["name"].as_str().unwrap_or("").to_lowercase(),a["id"].as_str()).cmp(&(b["name"].as_str().unwrap_or("").to_lowercase(),b["id"].as_str())));
+    Ok((devices,available))
+}
 #[derive(Clone,Copy)]enum Read{Devices,Energy,Consumption,Climate,Modules,EspHome,Cost,Plans,Automation,Events,Diagnostics}
 async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
     let token=token(&h)?;
@@ -160,23 +182,7 @@ async fn read(app:Shared,h:HeaderMap,which:Read)->ApiResult{
             },
             Read::Cost=>cost_in(&tx,&policy,&u.username,now().map_err(internal)?)?,
             Read::Devices=>{
-                let wifi=web::live_wifi(app,&tx,&policy,&u.username)?;
-                let zig=web::live_zigbee(app,&tx,&policy,&u.username)?;
-                let mut devices=vec![];
-                for (rows,child) in [(wifi.as_array().expect("wifi"),false),(zig["nodes"].as_array().expect("zigbee"),true)]{
-                    for d in rows{
-                        let source=d["source_key"].as_str().unwrap_or("");
-                        let relay=if child{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
-                        let permitted=if let (Some(pilot),Some(expected))=(&app.pilot,relay){
-                            pilot.mobile_enabled()&&(app.live_since.is_none()||d["profile"]["fresh"]==true)&&pilot.can_switch(&tx,&u.username,source,expected).map_err(internal)?
-                        }else{false};
-                        devices.push(descriptor(d,child,permitted));
-                    }
-                }
-                let cloud=cloud(app,&tx,&u.username);let available=cloud.is_some();
-                if let Some(v)=cloud{if let Some(items)=v["devices"].as_array(){devices.extend(items.iter().cloned())}}
-                devices.extend(crate::modules::esphome_devices(&tx,u.role=="admin",app.live_since,now().map_err(internal)?).map_err(internal)?);
-                devices.sort_by(|a,b| (a["name"].as_str().unwrap_or("").to_lowercase(),a["id"].as_str()).cmp(&(b["name"].as_str().unwrap_or("").to_lowercase(),b["id"].as_str())));
+                let (devices,available)=plan_devices(app,&tx,&policy,&u,true)?;
                 json!({"devices":devices,"cloud_available":available,"timezone":tz_name(&tx).map_err(internal)?,"migration_preview":!app.production})
             }
             Read::Energy=>web::inventory::energy(&tx,&policy)?,

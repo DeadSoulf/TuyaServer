@@ -271,11 +271,11 @@ async fn revoke_mobile(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)
 pub(in crate::http) use personal::{PersonalSave,saved_tariff,personal_read,personal_write};
 pub(in crate::http) use site::{Placement,place_cloud,SiteSave,SiteDelete,SiteMove,site_move,mobile_plans,mobile_plan,site_write,site_delete};
 use personal::{personal_get,personal_save};
-use site::{site_list,site_get,site_save,site_remove};
+use site::{site_readings,site_list,site_get,site_save,site_remove};
 
 pub(in crate::http) fn mobile_account_routes()->Router<Shared>{Router::new().route("/api/v1/users",get(super::reads::users_mobile).post(user_save_mobile)).route("/api/v1/family-access",get(family_get_mobile).post(family_save_mobile))}
 pub(super) fn routes()->Router<Shared>{
-    Router::new().route("/api/site-plans",get(site_list)).route("/api/site-plans/{id}",get(site_get)).route("/api/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024))).route("/api/site-plans/remove",post(site_remove)).route("/api/personal-preferences",get(personal_get).post(personal_save)).route("/api/device-order",post(order_save)).route("/api/card-preferences",post(card_save)).route("/api/favorites",post(favorite))
+    Router::new().route("/api/site-plans/readings",get(site_readings)).route("/api/site-plans",get(site_list)).route("/api/site-plans/{id}",get(site_get)).route("/api/site-plans/save",post(site_save).layer(axum::extract::DefaultBodyLimit::max(256*1024))).route("/api/site-plans/remove",post(site_remove)).route("/api/personal-preferences",get(personal_get).post(personal_save)).route("/api/device-order",post(order_save)).route("/api/card-preferences",post(card_save)).route("/api/favorites",post(favorite))
         .route("/api/account/password",post(password_change)).route("/api/users",post(user_save)).route("/api/family-access",get(family_get).post(family_save))
         .route("/api/timezone",get(zones)).route("/api/mobile-sessions/revoke",post(revoke_mobile))
 }

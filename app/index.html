@@ -697,7 +697,7 @@ button:disabled{opacity:.65;cursor:not-allowed}
 <p data-site-editor class="subtle">Условные координаты, не обмерный чертёж. Планы хранятся на сервере. Сектор камеры задаётся вручную; управление — только разрешёнными устройствами.</p>
 <section><div class="site-toolbar"><label>План<select id="sitePlan"></select></label><button data-site-editor id="siteNew" type="button">+ План / этаж</button><button data-site-editor id="siteRename" type="button">Название</button><button data-site-editor id="siteDelete" type="button">Удалить план</button><button data-site-editor id="siteCommit" class="primary" type="button" disabled>Сохранить на сервере</button><button data-site-editor id="siteReload" type="button">Загрузить с сервера</button></div><p id="sitePlanStatus" class="subtle" role="status"></p></section><div id="map-layout"><section><div class="site-toolbar"><button id="siteMinus" aria-label="Уменьшить">−</button><button id="sitePlus" aria-label="Увеличить">+</button><button id="siteFit">Вписать карту</button><button data-site-editor id="siteResetView">Сбросить вид</button><span id="siteZoom" class="subtle">100%</span><button id="siteRefresh">Обновить устройства</button></div>
 <svg id="siteSvg" viewBox="0 0 800 600" role="img" aria-label="Интерактивная схема территории"><defs><pattern id="siteGrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#302d29" stroke-width="1"/></pattern></defs><g id="siteWorld"></g></svg>
-<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В сохранённом плане перемещение датчика или камеры сохраняется автоматически, если нет других правок. Черновики сохраняйте кнопкой «Сохранить на сервере». У привязанных датчиков отображаются температура и влажность; «—» означает отсутствие свежих данных, «кэш» — облачный снимок.</p><div class="site-toolbar"><button data-site-editor id="siteExport">Экспорт JSON</button><button data-site-editor id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button data-site-editor id="siteLegacy" type="button">Импорт старой карты</button><span data-site-editor id="siteSave" role="status" class="subtle"></span></div></section>
+<p class="subtle">Перетаскивайте пустой фон для перемещения. Колесо мыши или кнопки — масштаб. В сохранённом плане перемещение датчика или камеры сохраняется автоматически, если нет других правок. Черновики сохраняйте кнопкой «Сохранить на сервере». Температура показана в центре комнаты. В редакторе видны метки и влажность. «—» означает отсутствие свежих данных.</p><div class="site-toolbar"><button data-site-editor id="siteExport">Экспорт JSON</button><button data-site-editor id="siteImport" type="button">Импорт JSON</button><input id="siteImportFile" type="file" accept=".json,application/json" hidden><button data-site-editor id="siteLegacy" type="button">Импорт старой карты</button><span data-site-editor id="siteSave" role="status" class="subtle"></span></div></section>
 <section id="siteInspector"><h2 data-site-editor>Слои карты</h2><div data-site-editor id="obsMapLayers" class="obs-map-layers"><label><input type="checkbox" data-layer="building" checked>Строения</label><label><input type="checkbox" data-layer="room" checked>Помещения</label><label><input type="checkbox" data-layer="wall" checked>Стены</label><label><input type="checkbox" data-layer="door" checked>Двери</label><label><input type="checkbox" data-layer="window" checked>Окна</label><label><input type="checkbox" data-layer="furniture" checked>Мебель</label><label><input type="checkbox" data-layer="device" checked>Устройства</label><label><input type="checkbox" data-layer="camera" checked>Камеры и секторы</label></div><h2 data-site-editor>Объекты карты</h2><div data-site-editor id="siteAdd" class="site-toolbar" hidden><button data-site-add="building">Строение</button><button data-site-add="room">Помещение</button><button data-site-add="wall">Стена</button><button data-site-add="door">Дверь</button><button data-site-add="window">Окно</button><button data-site-add="furniture">Мебель</button><button data-site-add="device">Устройство</button><button data-site-add="camera">Камера</button></div><div data-site-editor class="site-toolbar"><button id="siteUndo" type="button">↶ Отмена</button><button id="siteRedo" type="button">↷ Повтор</button><button id="siteDuplicate" type="button">Копировать</button><label><input id="siteSnap" type="checkbox" checked> Привязка к сетке</label></div><div data-site-editor><h3>Устройства из реестра</h3><input id="siteSearch" placeholder="Поиск датчиков и камер" aria-label="Поиск устройств"><div id="sitePalette"></div></div><div data-site-editor id="siteList" class="site-list"></div><div id="siteFields" class="site-form"></div><p id="siteStatus" class="subtle" role="status"></p></section></div></div></div>
 <div id="diagnostics" class="page" hidden><div class="device-header"><div><h1>Диагностика</h1><p>Проверка сервера и SQLite</p></div><button id="uiDiagRefresh">Обновить</button></div><div id="uiDiagSummary" class="grid"></div><section><div class="section-heading"><h2>Состояние служб</h2><button id="obsDiagExport" type="button" disabled>Экспорт JSON</button></div><div id="obsDiagServices" class="system-list"></div><p id="obsDiagStamp" class="subtle"></p></section><section><div class="section-heading"><h2>Время физического опроса</h2><span class="subtle">С момента запуска ядра</span></div><div class="scroll"><table><thead><tr><th>Тип</th><th>Операций</th><th>Среднее чтение</th><th>Макс. чтение</th><th>Средний интервал успешных чтений</th><th>Макс. интервал</th></tr></thead><tbody id="obsPollTiming"></tbody></table></div><p id="obsPollTimingStatus" class="subtle"></p></section><section><details><summary>Подробные данные диагностики</summary><pre id="diag"></pre></details></section></div>
 <div id="events" class="page" hidden><div class="device-header"><div><h1>Журнал событий</h1><p>Последние 100 записей сервера</p></div><button id="uiEventRefresh">Обновить</button></div><section><div class="site-toolbar"><label>Поиск<input id="uiEventSearch" type="search" placeholder="Текст события"></label><label>Дата<input id="obsEventDate" type="date"></label><button id="obsEventReset" type="button">Сбросить фильтры</button><button id="obsEventCsv" type="button">CSV</button><button id="obsEventJson" type="button">JSON</button><span id="uiEventCount" class="subtle"></span></div><div id="obsEventStats" class="grid"></div><div class="scroll" id="eventRows" aria-live="polite"></div><section><h2>Активность по часам</h2><p class="subtle">По загруженным записям и выбранному фильтру</p><div id="obsEventActivity" class="obs-activity" role="img" aria-label="Количество событий по часам"></div><div class="obs-activity-labels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div></section></section></div>
@@ -1883,40 +1883,25 @@ document.addEventListener('click',e=>{for(const m of document.querySelectorAll('
 
 /* Site plan editor: server revisions; explicit import/save and authorized manual controls. */
 /* Read-only map labels: use decoded ambient measurements, never raw DP or case temperature. */
-function siteMapReading(d,live){
+function siteMapReading(d,elapsed=0){
  if(!d)return '';
- const raw=d.raw||{},profile=raw.profile||{},number=(v,lo,hi)=>typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi;
- const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(v);
- const celsius=u=>['°C','℃','C'].includes(u);
- let temp,humidity,hasTemp=false,hasHumidity=false,fresh=false,cached=false;
- if(d.type==='zigbee'||d.type==='wifi'){
-  const p=live?.profile||profile,ms=Array.isArray(p.metrics)?p.metrics:[];
-  const t=ms.find(m=>m.label==='Температура'&&celsius(m.unit));
-  const h=ms.find(m=>m.label==='Влажность'&&m.unit==='%');
-  hasTemp=p.kind==='climate'||!!t;hasHumidity=!!h;
-  temp=t?.value;humidity=h?.value;fresh=live?.profile?.fresh===true;
- }else if(d.type==='esphome'){
-  const es=Array.isArray(raw.entities)?raw.entities:[];
-  const ts=es.filter(e=>e.kind==='sensor'&&e.class==='temperature'&&celsius(e.unit));
-  const hs=es.filter(e=>e.kind==='sensor'&&e.class==='humidity'&&e.unit==='%');
-  hasTemp=ts.length===1;hasHumidity=hs.length===1;
-  temp=ts[0]?.value;humidity=hs[0]?.value;fresh=raw.online===true;
- }else if(d.type==='yandex'){
-  const vs=Array.isArray(raw.values)?raw.values:[];
-  const t=vs.find(v=>v.instance==='temperature'&&v.unit==='unit.temperature.celsius');
-  const h=vs.find(v=>v.instance==='humidity'&&v.unit==='unit.percent');
-  hasTemp=!!t;hasHumidity=!!h;temp=t?.value;humidity=h?.value;
-  const now=Math.floor(Date.now()/1000);
-  const recent=v=>raw.state==='online'&&v?.type==='devices.properties.float'&&
-   Number.isFinite(v.last_updated)&&v.last_updated>0&&Math.floor(v.last_updated)<=now&&now-Math.floor(v.last_updated)<=1800;
-  if(!recent(t))temp=null;
-  if(!recent(h))humidity=null;
-  cached=true;fresh=true;
- }
+ const {transport,kind=''}=d,metrics=Array.isArray(d.metrics)?d.metrics.filter(Boolean):[];
+ // Match Android TileTemperature and MapCanvas on the shared device snapshot.
+ const temp=metrics.find(m=>{
+  if(!['°C','℃','C'].includes(m.unit)||m.label==='Температура корпуса'||['smart_meter','metering_breaker','three_phase_meter'].includes(kind))return false;
+  if(transport==='zigbee')return String(m.dp)==='103'||['103','temperature'].includes(String(m.id));
+  if(transport==='yandex')return m.id==='temperature';
+  if(transport==='esphome'&&(m.kind||m.class))return m.kind==='sensor'&&m.class==='temperature';
+  return true
+ });
+ const hum=metrics.find(m=>m.unit==='%'&&(m.id==='humidity'||String(m.dp)==='101'||m.class==='humidity'||m.label==='Влажность'));
+ const valid=m=>d.fresh===true&&elapsed<=45000&&Number.isFinite(m?.value)&&
+  (transport!=='yandex'||(Number.isFinite(m.age_seconds)&&m.age_seconds>=0&&m.age_seconds<=1800));
+ const fmt=(v,digits)=>new Intl.NumberFormat('ru-RU',{useGrouping:false,maximumFractionDigits:digits,roundingMode:'halfEven'}).format(v);
  const parts=[];
- if(hasTemp)parts.push((fresh&&number(temp,-100,100)?fmt(temp):'—')+' °C');
- if(hasHumidity)parts.push((fresh&&number(humidity,0,100)?fmt(humidity):'—')+' %');
- return parts.length?parts.join(' · ')+(cached?' (кэш)':''):'';
+ if(temp||String(kind).includes('climate'))parts.push((valid(temp)?fmt(temp.value,2):'—')+' °C');
+ if(hum)parts.push((valid(hum)&&hum.value>=0&&hum.value<=100?fmt(hum.value,3):'—')+' %');
+ return parts.join(' · ')
 }
 function siteRoomAt(objects,x,y){
  return objects.filter(r=>{if(r.kind!=='room')return false;const a=-(r.angle||0)*Math.PI/180,dx=x-r.x,dy=y-r.y,u=dx*Math.cos(a)-dy*Math.sin(a),v=dx*Math.sin(a)+dy*Math.cos(a);return u>=-1e-8&&v>=-1e-8&&u<=r.w+1e-8&&v<=r.h+1e-8}).at(-1)?.id||'';
@@ -2036,13 +2021,18 @@ const site=(()=>{
  $('siteLegacy').onclick=()=>{try{const raw=JSON.parse(localStorage.getItem(key)||'[]');if(!Array.isArray(raw)||!raw.length){status('Старой карты в этом браузере нет');return}importObjects(raw,'Импорт прежней карты')}catch(e){status(e.message)}};
  window.addEventListener('beforeunload',e=>{if(dirty&&activeUser){e.preventDefault();e.returnValue=''}});
  const svg=$('siteSvg'),world=$('siteWorld'),node=energySVG;
+ const measure=document.createElement?.('canvas')?.getContext?.('2d');
+ if(measure)measure.font='bold 44px sans-serif';
  async function refreshMapReadings(){
   if(mapReadBusy||!isAdmin()||$('panel').hidden||$('sitemap').hidden||document.hidden)return;
   const who=activeUser,generation=mapReadGeneration;mapReadBusy=true;
-  try{const data=await api('cards/live');if(who!==activeUser||generation!==mapReadGeneration)return;
-   if(!Array.isArray(data.wifi)||!Array.isArray(data.zigbee?.nodes))throw Error('Некорректные показания');
-   mapReadings=new Map([...data.wifi,...data.zigbee.nodes].filter(d=>typeof d.source_key==='string').map(d=>[d.source_key,d]));mapReadAt=performance.now();
-  }catch(e){if(who===activeUser&&generation===mapReadGeneration)mapReadings.clear()}
+  try{const data=await api('site-plans/readings');if(who!==activeUser||generation!==mapReadGeneration)return;
+   if(!Array.isArray(data.devices))throw Error('Некорректные показания');
+   mapReadings=new Map(data.devices.filter(d=>typeof d?.id==='string').map(d=>[d.id,d]));mapReadAt=performance.now();
+  }catch(e){if(who===activeUser&&generation===mapReadGeneration){
+   if([401,403].includes(e.httpStatus))mapReadings.clear();
+   else mapReadAt=-Infinity;
+  }}
   finally{mapReadBusy=false;if(who===activeUser&&generation===mapReadGeneration&&!$('sitemap').hidden&&!drag){draw();if(!edit&&!busy)panel()}}
  }
  function draw(){
@@ -2050,10 +2040,10 @@ const site=(()=>{
   world.append(node('rect',{x:-4000,y:-4000,width:8000,height:8000,fill:editorMode?'url(#siteGrid)':'transparent'}));
   const list=lookup(), roomTemps=new Map(), centered=new Set();
   if(!editorMode&&layers.has('room')&&layers.has('device'))for(const o of objects.filter(o=>o.kind==='device')){
-   const r=objects.find(r=>r.kind==='room'&&r.id===(o.room||siteRoomAt(objects,o.x,o.y)));
-   const value=siteMapReading(inventoryValid?list.get(o.device):null,performance.now()-mapReadAt<=45000?mapReadings.get(o.device):undefined);
-   const temp=value.split(' · ')[0].replace(' (кэш)','');
-   if(r&&temp.endsWith(' °C')){if(!roomTemps.has(r.id))roomTemps.set(r.id,[]);roomTemps.get(r.id).push({temp,cached:value.includes('(кэш)')});centered.add(o.id);}
+   const roomId=o.room||siteRoomAt(objects,o.x,o.y);
+   const value=siteMapReading(mapReadings.get(o.device),performance.now()-mapReadAt);
+   const temp=value.split(' · ')[0];
+   if(roomId&&temp.endsWith(' °C')){if(!roomTemps.has(roomId))roomTemps.set(roomId,[]);roomTemps.get(roomId).push(temp);centered.add(o.id);}
   }
   for(const o of objects.filter(o=>o.kind==='image'))world.append(node('image',{x:o.x,y:o.y,width:o.w,height:o.h,href:'data:image/webp;base64,'+o.image,transform:'rotate('+o.angle+' '+o.x+' '+o.y+')',preserveAspectRatio:'xMidYMid meet','pointer-events':'none'}));
   for(const kind of ['building','room','wall','window','door','furniture','camera','device'])for(const o of objects.filter(o=>o.kind===kind&&(edit||layers.has(kind)))){
@@ -2069,20 +2059,24 @@ const site=(()=>{
    else{
     if(kind==='camera'){const a=(o.angle-o.fov/2)*Math.PI/180,b=(o.angle+o.fov/2)*Math.PI/180,r=o.range;g.append(node('path',{d:'M'+o.x+' '+o.y+' L'+(o.x+r*Math.cos(a))+' '+(o.y+r*Math.sin(a))+' A'+r+' '+r+' 0 0 1 '+(o.x+r*Math.cos(b))+' '+(o.y+r*Math.sin(b))+' Z',fill:'#8ee3b5','fill-opacity':.20,stroke:'#8ee3b5','pointer-events':'none'}))}
     const d=o.device.startsWith('camera:')?currentCamera(o.device):inventoryValid?list.get(o.device):null;
-    g.append(node('circle',{cx:o.x,cy:o.y,r:12,fill:d?.online?'#166534':'#334155',stroke,'stroke-width':active?3:1.5}));
+    const state=mapReadings.get(o.device);
+    const online=kind==='camera'?d?.online:state?.online&&state.fresh&&performance.now()-mapReadAt<=45000;
+    g.append(node('circle',{cx:o.x,cy:o.y,r:12,fill:online?'#166534':'#494348',stroke:active?stroke:'#e4bd78','stroke-width':active?3:1.5}));
     g.append(node('image',{x:o.x-11,y:o.y-11,width:22,height:22,href:artworkURL(kind==='camera'?{kind:'camera'}:d||{}),'pointer-events':'none'}));
    }
    if(edit||!['wall','door','window','furniture'].includes(kind))g.append(node('text',{x:o.x+(shape(o)?8:16),y:o.y+(shape(o)?20:4),fill:'#edf4ff','font-size':13,'pointer-events':'none'},o.name));
    if(kind==='device'&&o.device){
-    const reading=siteMapReading(inventoryValid?list.get(o.device):null,performance.now()-mapReadAt<=45000?mapReadings.get(o.device):undefined);
+    const reading=siteMapReading(mapReadings.get(o.device),performance.now()-mapReadAt);
     if(reading)g.append(node('text',{x:o.x+16,y:o.y+20,fill:'#edf4ff',stroke:'#28241d','stroke-width':3,'paint-order':'stroke','stroke-linejoin':'round','font-size':14,'font-weight':700,'pointer-events':'none'},reading));
    }
    world.append(g);
   }
   for(const r of objects.filter(o=>o.kind==='room'&&roomTemps.has(o.id))){
    const a=r.angle*Math.PI/180,x=r.x+(r.w*Math.cos(a)-r.h*Math.sin(a))/2,y=r.y+(r.w*Math.sin(a)+r.h*Math.cos(a))/2;
-   const rows=roomTemps.get(r.id),size=Math.min(44,r.w/Math.max(5,...rows.map(v=>v.temp.length)) *1.4,r.h/(rows.length*1.5));
-   rows.forEach((v,i)=>world.append(node('text',{x,y:y+(i-(rows.length-1)/2)*size*1.2,fill:'#edf4ff',opacity:.45,'font-size':size,'font-weight':600,'text-anchor':'middle','dominant-baseline':'central','pointer-events':'none'},v.temp+(v.cached?'*':''))));
+   const rows=roomTemps.get(r.id);
+   const widest=Math.max(1,...rows.map(t=>measure?.measureText(t).width||t.length*26));
+   const size=Math.min(44,44*r.w*.85/widest,r.h/(rows.length*1.5));
+   rows.forEach((v,i)=>world.append(node('text',{x,y:y+(i-(rows.length-1)/2)*size*1.2,fill:'#edf4ff',opacity:.45,'font-size':size,'font-family':'sans-serif','font-weight':700,'text-anchor':'middle','dominant-baseline':'central','pointer-events':'none'},v)));
   }
   $('siteZoom').textContent=Math.round(scale*100)+'%';
  }
@@ -2176,7 +2170,7 @@ const site=(()=>{
   finally{polling=false}
  }
  setInterval(syncPlan,5000);
- setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},30000);
+ setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},20000);
  return {open,mode,mount,allowNavigation,updateEsp(){if(!edit&&!busy&&!drag){draw();panel()}}};
 })();
 let uiEvents=[];

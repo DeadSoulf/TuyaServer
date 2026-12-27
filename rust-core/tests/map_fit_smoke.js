@@ -18,26 +18,25 @@ console.log('MAP FIT PASS: empty plan and distant buildings/camera field');
 const readingCode=s.slice(s.indexOf('function siteMapReading('),s.indexOf('function siteFitBounds('));
 vm.runInContext(readingCode,context);
 const reading=context.siteMapReading;
-const p={kind:'climate',metrics:[{label:'Температура',unit:'°C',value:23.5},{label:'Влажность',unit:'%',value:48}]};
-const zig={type:'zigbee',raw:{profile:p}};
-assert.equal(reading(zig,{profile:{...p,fresh:true}}),'23,5 °C · 48 %');
-assert.equal(reading(zig,{profile:{...p,fresh:false}}),'— °C · — %');
-assert.equal(reading(zig,undefined),'— °C · — %');
-assert.equal(reading(zig,{profile:{kind:'climate',fresh:true,metrics:[{label:'Температура',unit:'°C',value:0}]}}),'0 °C');
-assert.equal(reading(zig,{profile:{kind:'climate',fresh:true,metrics:[{label:'Температура',unit:'°C',value:null}]}}),'— °C');
-assert.equal(reading({type:'wifi',raw:{profile:{kind:'smart_meter',metrics:[{label:'Температура корпуса',unit:'°C',value:42}]}}},null),'');
-assert.equal(reading({type:'esphome',raw:{online:true,entities:[{kind:'sensor',class:'temperature',unit:'°C',value:-5.2}]}},null),'-5,2 °C');
-const sampleTime=Math.floor(Date.now()/1000);
-const yaReading=(time,state='online')=>reading({type:'yandex',raw:{state,values:[
- {type:'devices.properties.float',instance:'temperature',unit:'unit.temperature.celsius',value:21,last_updated:time},
- {type:'devices.properties.float',instance:'humidity',unit:'unit.percent',value:42,last_updated:sampleTime}
-]}},null);
-assert.equal(yaReading(sampleTime),'21 °C · 42 % (кэш)');
-for(const time of [null,undefined,sampleTime-1801,sampleTime+60])assert.equal(yaReading(time),'— °C · 42 % (кэш)');
-assert.equal(yaReading(sampleTime,'offline'),'— °C · — % (кэш)');
-assert.equal(reading({type:'esphome',raw:{online:false,entities:[{kind:'sensor',class:'temperature',unit:'°C',value:10}]}},null),'— °C');
-assert.match(s,/api\('cards\/live'\)/);
-assert.match(s,/performance\.now\(\)-mapReadAt<=45000/);
+const t={id:'103',label:'Температура',unit:'°C',value:23.5},h={id:'101',label:'Влажность',unit:'%',value:48};
+const p={kind:'climate',transport:'zigbee',fresh:true,metrics:[t,h]};
+assert.equal(reading(p),'23,5 °C · 48 %');
+assert.equal(reading({...p,fresh:false}),'— °C · — %');
+assert.equal(reading(p,45001),'— °C · — %');
+assert.equal(reading({...p,metrics:[{...t,value:0}]}),'0 °C');
+assert.equal(reading({...p,metrics:[{...t,value:null}]}),'— °C');
+assert.equal(reading({...p,kind:'smart_meter',transport:'wifi',metrics:[t]}),'');
+assert.equal(reading({...p,kind:'other',metrics:[{...t,label:'Температура корпуса'}]}),'');
+const esp={transport:'esphome',fresh:true,metrics:[{kind:'sensor',class:'temperature',unit:'°C',value:-5.27}]};
+assert.equal(reading(esp),'-5,27 °C');
+assert.equal(reading({...esp,fresh:false}),'— °C');
+assert.equal(reading({...esp,metrics:[{...esp.metrics[0],kind:'number'}]}),'');
+const ya=age=>({...p,transport:'yandex',metrics:[{...t,id:'temperature',age_seconds:age},{...h,id:'humidity',age_seconds:0}]});
+assert.equal(reading(ya(1800)),'23,5 °C · 48 %');
+for(const age of [null,undefined,1801,-1])assert.equal(reading(ya(age)),'— °C · 48 %');
+assert.equal(reading(ya(1800),1000),'23,5 °C · 48 %');
+assert.equal(reading({...ya(2),fresh:false}),'— °C · — %');
+assert.equal(reading({...p,metrics:[{...t,id:'102',label:'Уставка'}]}),'— °C');
 console.log('MAP READINGS PASS: fresh, stale, missing, zero, negative, cloud cache and case temperature');
 
 assert(s.indexOf('id="overviewPlanMount"')<s.indexOf('class="overview-stats"'));
@@ -77,17 +76,18 @@ async function editorSmoke(){
  const apartment={id:2,name:'Квартира',revision:1,objects:[image]};
  let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
  const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
- let poll,hold,detailReads=0;
+ let poll,refresh,hold,offline=false,detailReads=0;
  const api=async(path,body)=>{
   if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable:true};
   if(path==='site-plans/1'){detailReads++;const data=clone(stored);if(hold)await hold;return data}
   if(path==='site-plans/2')return clone(apartment);
   if(path==='site-plans/save'){if(body.revision!==stored.revision)throw Object.assign(Error('Conflict'),{httpStatus:409});writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
   if(path==='cameras'||path==='frigate/status')return {cameras:[]};
-  if(path==='cards/live')return {wifi:[],zigbee:{nodes:[raw]}};
+  if(path==='site-plans/readings'&&offline)throw Error('offline');
+  if(path==='site-plans/readings')return {devices:[{...p,id:marker.device}]};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
@@ -95,6 +95,15 @@ async function editorSmoke(){
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(hasText($('siteWorld'),'23,5 °C'));
  const temperature=$('siteWorld').children.find(n=>n.textContent==='23,5 °C');assert.equal(temperature.attrs.x,100);assert.equal(temperature.attrs.y,100);assert.equal(temperature.attrs.opacity,.45);assert(!hasText($('siteWorld'),'Термометр'));
+ assert.equal(writes,0);
+ offline=true;refresh();await new Promise(setImmediate);
+ assert(hasText($('siteWorld'),'— °C'));
+ offline=false;t.value=21.37;refresh();await new Promise(setImmediate);
+ assert(hasText($('siteWorld'),'21,37 °C'));assert.equal(writes,0);
+ t.value=23.5;refresh();await new Promise(setImmediate);
+ stored.objects.push({...marker,id:'d2',room:''});stored.revision++;await poll();
+ assert.equal($('siteWorld').children.filter(n=>n.textContent==='23,5 °C').length,2);
+ stored.objects.pop();stored.revision=1;await poll();
  assert.equal(writes,0);
  $('sitePlan').value='2';await $('sitePlan').onchange();
  const bg=$('siteWorld').children.find(n=>n.tag==='image');

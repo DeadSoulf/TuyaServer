@@ -206,6 +206,18 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         mt=req("/api/v1/auth/login",{"username":"admin","password":password})[0]["access_token"]
         mh={"Authorization":"Bearer "+mt}
         vh={"Authorization":"Bearer "+mobile}
+        route="/api/site-plans/readings"
+        req(route,status=401)
+        req(route,headers=wh,status=403)
+        req(route,headers=mh,status=401)
+        web_devices=req(route,headers=ah)[0]["devices"]
+        phone=req("/api/v1/devices",headers=mh)[0]["devices"]
+        keys={"id","kind","transport","fresh","online","metrics"}
+        assert web_devices and all(set(d)<=keys for d in web_devices)
+        def projection(rows):
+            return [{k:v for k,v in d.items() if k in keys} for d in rows]
+        assert web_devices==projection(phone)
+        print("PLAN READINGS PASS: same devices and metrics, session and role checks")
         assert req(f"/api/v1/site-plans/{pid}",headers=mh)[0]==loaded
         assert req("/api/v1/site-plans",headers=mh)[0]["writable"]
         req("/api/v1/site-plans/save",plan,vh,status=403)
