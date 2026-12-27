@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "observed_date": "2026-12-26",
-  "source_base": "b83785f10444e0c130552d453e4ff8ddc82c5e86",
-  "edge": {"release":"edge-v0.1.0","scope":"telemetry","signed_manifest_verified":true,"routeros_acceptance":"pending","deployment":"lab_only"},
+  "observed_date": "2026-12-27",
+  "source_base": "d8ec779a9e475cd96363a58d0e7a684729d36e8f",
+  "edge": {"release":"edge-v0.1.1-r1","scope":"telemetry","signed_manifest_verified":true,"routeros_acceptance":"telemetry_verified_boot_pending","deployment":"private_hub_relay"},
   "production": {
-    "core": "1.1.71",
-    "noise": "1.1.71",
+    "core": "1.1.72",
+    "noise": "1.1.72",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "26.12: 1.1.71 monitoring started, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
+    "soak": "27.12: 1.1.72, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
   },
   "android": {
     "published": "0.5.86",
