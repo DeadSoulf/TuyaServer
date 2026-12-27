@@ -1,0 +1,7 @@
+dist/
+node.json
+state.json
+hub.json
+issuer.json
+nodes/
+registry/

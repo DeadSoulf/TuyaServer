@@ -1,0 +1,216 @@
+// TuyaServer Edge Lite. No device or router control endpoints.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const version = "0.1.0"
+
+type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
+type Report struct {
+	Node, Site, Version, Arch string
+	Seq                       uint64
+	Started, Time             int64
+	Memory                    uint64
+	Load                      string
+}
+type State struct {
+	Node, Site string
+	Seq        uint64
+	Queue      []Report
+	Dropped    uint64
+}
+
+var idPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+func validID(s string) bool { return idPattern.MatchString(s) }
+func writeJSON(path string, v any) error {
+	dir := filepath.Dir(path)
+	f, e := os.CreateTemp(dir, ".write-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if e = json.NewEncoder(f).Encode(v); e == nil {
+		e = f.Sync()
+	}
+	if ce := f.Close(); e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	if e = os.Rename(f.Name(), path); e != nil {
+		return e
+	}
+	d, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func transport(c Config) (*http.Client, error) {
+	u, e := url.Parse(c.Endpoint)
+	if e != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" || !validID(c.Node) || !validID(c.Site) {
+		return nil, errors.New("invalid node configuration")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if !ip.IsPrivate() && !ip.IsLoopback() {
+		return nil, errors.New("private hub address required")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(c.CA)) {
+		return nil, errors.New("invalid CA")
+	}
+	cert, e := tls.X509KeyPair([]byte(c.Cert), []byte(c.Key))
+	if e != nil {
+		return nil, e
+	}
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, RootCAs: roots}, IdleConnTimeout: 90 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+func (s *State) appendSample(start int64) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	load := ""
+	if b, e := os.ReadFile("/proc/loadavg"); e == nil {
+		if fields := strings.Fields(string(b)); len(fields) > 0 && len(fields[0]) < 24 {
+			load = fields[0]
+		}
+	}
+	s.Seq++
+	if len(s.Queue) >= 60 {
+		s.Queue = s.Queue[1:]
+		s.Dropped++
+	}
+	s.Queue = append(s.Queue, Report{Node: s.Node, Site: s.Site, Version: version, Arch: runtime.GOARCH, Seq: s.Seq, Started: start, Time: time.Now().Unix(), Memory: m.Alloc, Load: load})
+}
+func flush(ctx context.Context, cl *http.Client, endpoint string, s *State) error {
+	for len(s.Queue) > 0 {
+		b, e := json.Marshal(s.Queue[0])
+		if e != nil {
+			return e
+		}
+		req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/report", bytes.NewReader(b))
+		if e != nil {
+			return e
+		}
+		req.Header.Set("Content-Type", "application/json")
+		r, e := cl.Do(req)
+		if e != nil {
+			return errors.New("connection or TLS failure")
+		}
+		r.Body.Close()
+		if r.StatusCode != 204 {
+			return fmt.Errorf("hub HTTP %d", r.StatusCode)
+		}
+		s.Queue = s.Queue[1:]
+	}
+	return nil
+}
+func run(ctx context.Context, dir string, once bool) error {
+	b, e := os.ReadFile(filepath.Join(dir, "node.json"))
+	if e != nil {
+		return e
+	}
+	var c Config
+	if json.Unmarshal(b, &c) != nil {
+		return errors.New("invalid node.json")
+	}
+	cl, e := transport(c)
+	if e != nil {
+		return e
+	}
+	defer cl.CloseIdleConnections()
+	path := filepath.Join(dir, "state.json")
+	s := State{Node: c.Node, Site: c.Site}
+	if b, e = os.ReadFile(path); e == nil {
+		if json.Unmarshal(b, &s) != nil || s.Node != c.Node || s.Site != c.Site || len(s.Queue) > 60 {
+			return errors.New("invalid state or node mismatch")
+		}
+		for i, r := range s.Queue {
+			if r.Node != s.Node || r.Site != s.Site || r.Seq == 0 || r.Seq != s.Seq-uint64(len(s.Queue)-1-i) {
+				return errors.New("bad queue")
+			}
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	start := time.Now().Unix()
+	for {
+		if s.Seq == ^uint64(0) {
+			return errors.New("sequence exhausted")
+		}
+		s.appendSample(start)
+		if e = writeJSON(path, &s); e != nil {
+			return e
+		}
+		call, cancel := context.WithTimeout(ctx, 25*time.Second)
+		e = flush(call, cl, c.Endpoint, &s)
+		cancel()
+		// State is checkpointed before transmission. Replays are idempotent.
+		if e != nil {
+			log.Printf("%v, pending=%d dropped=%d", e, len(s.Queue), s.Dropped)
+		} else if once || s.Seq%60 == 1 {
+			log.Printf("ack seq=%d", s.Seq)
+		}
+		if once {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Minute):
+		}
+	}
+}
+func cli(a []string) error {
+	if len(a) == 0 {
+		a = []string{"run", "/data"}
+	}
+	switch {
+	case len(a) == 1 && a[0] == "--version":
+		fmt.Println(version)
+		return nil
+	case len(a) == 3 && a[0] == "init":
+		return initHub(a[1], a[2])
+	case len(a) == 5 && a[0] == "enroll":
+		return enroll(a[1], a[2], a[3], a[4])
+	case len(a) == 3 && a[0] == "revoke":
+		return revoke(a[1], a[2])
+	case len(a) == 3 && a[0] == "serve":
+		return serve(a[1], a[2])
+	case len(a) == 2 && a[0] == "status":
+		return status(a[1])
+	case len(a) == 2 && (a[0] == "run" || a[0] == "once"):
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
+		return run(ctx, a[1], a[0] == "once")
+	}
+	return errors.New("usage: edge init DIR IP | enroll DIR NODE SITE https://IP:PORT | revoke DIR NODE | status DIR | serve DIR IP:PORT | run DIR | once DIR | --version")
+}
+func main() {
+	syscall.Umask(0077)
+	if e := cli(os.Args[1:]); e != nil {
+		log.Fatal(e)
+	}
+}

@@ -1,0 +1,62 @@
+name: RouterOS Edge Lite
+on:
+  push:
+    branches: [main]
+    paths: ['edge/**', '.github/workflows/edge.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: routeros-edge
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile and exercise four Linux platforms
+        working-directory: edge
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          export GOTOOLCHAIN=go1.26.12
+          go version
+          go vet ./...
+          go test -race ./...
+          bash build.sh
+          python3 check.py dist/tuyaserver-edge-0.1.0-linux-amd64 --all
+          docker load -i dist/tuyaserver-edge-0.1.0-linux-amd64.tar.gz
+          test "$(docker run --rm --network none tuyaserver-edge:0.1.0 --version)" = 0.1.0
+      - name: Sign verified artifacts
+        env:
+          RELEASE_KEY: ${{ secrets.TUYASERVER_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$key"
+          unset RELEASE_KEY
+          test "$(openssl pkey -in "$key" -pubout -outform DER | tail -c32 | od -An -v -tx1 | tr -d ' \n')" = "$(cat deploy/github-release-public.hex)"
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/edge.pub"
+          cp edge/README.md edge/dist/INSTALL.md
+          cd edge/dist
+          sha256sum tuyaserver-* INSTALL.md > SHA256SUMS
+          openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/edge.pub" -in SHA256SUMS -sigfile SHA256SUMS.sig
+      - name: Publish immutable Edge release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=edge-v0.1.0
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Existing release retained"; exit 0; fi
+          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.0 · RouterOS" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Telemetry only. Hardware acceptance pending."
+          gh release edit "$tag" --draft=false --latest=false
