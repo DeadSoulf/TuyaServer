@@ -1,5 +1,6 @@
 //! Read-only status projection. Never serialize a registration or accept a path from HTTP.
 use super::*;
+#[path="edge_inventory.rs"] pub(in crate::http) mod inventory;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};

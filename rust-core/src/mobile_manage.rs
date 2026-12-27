@@ -67,6 +67,7 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crate::http::Emp
             std::env::var("TUYA_PREVIEW_PASSIVE_SCAN").as_deref()==Ok("1")){return Err(denied())}
         let rows=crate::discovery::scan(&web::registry::scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
         if principal(app,db.connection(),&t)?!=u{return Err(denied())}
+        let rows=web::registry::annotate_local(db.connection(),rows,false).map_err(internal)?;
         Ok(Json(json!({"devices":rows,"verified":false})))
     }).await
 }
@@ -85,7 +86,7 @@ async fn esphome_discover(State(app):State<Shared>,h:HeaderMap,Json(_):Json<crat
     work(app,move|app,db|{
         let u=principal(app,db.connection(),&t)?;
         if !app.production||u.role!="admin"{return Err(denied())}
-        let result=web::esphome::mobile_discover()?;
+        let result=web::esphome::mobile_discover(db.connection())?;
         if principal(app,db.connection(),&t)?!=u{return Err(denied())}
         Ok(result)
     }).await
@@ -149,7 +150,7 @@ pub(super) fn routes()->Router<Shared>{
  .route("/api/v1/site-plans/remove",post(site_remove)).route("/api/v1/device-label",post(label))
  .route("/api/v1/automation/catalog",get(catalog))
  .route("/api/v1/alerts/summary",get(alert_summary))
- .route("/api/v1/devices/scan",post(scan)).route("/api/v1/devices/add",post(device_add))
+ .route("/api/v1/devices/scan",post(scan)).route("/api/v1/edge/discovery",post(web::edge::inventory::mobile)).route("/api/v1/devices/add",post(device_add))
  .route("/api/v1/event-feed",get(event_feed))
  .route("/api/v1/event-queue",get(event_queue).post(queue_add))
  .route("/api/v1/zigbee/refresh",post(zigbee_refresh))

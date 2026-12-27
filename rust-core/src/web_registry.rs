@@ -5,7 +5,7 @@ use rusqlite::params;
 use crate::{control::Network,vault::Vault};
 use std::net::Ipv4Addr;
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Device{id:String,name:String,address:String,version:String,#[serde(default)]local_key:String}
+pub(in crate::http) struct Device{id:String,name:String,address:String,version:String,#[serde(default)]local_key:String,#[serde(default)]new_only:bool}
 fn id(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))}
 pub(super) fn networks()->Result<Vec<Network>>{
     let raw=std::env::var("TUYA_NETWORKS")?;
@@ -22,7 +22,7 @@ pub(in crate::http) fn save_device(app:&App,c:&Connection,mut b:Device,new_only:
         let address:Ipv4Addr=b.address.parse().map_err(|_|bad())?;
         if !networks().map_err(|_|bad())?.iter().any(|n|n.contains(address)){return Err(bad())}
         let addr=address.to_string();
-        if new_only&&c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[&b.id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
+        if (new_only||b.new_only)&&c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[&b.id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
 
         if c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id!=?1 AND address=?2)",params![b.id,addr],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
         let encrypted=if key.is_empty(){None}else{
@@ -95,8 +95,40 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResu
         let u=scan_access(&app,db.connection(),&h)?;
         let data=crate::discovery::scan(&scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
         if principal(&app,db.connection(),&h)?.as_ref()!=Some(&u){return Err(denied())}
-        Ok(Json(json!(data)))
+        Ok(Json(json!(annotate_local(db.connection(),data,false).map_err(internal)?)))
     }).await
+}
+/// Discovery hints are not proof of ownership. Never update a device from an advertisement.
+pub(in crate::http) fn annotate_local(c:&Connection,mut rows:Vec<Value>,esp:bool)->Result<Vec<Value>>{
+    use rusqlite::OptionalExtension;
+    let available=!esp||crate::esphome_store::exists(c)?;
+    let lookup=if esp{"SELECT address FROM esphome_nodes WHERE id=?1"}else{"SELECT address FROM devices WHERE id=?1 AND protocol='wifi'"};
+    let collision=if esp{"SELECT EXISTS(SELECT 1 FROM esphome_nodes WHERE address=?2 AND id!=?1)"}else{
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE (address=?2 AND id!=?1) OR (id=?1 AND protocol!='wifi'))"
+    };
+    let key=if esp{"mac"}else{"id"};
+    let mut addresses=std::collections::BTreeMap::new();
+    for row in &rows{
+        if let (Some(ip),Some(did))=(row["address"].as_str(),row[key].as_str()){
+            addresses.entry(ip.to_owned()).or_insert_with(std::collections::BTreeSet::new).insert(did.to_owned());
+        }
+    }
+    for row in &mut rows{
+        let did=row[key].as_str().filter(|s|id(s)).unwrap_or("");
+        let ip=row["address"].as_str().unwrap_or("");
+        let stored:Option<Option<String>>=if available&&!did.is_empty(){
+            c.query_row(lookup,[did],|r|r.get(0)).optional()?
+        }else{None};
+        let occupied=addresses.get(ip).is_some_and(|s|s.len()>1)
+            ||available&&c.query_row(collision,params![did,ip],|r|r.get::<_,bool>(0))?;
+        let state=if occupied{"address_conflict"}else if did.is_empty(){"unknown"}
+            else if stored.is_none(){"new"}
+            else if stored.as_ref().and_then(|s|s.as_deref())==Some(ip){"added"}
+            else{"address_changed"};
+        let reg=json!({"state":state,"id":stored.as_ref().map(|_|did),"stored_address":stored.flatten()});
+        row["registry"]=reg;
+    }
+    Ok(rows)
 }
 /// Accept only fresh passive advertisements observed by this server.
 async fn merge(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResult{
@@ -117,7 +149,8 @@ async fn merge(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiRes
 }
 fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
     let mut added=0;
-    for row in rows.iter().take(256){
+    let tagged=annotate_local(c,rows.iter().take(256).cloned().collect(),false)?;
+    for row in tagged.iter().filter(|r|r["registry"]["state"]=="new"){
         let Some(did)=row["id"].as_str().filter(|s|id(s))else{continue};
         let Some(address)=row["address"].as_str().and_then(|s|s.parse::<Ipv4Addr>().ok()).filter(|a|nets.iter().any(|n|n.contains(*a)))else{continue};
         let Some(version)=row["version"].as_str().filter(|v|matches!(*v,"3.4"|"3.5"))else{continue};
@@ -134,6 +167,24 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
         assert!(!scan_allowed(false,true,"admin",true,false));
         assert!(!scan_allowed(false,true,"admin",false,true));
         assert!(scan_allowed(false,true,"admin",true,true));
+    }
+    #[test]fn local_identity_and_conflicts(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,protocol TEXT,address TEXT); INSERT INTO devices VALUES('known','wifi','192.0.2.1');CREATE TABLE esphome_nodes(id TEXT PRIMARY KEY,address TEXT);INSERT INTO esphome_nodes VALUES('aabbccddeeff','192.0.2.8');").unwrap();
+        let rows=annotate_local(&c,vec![
+            json!({"id":"known","address":"192.0.2.1"}),json!({"id":"known","address":"192.0.2.2"}),
+            json!({"id":"a","address":"192.0.2.3"}),json!({"id":"b","address":"192.0.2.3"}),
+            json!({"id":"c","address":"192.0.2.4"})],false).unwrap();
+        assert_eq!(rows[0]["registry"]["state"],"added");
+        assert_eq!(rows[1]["registry"]["state"],"address_changed");
+        assert_eq!(rows[1]["registry"]["stored_address"],"192.0.2.1");
+        assert_eq!(rows[2]["registry"]["state"],"address_conflict");
+        assert_eq!(rows[3]["registry"]["state"],"address_conflict");
+        assert_eq!(rows[4]["registry"]["state"],"new");
+        let nodes=annotate_local(&c,vec![json!({"mac":"aabbccddeeff","address":"192.0.2.9"}),json!({"address":"192.0.2.8"}),json!({"address":"192.0.2.7"})],true).unwrap();
+        assert_eq!(nodes[0]["registry"]["state"],"address_changed");
+        assert_eq!(nodes[1]["registry"]["state"],"address_conflict");
+        assert_eq!(nodes[2]["registry"]["state"],"unknown");
     }
     #[test]fn merge_never_overwrites_or_assigns_keys(){
         let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT); INSERT INTO devices VALUES('known','known','wifi','192.0.2.2','3.4',X'01','existing');").unwrap();

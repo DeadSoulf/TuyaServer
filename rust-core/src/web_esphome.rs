@@ -35,7 +35,20 @@ fn query(service:&str)->Vec<u8>{
     for label in service.split('.'){b.push(label.len() as u8);b.extend(label.as_bytes())}
     b.extend([0,0,12,0x80,1]);b
 }
-#[derive(Default)]struct Record{port:Option<u16>,host:Option<String>,ptr:bool,txt:BTreeSet<String>}
+#[derive(Default)]struct Record{port:Option<u16>,host:Option<String>,ptr:bool,txt:BTreeSet<String>,macs:BTreeSet<String>}
+fn canonical_mac(s:&str)->Option<String>{
+    let value=match s.len(){
+        12=>s.to_owned(),
+        17 if s.is_ascii()&&matches!(s.as_bytes()[2],b':'|b'-')=>{
+            let parts=s.split(s.as_bytes()[2] as char);
+            if !parts.clone().all(|p|p.len()==2)||parts.clone().count()!=6{return None}
+            parts.collect::<String>()
+        },
+        _=>return None,
+    };
+    if !value.bytes().all(|b|b.is_ascii_hexdigit())||value=="000000000000"||u8::from_str_radix(&value[..2],16).ok()?&1!=0{return None}
+    Some(value.to_ascii_lowercase())
+}
 fn records(b:&[u8])->Option<BTreeMap<String,Record>>{
     if b.len()<12||b.len()>8192||b[2]&0x80==0||b[3]&0x0f!=0{return None}
     let q=word(b,4)? as usize;
@@ -61,7 +74,7 @@ fn records(b:&[u8])->Option<BTreeMap<String,Record>>{
                 }else if kind==16{
                     let mut i=0;while i<data.len(){
                         let n=data[i] as usize;i+=1;let v=data.get(i..i+n)?;i+=n;
-                        if let Ok(s)=std::str::from_utf8(v){if let Some((k,value))=s.split_once('='){if !value.is_empty(){r.txt.insert(k.to_ascii_lowercase());}}}
+                        if let Ok(s)=std::str::from_utf8(v){if let Some((k,value))=s.split_once('='){if !value.is_empty(){r.txt.insert(k.to_ascii_lowercase());if k.eq_ignore_ascii_case("mac"){if let Some(mac)=canonical_mac(value){r.macs.insert(mac);}}}}}
                     }
                 }
             }
@@ -69,18 +82,19 @@ fn records(b:&[u8])->Option<BTreeMap<String,Record>>{
     }Some(out)
 }
 fn results(records:&BTreeMap<(Ipv4Addr,String),Record>)->Vec<Value>{
-    let mut nodes=BTreeMap::<(Ipv4Addr,String),(Option<u16>,Option<u16>)>::new();
+    let mut nodes=BTreeMap::<(Ipv4Addr,String),(Option<u16>,Option<u16>,BTreeSet<String>)>::new();
     for ((ip,key),r) in records{
         if !r.ptr{continue}let (Some(port),Some(host))=(r.port,&r.host)else{continue};
         let native=key.ends_with(&format!(".{NATIVE}"));
         if !native&&!(r.txt.contains("version")&&r.txt.contains("mac")&&r.txt.contains("config_hash"))&&
            !records.iter().any(|((other,k),x)|other==ip&&k.ends_with(&format!(".{NATIVE}"))&&x.ptr&&x.host.as_ref()==Some(host)){continue}
-        let e=nodes.entry((*ip,host.clone())).or_default();if native{e.0=Some(port)}else{e.1=Some(port)}
+        let e=nodes.entry((*ip,host.clone())).or_default();e.2.extend(r.macs.iter().cloned());if native{e.0=Some(port)}else{e.1=Some(port)}
     }
-    nodes.into_iter().take(128).map(|((ip,host),(api,web))|json!({"name":host,"address":ip.to_string(),"api_port":api,"web_port":web,"verified":false})).collect()
+    nodes.into_iter().take(128).map(|((ip,host),(api,web,macs))|json!({"mac":if macs.len()==1{macs.first()}else{None},"name":host,"address":ip.to_string(),"api_port":api,"web_port":web,"verified":false})).collect()
 }
-pub(in crate::http) fn mobile_discover()->ApiResult{
+pub(in crate::http) fn mobile_discover(c:&Connection)->ApiResult{
     let data=discover(&nets()?).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"mDNS-поиск ESPHome недоступен"))?;
+    let data=super::registry::annotate_local(c,data,true).map_err(internal)?;
     Ok(Json(json!({"devices":data,"verified":false})))
 }
 fn discover(nets:&[Network])->Result<Vec<Value>>{
@@ -92,7 +106,7 @@ fn discover(nets:&[Network])->Result<Vec<Value>>{
         let (n,src)=match s.recv_from(&mut buf){Ok(x)=>x,Err(e) if matches!(e.kind(),std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock)=>break,Err(e)=>return Err(e.into())};
         let SocketAddr::V4(src)=src else{continue};let ip=*src.ip();if src.port()!=5353||!allowed(ip,nets){continue}
         if let Some(rows)=records(&buf[..n]){
-            for (k,v) in rows{if found.len()>=256{break}let e=found.entry((ip,k)).or_default();e.ptr|=v.ptr;e.txt.extend(v.txt);if v.port.is_some(){e.port=v.port;e.host=v.host}}
+            for (k,v) in rows{if found.len()>=256{break}let e=found.entry((ip,k)).or_default();e.ptr|=v.ptr;e.txt.extend(v.txt);e.macs.extend(v.macs);if v.port.is_some(){e.port=v.port;e.host=v.host}}
         }
     }Ok(results(&found))
 }
@@ -125,7 +139,7 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResu
         let u=admin(&app,db.connection(),&h)?;
         let data=discover(&nets()?).map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"mDNS-поиск ESPHome недоступен"))?;
         if principal(&app,db.connection(),&h)?.as_ref()!=Some(&u){return Err(denied())}
-        Ok(Json(json!(data)))
+        Ok(Json(json!(super::registry::annotate_local(db.connection(),data,true).map_err(internal)?)))
     }).await
 }
 async fn read(State(app):State<Shared>,h:HeaderMap,Json(b):Json<Entity>)->ApiResult{
@@ -238,9 +252,13 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/esphome/discove
         let mut b=vec![0,0,0x84,0,0,0,0,2,0,0,0,0];
         let k="test._esphomelib._tcp.local";rr(&mut b,NATIVE,12,&labels(k));
         let mut srv=vec![0,0,0,0,0x17,0xa5];srv.extend(labels("test.local"));rr(&mut b,k,33,&srv);
+        b[7]=3;rr(&mut b,k,16,b"\x15mac=AA:bb:cc:dd:ee:ff");
         let rows=records(&b).unwrap();let ip="192.168.1.5".parse().unwrap();
         let all=rows.into_iter().map(|(k,v)|((ip,k),v)).collect();
         let v=results(&all);assert_eq!(v.len(),1);assert_eq!(v[0]["api_port"],6053);assert_eq!(v[0]["address"],"192.168.1.5");
+        assert_eq!(v[0]["mac"],"aabbccddeeff");
+        assert!(canonical_mac("01-00-00-00-00-01").is_none());
+        assert!(canonical_mac("00:00:00:00:00:00").is_none());
         assert!(records(&b[..b.len()-1]).is_none());
         let mut p=0;assert!(name(&[0xc0,0],&mut p).is_none());
     }

@@ -1,0 +1,311 @@
+use super::settings::{bad, conflict};
+use super::*;
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+pub(in crate::http) struct QueryEdge {
+    action: String,
+    node: String,
+    id: String,
+    mac: String,
+}
+
+pub(in crate::http) async fn mobile(
+    State(app): State<Shared>,
+    h: HeaderMap,
+    Json(q): Json<QueryEdge>,
+) -> ApiResult {
+    access(app, h, q, true).await
+}
+pub(in crate::http) async fn web_scan(
+    State(app): State<Shared>,
+    h: HeaderMap,
+    Json(q): Json<QueryEdge>,
+) -> ApiResult {
+    access(app, h, q, false).await
+}
+async fn access(app: Shared, h: HeaderMap, q: QueryEdge, mobile: bool) -> ApiResult {
+    post_header(&h)?;
+    work(app, move |a, db| {
+        let user = if mobile {
+            a.sessions
+                .principal(db.connection(), &token(&h)?)
+                .map_err(internal)?
+                .ok_or_else(unauthorized)?
+        } else {
+            principal(a, db.connection(), &h)?.ok_or_else(unauth)?
+        };
+        if user.role != "admin" || !a.production || !a.admin_write || !a.writes_allowed() {
+            return Err(denied());
+        }
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(denied)?;
+        let root = home.join(".local/share/tuyaserver-edge");
+        if !root.exists() {
+            return Ok(Json(json!({"state":"missing","nodes":[]})));
+        }
+        let lock = fs::File::open(&root).map_err(internal)?;
+        lock.try_lock().map_err(|_| conflict())?;
+        execute(&root, q, jiff::Timestamp::now().as_second())
+    })
+    .await
+}
+fn dir(root: &Path, name: &str) -> std::result::Result<PathBuf, ApiError> {
+    let p = root.join(name);
+    if !p.exists() {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&p)
+            .map_err(internal)?
+    }
+    let m = p.symlink_metadata().map_err(internal)?;
+    if !m.is_dir() || !private(&m) {
+        return Err(denied());
+    }
+    Ok(p)
+}
+fn load(p: &Path) -> std::result::Result<Option<Value>, ApiError> {
+    if !p.try_exists().map_err(internal)? {
+        return Ok(None);
+    }
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(p)
+        .map_err(internal)?;
+    let m = f.metadata().map_err(internal)?;
+    if !private(&m) || !m.is_file() || m.len() > 300000 || m.nlink() != 1 {
+        return Err(denied());
+    }
+    Ok(Some(
+        serde_json::from_reader(f.take(300001)).map_err(internal)?,
+    ))
+}
+fn save(p: &Path, x: &Value) -> ApiResult {
+    let mut n = [0u8; 16];
+    getrandom::getrandom(&mut n).map_err(internal)?;
+    let tmp = p.with_extension(hex::encode(n));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(internal)?;
+    let r = (|| {
+        f.write_all(x.to_string().as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, p)?;
+        fs::File::open(p.parent().unwrap())?.sync_all()
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    r.map_err(internal)?;
+    Ok(Json(json!({"state":"saved"})))
+}
+fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
+    let snap = snapshot(root).map_err(internal)?;
+    if q.action == "nodes" {
+        return Ok(Json(snap));
+    }
+    if !valid_id(&q.node) {
+        return Err(bad());
+    }
+    let row = snap["nodes"]
+        .as_array()
+        .and_then(|a| a.iter().find(|v| v["node"] == q.node))
+        .ok_or_else(denied)?;
+    if row["status"] == "revoked" {
+        return Err(denied());
+    }
+    let site = row["site"].as_str().ok_or_else(bad)?;
+    let catalog = dir(root, "inventory")?.join(format!("{site}.json"));
+    let mut db = load(&catalog)?.unwrap_or_else(|| json!({}));
+    if q.action == "saved" {
+        return Ok(Json(
+            json!({"state":"saved","devices":db.as_object().ok_or_else(bad)?.values().collect::<Vec<_>>()}),
+        ));
+    }
+    if row["status"] != "recent" {
+        return Ok(Json(json!({"state":"offline"})));
+    }
+    let file = format!("{}.json", q.node);
+    let req = dir(root, "requests")?.join(&file);
+    let res = dir(root, "results")?.join(file);
+    let task = load(&req)?.unwrap_or(Value::Null);
+    let answer = load(&res)?.unwrap_or(Value::Null);
+    let expires = task["expires"].as_i64().unwrap_or(0);
+    let ready = answer["id"] == task["id"]
+        && answer["seen"]
+            .as_i64()
+            .is_some_and(|s| s <= now && s >= expires - 180 && s <= expires);
+    if q.action == "start" {
+        if expires > now && (!ready || expires > now + 150) {
+            return Ok(Json(json!({"state":"pending","id":task["id"]})));
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).map_err(internal)?;
+        let id = hex::encode(bytes);
+        let _ = save(&req, &json!({"id":id,"expires":now+180}))?;
+        return Ok(Json(json!({"state":"pending","id":id})));
+    }
+    if q.id.len() != 32 || task["id"] != q.id || expires <= now {
+        return Ok(Json(json!({"state":"expired"})));
+    }
+    if !ready {
+        return Ok(Json(json!({"state":"pending","id":q.id})));
+    }
+    if answer["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        return Ok(Json(json!({"state":"unavailable"})));
+    }
+    let mut rows = Vec::new();
+    let mut keys = std::collections::HashSet::new();
+    for d in answer["devices"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .take(512)
+    {
+        let mac = d["mac"].as_str().ok_or_else(bad)?;
+        if mac.len() != 17
+            || !mac
+                .split(':')
+                .all(|s| s.len() == 2 && u8::from_str_radix(s, 16).is_ok())
+            || !keys.insert(mac)
+        {
+            continue;
+        }
+        let ip = d["ip"]
+            .as_str()
+            .and_then(|i| i.parse::<Ipv4Addr>().ok())
+            .filter(|i| i.is_private())
+            .ok_or_else(bad)?;
+        let old = &db[mac];
+        let ambiguous = answer["devices"].as_array().ok_or_else(bad)?.iter().any(|v|
+            (v["mac"]==d["mac"]) != (v["ip"]==d["ip"]))
+            || db.as_object().ok_or_else(bad)?.iter().any(|(k,v)|k!=mac && v["ip"]==d["ip"]);
+        let state = if ambiguous {
+            "address_conflict"
+        } else if old.is_null() {
+            "new"
+        } else if old["ip"] == d["ip"] {
+            "added"
+        } else {
+            "address_changed"
+        };
+        let mut view = json!({"node":q.node,"site":site,"mac":mac,"ip":ip,"state":state,"seen":answer["seen"]});
+        for k in ["name", "vendor", "model", "protocol"] {
+            view[k] = json!(d[k]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect::<String>())
+        }
+        rows.push(view);
+    }
+    if q.action == "add" || q.action == "update" {
+        let item = rows.iter().find(|d| d["mac"] == q.mac).ok_or_else(bad)?;
+        if (q.action == "add" && item["state"] != "new")
+            || (q.action == "update" && item["state"] != "address_changed")
+        {
+            return Err(conflict());
+        }
+        if db.as_object().ok_or_else(bad)?.len() >= 512 && q.action == "add" {
+            return Err(conflict());
+        }
+        db[&q.mac] = item.clone();
+        db[&q.mac]["state"] = json!("added");
+        if db.to_string().len() > 290000 {
+            return Err(conflict());
+        }
+        return save(&catalog, &db);
+    }
+    if q.action != "result" {
+        return Err(bad());
+    }
+    Ok(Json(
+        json!({"state":"ready","devices":rows,"id":q.id,"seen":answer["seen"]}),
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn site_registry() {
+        let root = std::env::temp_dir().join(format!(
+            "ts-discovery-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let registry = dir(&root, "registry").ok().unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let mac = "02:11:22:33:44:55";
+        for (n, site, ip, state) in [
+            ("a", "home", "192.168.1.5", "new"),
+            ("b", "flat", "192.168.1.5", "new"),
+            ("c", "home", "192.168.1.6", "address_changed"),
+        ] {
+            let record = json!({"Node":n,"Site":site,"Seen":now,"Revoked":false,"Report":{"Node":n,"Site":site,"Version":"0.1.2"}});
+            assert!(save(&registry.join(format!("{n}.json")), &record).is_ok());
+            let call = |action: &str, id: &str, t| {
+                execute(
+                    &root,
+                    QueryEdge {
+                        action: action.into(),
+                        id: id.into(),
+                        node: n.into(),
+                        mac: mac.into(),
+                    },
+                    t,
+                )
+            };
+            let task = call("start", "", now).ok().unwrap().0;
+            let id = task["id"].as_str().unwrap();
+            assert_eq!(call("result", id, now).ok().unwrap().0["state"], "pending");
+            assert_eq!(
+                call("result", "bad", now).ok().unwrap().0["state"],
+                "expired"
+            );
+            assert!(save(
+                &root.join(format!("results/{n}.json")),
+                &json!({"id":id,"seen":now,"devices":[{"ip":ip,"mac":mac,"protocol":"arp"}]})
+            )
+            .is_ok());
+            assert_eq!(
+                call("result", id, now).ok().unwrap().0["devices"][0]["state"],
+                state
+            );
+            assert!(call(if state == "new" { "add" } else { "update" }, id, now).is_ok());
+            assert!(call("add", id, now).is_err());
+            assert_eq!(
+                call("result", id, now).ok().unwrap().0["devices"][0]["state"],
+                "added"
+            );
+            assert_eq!(
+                call("result", id, now + 180).ok().unwrap().0["state"],
+                "expired"
+            );
+            let duplicate=json!({"id":id,"seen":now,"devices":[{"ip":ip,"mac":mac},{"ip":ip,"mac":"02:AA:BB:11:22:33"}]});
+            assert!(save(&root.join(format!("results/{n}.json")),&duplicate).is_ok());
+            assert_eq!(call("result",id,now).ok().unwrap().0["devices"][0]["state"],"address_conflict");
+            assert!(call("update",id,now).is_err());
+        }
+        assert!(execute(
+            &root,
+            QueryEdge {
+                node: "../a".into(),
+                ..Default::default()
+            },
+            now
+        )
+        .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
