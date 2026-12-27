@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=edge-v0.1.1
+          tag=edge-v0.1.1-r1
           if gh release view "$tag" >/dev/null 2>&1; then echo "Existing release retained"; exit 0; fi
-          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.1 · RouterOS" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Telemetry only. Hardware acceptance pending."
+          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.1 · RouterOS installer r1" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Telemetry only. Hardware acceptance pending."
           gh release edit "$tag" --draft=false --latest=false

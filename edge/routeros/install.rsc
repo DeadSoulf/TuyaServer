@@ -35,9 +35,9 @@
     :if ([:len [/container/find where name="tuya-edge01"]] > 0) do={ :error "Container exists" }
     :if ([:len [/container/mounts/find where list="EDGE01_DATA" or src=$dataPath]] > 0) do={ :error "Mount exists" }
     :if (([:len [/ip/firewall/filter/find where comment=$ownerTag]] + [:len [/ipv6/firewall/filter/find where comment=$ownerTag]] + [:len [/ip/firewall/nat/find where comment=$ownerTag]] + [:len [/ip/address/find where comment=$ownerTag]]) > 0) do={ :error "Previous installation found" }
-    :local rules4 [/ip/firewall/filter/find where dynamic=no and disabled=no]
-    :local rules6 [/ipv6/firewall/filter/find where dynamic=no and disabled=no]
-    :local natRules [/ip/firewall/nat/find where dynamic=no and disabled=no]
+    :local rules4 [/ip/firewall/filter/find where !dynamic and !disabled]
+    :local rules6 [/ipv6/firewall/filter/find where !dynamic and !disabled]
+    :local natRules [/ip/firewall/nat/find where !dynamic and !disabled]
     :if (([:len $rules4] = 0) || ([:len $rules6] = 0) || ([:len $natRules] = 0)) do={ :error "Missing existing firewall anchors" }
     :local first4 [:pick $rules4 0]
     :local first6 [:pick $rules6 0]

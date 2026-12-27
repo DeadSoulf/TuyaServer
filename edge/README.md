@@ -1,6 +1,6 @@
 # TuyaServer Edge Lite 0.1.1 · пилот RouterOS
 
-[Выпуск](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.1) · [Руководство MikroTik](https://manual.mikrotik.com/docs/containers/)
+[Выпуск](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.1-r1) · [Руководство MikroTik](https://manual.mikrotik.com/docs/containers/)
 
 В одной локации допускается несколько узлов. Для каждого нужен уникальный Node, а Site можно повторять. Отдельный приёмник Hub на Linux собирает статусы по исходящему HTTPS с взаимной проверкой сертификатов TLS 1.3. Предполагается действующий частный маршрут, например HomeNet. Не публикуйте порт в интернете. Существующие Core, Noise, Frigate, маршруты и адреса устройств не меняются.
 
@@ -56,7 +56,7 @@ D="$HOME/edge-data"
 3. Из корня выполните команды ниже, добавив flash/ перед именем файла при необходимости. Выполняйте вторую только при отсутствии ошибок первой.
 
 ```routeros
-/import file-name=install.rsc verbose=yes dry-run=yes
+/import file-name=install.rsc verbose=yes dry-run
 /import file-name=install.rsc
 /container/print detail
 ```
@@ -75,4 +75,4 @@ D="$HOME/edge-data"
 
 Для сборки из edge нужны Go 1.26.12, Python 3, Bash и qemu-user. Выполните `go test -race ./...`, `bash build.sh`, затем `python3 check.py dist/tuyaserver-edge-0.1.1-linux-amd64 --all`. Используются временные ключи и loopback.
 
-Пилот не выполняет команды оборудованию. Web и Android Core пока не отображают локации. Передача видео, опрос Tuya, Zigbee и ESPHome, автономные сценарии, резервный транспорт и централизованная установка обновлений остаются следующими этапами. Проверка в QEMU не заменяет импорт на физическом MikroTik.
+Пилот не выполняет команды оборудованию. Core 1.1.72 показывает узлы и локации администратору в настройках Web. Интеграция Android открыта. Передача видео, опрос Tuya, Zigbee и ESPHome, автономные сценарии, резервный транспорт и централизованная установка обновлений остаются следующими этапами. Проверка в QEMU не заменяет импорт на физическом MikroTik.
