@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-27",
+  "updated": "2026-12-29",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
-    {"id":"PLAN-READINGS","title":"Общие показания на плане Web и Android","owner":"web","priority":"high","status":"tested","depends_on":["PLAN-SYNC"],"evidence":"Проверки personal_smoke.py и map_fit_smoke.js прошли. Сопоставлены устройства, метрики, права и переносы меток."},
-    {"id": "PLAN-SYNC", "title": "Общие координаты меток Web и Android", "owner": "core", "priority": "high", "status": "tested", "depends_on": [], "evidence": "personal_smoke.py и map_fit_smoke.js PASS, проверки Android по исходному коду PASS. Установка и проверка на телефоне отдельно."},
+    {"id":"PLAN-READINGS","title":"Общие показания на плане Web и Android","owner":"web","priority":"high","status":"awaiting_acceptance","depends_on":["PLAN-SYNC"],"evidence":"29.12: Core/Web/Noise 1.1.75 installed, Android 0.5.90 released. Phone acceptance pending. Проверки personal_smoke.py и map_fit_smoke.js прошли. Сопоставлены устройства, метрики, права и переносы меток."},
+    {"id": "PLAN-SYNC", "title": "Общие координаты меток Web и Android", "owner": "core", "priority": "high", "status": "awaiting_acceptance", "depends_on": [], "evidence": "29.12: Core/Web/Noise 1.1.75 installed, Android 0.5.90 released. Phone acceptance pending. personal_smoke.py и map_fit_smoke.js PASS, проверки Android по исходному коду PASS. Установка и проверка на телефоне отдельно."},
     {
       "id": "EDGE-01",
       "title": "Ядро Edge Lite",

@@ -1,8 +1,8 @@
 {
-  "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":false},
-  "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":false},
+  "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
+  "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
   "schema_version": 1,
-  "observed_date": "2026-12-27",
+  "observed_date": "2026-12-29",
   "source_base": "d8ec779a9e475cd96363a58d0e7a684729d36e8f",
   "edge": {"release":"edge-v0.1.1-r1","scope":"telemetry","signed_manifest_verified":true,"routeros_acceptance":"telemetry_verified_boot_pending","deployment":"private_hub_relay"},
   "production": {
