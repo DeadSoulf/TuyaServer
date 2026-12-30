@@ -302,8 +302,8 @@ public final class MainActivity extends Activity {
  EditText field(String hint,String value,int input){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(value);e.setInputType(input);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);root.addView(e);return e;}
  void resumeSaved(JSONObject saved){try{Api candidate=new Api(saved.getString("address"),this);String login=saved.getString("username");JSONObject data=new JSONObject().put("username",login).put("password",saved.getString("password"));busy=true;signIn(candidate,data,login,false,true);}catch(Exception e){busy=false;status.setText("Не удалось открыть сохранённый вход.");}}
  void entryScreen(String message){if(vault.exists()&&vault.remaining()>0)pinScreen(message);else{if(vault.exists())vault.clear();loginScreen(message);}}
- void pinScreen(String message){AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
- void loginScreen(String message){AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
+ void pinScreen(String message){clearEdgeList();AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();generation++;token=null;user="";role="";owner=false;busy=false;home.reset();weekUsage=null;weekLoadedAt=0;weekMeter="";devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;optionalError="";authScreens.pin(message);}
+ void loginScreen(String message){clearEdgeList();AlertJob.disable(this);clearRefreshGesture();bottomNav=null;cameraWall.clear();closeCameraDialog();closeAccountDialog();resetEventCursor();resetCatchup();home.reset();generation++;token=null;user="";role="";busy=false;devices=new JSONArray();sources=new JSONArray();energy=null;catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;planId=0;optionalError="";search="";filter="";authScreens.login(message);}
  void signIn(Api candidate,JSONObject data,String login,boolean remember,boolean saved){
   final int g=generation;status.setText("Подключение…");
   final long queued=android.os.SystemClock.elapsedRealtime();
@@ -434,10 +434,16 @@ public final class MainActivity extends Activity {
   if(home.dragging()||busy||token==null)return;
   final Api a=api;final String t=token;final int selected=tab;
   if(selected==CAMERAS)loadCameraStats(a,t,generation);
-  final JSONObject[] out=new JSONObject[11];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
+  final boolean needEdge=selected==DEVICES&&admin();
+  final JSONObject[] out=new JSONObject[12];final String[] err={""};final JSONObject cachedWeek=weekUsage;final String cachedMeter=weekMeter;final long cachedAt=weekLoadedAt;final String[] loadedMeter={""};final boolean[] fetchedWeek={false};
   request(()->{
    if(selected==CAMERAS){out[4]=optional(a,t,"/cameras",err);return;}
    out[0]=a.get("/devices",t);out[1]=a.get("/favorites",t);
+   if(needEdge){
+    try{out[11]=a.post("/edge/discovery",t,new JSONObject().put("action","all"));}
+    catch(Api.Failure e){if(e.status==401)throw e;}
+    catch(Exception ignored){} // A failed Edge request must not hide local devices.
+   }
    try{out[8]=a.get("/device-order",t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status!=404&&e.status!=501)throw e;}
    if(selected==ENERGY||selected==OVERVIEW||selected==HOME)out[2]=a.get("/energy/cost",t);
    if(selected==HOME){
@@ -468,6 +474,10 @@ public final class MainActivity extends Activity {
   },()->{
    if(selected==CAMERAS){if(selected!=tab){load();return;}extra=out[4];optionalError=err[0];status.setVisibility(View.GONE);status.setText("●  На связи · "+user);if(!cameraWall.canKeep())render();return;}
    devices=arr(out[0],"devices");sources=arr(out[1],"sources");home.acceptOrder(out[8]);
+   if(needEdge&&admin()&&t.equals(token)&&api==a){
+    edgeListFailed=out[11]==null||!"saved".equals(out[11].optString("state"))||out[11].optJSONArray("devices")==null;
+    edgeSavedRows=edgeListFailed?new JSONArray():out[11].optJSONArray("devices");
+   }else if(!admin())clearEdgeList();
    if(selected!=tab){load();return;}
    if(selected==MAP){
     mapCameras=new JSONArray();JSONArray cameras=arr(out[9],"cameras"),stats=arr(out[10],"cameras");
@@ -557,12 +567,16 @@ public final class MainActivity extends Activity {
   tools.addView(button("+ Добавить ESPHome",()->addEspHome(null)));
   caption(tools,"Tuya Wi-Fi: поиск выполняется сервером в разрешённой сети. Zigbee добавляется через шлюз.");
  }
+ JSONArray edgeSavedRows=new JSONArray();
+ boolean edgeListFailed;
+ void clearEdgeList(){edgeSavedRows=new JSONArray();edgeListFailed=false;if("Edge".equals(filter))filter="";}
  void renderDevices(){
   LinearLayout tools=card("");
   EditText query=new EditText(this);query.setSingleLine(true);query.setTextColor(TEXT);query.setHintTextColor(MUTED);query.setHint("Поиск по имени или помещению");query.setText(search);tools.addView(query);
   Button f=button(filter.isEmpty()?"Все устройства":filter.startsWith("room:")?filter.substring(5):filter,()->{
    String[] labels={"Все устройства","Wi-Fi","Zigbee","Яндекс","ESPHome","В сети","Нет свежих данных"};String[] values={"","wifi","zigbee","yandex","esphome","online","offline"};
    ArrayList<String> ll=new ArrayList<>(Arrays.asList(labels)),vv=new ArrayList<>(Arrays.asList(values));
+   if(tab==DEVICES&&admin()){ll.add("Edge");vv.add("Edge");}
    JSONArray groups=arr(obj(preferences,"prefs"),"groups");for(int i=0;i<groups.length();i++){JSONObject g=groups.optJSONObject(i);if(g!=null){ll.add("Группа: "+g.optString("name"));vv.add("group:"+g.optString("id"));}}
    new AlertDialog.Builder(this).setTitle("Фильтр").setItems(ll.toArray(new String[0]),(d,w)->{filter=vv.get(w);render();}).show();
   });tools.addView(f);results=vertical();content.addView(results);
@@ -637,7 +651,7 @@ public final class MainActivity extends Activity {
     status.setText(node+" · ожидание ответа Edge…");
     handler.postDelayed(()->{if(g==generation&&epoch==edgeSearchGeneration)edgeRequest("result",node,task,"",attempt+1);},5000);return;
    }
-   if(state.equals("saved")&&!action.equals("saved")){status.setText("Сохранено в реестре Edge");edgeRequest("result",node,id,"",0);return;}
+   if(state.equals("saved")&&!action.equals("saved")){status.setText("Сохранено в реестре Edge");edgeSavedRows=new JSONArray();edgeRequest("result",node,id,"",0);return;}
    if(!state.equals("saved")&&!state.equals("ready")){status.setText(state.equals("offline")?"Нет связи с Edge":"Поиск недоступен. Проверьте Edge и повторите.");return;}
    JSONArray devices=arr(data,"devices");ArrayList<String> names=new ArrayList<>();
    for(int i=0;i<devices.length();i++){
@@ -745,7 +759,30 @@ public final class MainActivity extends Activity {
    if(!q.isEmpty()&&!(name+" "+room+" "+transport).toLowerCase(Locale.ROOT).contains(q))continue;
    if(!filter.isEmpty()&&!(filter.equals(transport)||filter.equals("room:"+room)||filter.equals(online?"online":"offline")||filter.startsWith("group:")&&editors.inGroup(filter.substring(6),id)))continue;
    visibleDevices.add(d);
-  }home.grid(results,visibleDevices,"Нет устройств по выбранному фильтру.");
+  }
+  // Registry entries do not participate in the control, ordering or favorites paths.
+  boolean showEdge=tab==DEVICES&&admin()&&token!=null&&(filter.isEmpty()||"Edge".equals(filter));
+  if(!visibleDevices.isEmpty()||!showEdge)home.grid(results,visibleDevices,"Нет устройств по выбранному фильтру.");
+  if(!showEdge)return;
+  if(edgeListFailed){caption(results,"Реестр Edge недоступен. Обновите список.");return;}
+  int count=0;
+  for(int i=0;i<edgeSavedRows.length();i++){
+   JSONObject row=edgeSavedRows.optJSONObject(i);if(row==null)continue;
+   JSONObject info=row.optJSONObject("identity");
+   String hint=info==null?"":info.optString("hint"),vendor=info==null?"":info.optString("network_vendor");
+   String name=row.optString("name"),model=row.optString("model"),mac=row.optString("mac"),ip=row.optString("ip");
+   String site=row.optString("site"),node=row.optString("node"),protocol=row.optString("protocol");
+   String title=!hint.isEmpty()?hint:!name.isEmpty()?name:!model.isEmpty()?model:mac;
+   if(!q.isEmpty()&&!("Edge "+name+" "+model+" "+hint+" "+vendor+" "+mac+" "+ip+" "+site+" "+node+" "+protocol).toLowerCase(Locale.ROOT).contains(q))continue;
+   if(count++==0)caption(results,"Edge · сохранённые устройства · только просмотр");
+   LinearLayout c=cardIn(results,title);
+   caption(c,site+" · "+node+" · "+protocol.toUpperCase(Locale.ROOT));
+   caption(c,ip+" · "+mac);
+   if(!name.isEmpty()&&!title.equals(name))caption(c,"Имя в сети · "+name);
+   if(!vendor.isEmpty())caption(c,"Сетевой модуль · "+vendor);
+   if(!hint.isEmpty()&&!info.optString("source").isEmpty())caption(c,info.optString("source"));
+  }
+  if(count==0&&visibleDevices.isEmpty())caption(results,"Нет устройств по выбранному фильтру.");
  }
  void deviceArt(LinearLayout c,JSONObject d){deviceArt(c,DeviceArtwork.type(d));}
  void deviceArt(LinearLayout c,String type){
