@@ -87,7 +87,7 @@ async function editorSmoke(){
   if(path==='site-plans/readings')return {devices:[{...p,id:marker.device}]};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,inventorySources:new Set(['zigbee']),combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
@@ -147,6 +147,25 @@ async function editorSmoke(){
  $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
  h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
  assert.equal(writes,2);assert(!$('siteCommit').disabled);
+ device.raw.source_key='zigbee:g/new';
+ $('deviceInventoryWarning').hidden=false;
+ $('deviceInventoryWarning').textContent='Не удалось обновить избранное';
+ $('siteSearch').oninput();
+ const click=()=>$('sitePalette').children.find(c=>c.tag==='button').onclick();
+ await click();assert.equal(writes,2); // Existing draft must not be published.
+ await $('siteReload').onclick();
+ $('siteList').children[0].onclick();
+ await click();assert.equal(writes,3);
+ assert.equal(stored.objects.at(-1).device,'zigbee:g/new');
+ assert.equal(stored.objects.at(-1).room,'r');
+ await click();assert.equal(writes,3);
+ assert.equal(stored.objects.filter(o=>o.device==='zigbee:g/new').length,1);
+ device.raw.source_key='zigbee:g/another';
+ $('siteSearch').oninput();
+ await click();assert.equal(writes,4);
+ const [a,b]=stored.objects.slice(-2);
+ assert(Math.hypot(a.x-b.x,a.y-b.y)>=29);
+ console.log('WEB ADD PASS: partial inventory, drafts, room, autosave, duplicate and overlap');
  console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
  assert(!site.mount('energy'));assert($('sitemap').hidden&&$('overviewPlanMount').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
  deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('overviewPlanMount').hidden&&$('sitemap').hidden);
