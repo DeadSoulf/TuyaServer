@@ -1,4 +1,5 @@
 {
+  "quality":{"base": "5b6c403", "rust_passed": 232, "ignored_lan": 1, "web_passed": 17, "unwrap_before": 49, "unwrap_after": 21, "deployed": false},
   "edge_identity":{"base":"5bb7b05","core_tests":"passed","chromium":"passed","phone_acceptance":"pending"},
   "web_add":{"base":"7be51a0","chromium":"passed","api_parity":"passed","deployed":false},
   "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},

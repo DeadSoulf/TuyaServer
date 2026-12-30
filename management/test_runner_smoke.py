@@ -7,6 +7,7 @@ import sys
 import tempfile
 import test_runner as r
 
+assert r.classify({"app/src/site-plan.js","app/build.py","app/src/base.css"})=="web"
 assert r.classify(set())=="plan"
 assert r.classify({"docs/FRIGATE.md","management/TASKS.json"})=="plan"
 assert r.classify({"app/index.html","rust-core/tests/map_fit_smoke.js"})=="web"
@@ -16,6 +17,7 @@ assert r.classify({"management/test_runner.py"})=="fixtures"
 quick,fixtures=r.catalogue(None)
 assert len({t.name for t in quick+fixtures})==len(quick+fixtures)
 assert {t.name for t in fixtures} >= {"verify_relay","verify_streams_api","video_api","device_order","camera_path","github_update","backup_control","backup_daily","backup_encrypted"}
+assert "web_modules" in {t.name for t in quick}
 assert "web_ptz_hold_smoke" in {t.name for t in quick}
 _,with_probe=r.catalogue(Path("candidate-core-for-tests"))
 assert {t.name for t in with_probe if "candidate-core-for-tests" in t.command}==r.CORE_TESTS

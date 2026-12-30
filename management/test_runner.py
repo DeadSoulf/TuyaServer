@@ -56,14 +56,16 @@ def catalogue(binary):
         Test("backup_encrypted", (py, "deploy/test-encrypted-backup.py"), 120),
     ]
     return [Test("plan", (py, "management/check_plan.py")),
-            Test("test_runner", (py,"management/test_runner_smoke.py"))]+web, fixtures
+            Test("test_runner", (py,"management/test_runner_smoke.py")),
+            Test("web_modules", (py,TESTS+"web_modules_smoke.py"))]+web, fixtures
 
 def classify(names):
     docs={"README.md","management/HANDOFF.md","management/STATUS.json","management/TASKS.json",
           "management/DECISIONS.md","management/ROADMAP.md"}
     relevant={p for p in names if not (p.startswith("docs/") or p in docs)}
     if not relevant: return "plan"
-    if all(p=="app/index.html" or p.startswith("rust-core/tests/") and p.endswith("_smoke.js")
+    if all(p in {"app/index.html", "app/build.py", TESTS+"web_modules_smoke.py"}
+           or p.startswith("app/src/") or p.startswith(TESTS) and p.endswith("_smoke.js")
            for p in relevant): return "web"
     return "fixtures"
 

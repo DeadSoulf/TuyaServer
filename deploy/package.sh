@@ -9,6 +9,7 @@ gateway="$(dirname "$binary")/tuyaserver_noise"
 version=$("$binary" --version)
 [[ $("$gateway" --version) == "$version" ]]
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+python3 app/build.py --check
 mkdir -p "$dest"
 tmp=$(mktemp -d);trap 'rm -rf "$tmp"' EXIT
 install -m755 "$binary" "$tmp/tuyaserver-core"
