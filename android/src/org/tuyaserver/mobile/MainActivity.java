@@ -642,7 +642,14 @@ public final class MainActivity extends Activity {
    JSONArray devices=arr(data,"devices");ArrayList<String> names=new ArrayList<>();
    for(int i=0;i<devices.length();i++){
     JSONObject r=devices.optJSONObject(i);String s=r.optString("state");
-    names.add(("added".equals(s)?"Уже добавлено":"new".equals(s)?"Новое":"address_changed".equals(s)?"Изменился адрес":"Конфликт адресов")+" · "+r.optString("name")+"\n"+r.optString("ip")+" · "+r.optString("mac"));
+    JSONObject info=r.optJSONObject("identity");
+    String host=r.optString("name"),hint=info==null?"":info.optString("hint");
+    String vendor=info==null?"":info.optString("network_vendor");
+    String title=hint.isEmpty()?(host.isEmpty()?r.optString("model"):host):hint;
+    String details=hint.isEmpty()?"":"\n"+info.optString("source");
+    if(!vendor.isEmpty())details+="\nСетевой модуль · "+vendor;
+    if(!host.isEmpty()&&!host.equals(title))details+="\nИмя в сети · "+host;
+    names.add(("added".equals(s)?"Уже добавлено":"new".equals(s)?"Новое":"address_changed".equals(s)?"Изменился адрес":"Конфликт адресов")+" · "+title+details+"\n"+r.optString("ip")+" · "+r.optString("mac"));
    }
    status.setText(node+" · устройств: "+names.size()+(names.size()>=128?" · лимит снимка":""));
    new AlertDialog.Builder(this).setTitle(node+" · "+names.size()).setItems(names.toArray(new String[0]),(d,w)->{

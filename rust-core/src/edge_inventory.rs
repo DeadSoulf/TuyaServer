@@ -1,4 +1,6 @@
 use super::settings::{bad, conflict};
+#[path = "edge_identity.rs"]
+mod identity;
 use super::*;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -126,6 +128,7 @@ fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
     let catalog = dir(root, "inventory")?.join(format!("{site}.json"));
     let mut db = load(&catalog)?.unwrap_or_else(|| json!({}));
     if q.action == "saved" {
+        for row in db.as_object_mut().ok_or_else(bad)?.values_mut() { identity::annotate(row); }
         return Ok(Json(
             json!({"state":"saved","devices":db.as_object().ok_or_else(bad)?.values().collect::<Vec<_>>()}),
         ));
@@ -229,6 +232,7 @@ fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
     if q.action != "result" {
         return Err(bad());
     }
+    for row in &mut rows { identity::annotate(row); }
     Ok(Json(
         json!({"state":"ready","devices":rows,"id":q.id,"seen":answer["seen"]}),
     ))
@@ -284,6 +288,10 @@ mod tests {
             );
             assert!(call(if state == "new" { "add" } else { "update" }, id, now).is_ok());
             assert!(call("add", id, now).is_err());
+            for action in ["saved", "result"] {
+                let data=call(action,id,now).ok().unwrap().0;
+                assert_eq!(data["devices"][0]["identity"]["source"],"Локальный MAC");
+            }
             assert_eq!(
                 call("result", id, now).ok().unwrap().0["devices"][0]["state"],
                 "added"

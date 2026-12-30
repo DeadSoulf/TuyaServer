@@ -2974,7 +2974,13 @@ async function edgeSearch(action){
  if(seen.has(key))continue;seen.add(key);count++;
  const card=el('article',undefined,'tile'),label=el('b','');
  const added=()=>{label.textContent='✓ Уже добавлено'};
- card.append(el('h3',item.name||item.model||item.mac),el('p',item.ip+' · '+item.mac),el('p',item.node+' · '+item.protocol.toUpperCase()),label);
+ const info=item.identity;
+ const title=info?.hint||item.name||item.model||item.mac;
+ card.append(el('h3',title));
+ if(info?.source)card.append(el('small',info.source,'subtle'));
+ if(info?.network_vendor)card.append(el('p','Сетевой модуль · '+info.network_vendor));
+ if(item.name&&item.name!==title)card.append(el('p','Имя в сети · '+item.name));
+ card.append(el('p',item.ip+' · '+item.mac),el('p',item.node+' · '+item.protocol.toUpperCase()),label);
  if(item.state==='address_conflict')label.textContent='Конфликт адресов · проверьте DHCP';else if(item.state==='added')added();
  else{
  const moved=item.state==='address_changed';label.textContent=moved?'Изменился IP-адрес':'Новое устройство';
