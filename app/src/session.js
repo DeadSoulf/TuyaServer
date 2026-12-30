@@ -25,6 +25,8 @@ function setTransport(data){secretAllowed=!!data.secret_transport;$('transportWa
 const sharedPages=new Set(['overview','devices','energy','climate','systemSettings','cameras']);
 function allowedPage(id){return isAdmin()||sharedPages.has(id)}
 function applyAccess(){
+ $('edgeTransport').hidden=!isAdmin();
+ if(!isAdmin()){edgeListEpoch++;edgeList=[];$('edgeInfo').close();$('edgeInfoBody').replaceChildren();if($('deviceTransport').value==='edge')$('deviceTransport').value='all';$('deviceCards').replaceChildren();$('deviceRows').replaceChildren()}
  if(!isAdmin()){edgeEpoch++;$('edgeFound').replaceChildren();$('edgeScope').replaceChildren()}
  if(!isAdmin()){$('scanRows').replaceChildren();$('esphomeRows').replaceChildren()}
  if(!isAdmin()){$('edgePanel').hidden=true;$('edgeRows').replaceChildren();$('edgeNote').textContent='';}
@@ -155,7 +157,7 @@ $('mobileNav').onclick=e=>{const b=e.target.closest('button[data-mobile-page]');
  run(()=>page(id))
 };
 function msg(s){$('message').textContent=s}
-function showLogin(){if(activeUser){activeUser=null;window.location.reload();return}activeUser=null;applyAccess();resetUserForm();$('userList').replaceChildren();favoriteEpoch++;favoritesReady=false;favorites=new Set();favoriteOnly=false;$('favoriteCards').replaceChildren();$('headerStatus').hidden=true;$('menuToggle').hidden=true;$('nav').classList.remove('mobile-open');$('menuToggle').setAttribute('aria-expanded','false');for(const id of ['detailDialog','editDialog','zigbeeDialog','yandexDeviceDialog','labelDialog','orderDialog','cardPreferencesDialog','factoryDialog','obsBulkDialog','obsGroupDialog','espHistoryDialog','updateDialog','cameraFrameDialog'])if($(id).open)$(id).close();$('panel').hidden=true;$('login').hidden=false;$('logout').hidden=true}
+function showLogin(){edgeList=[];edgeListEpoch++;if(activeUser){activeUser=null;window.location.reload();return}activeUser=null;applyAccess();resetUserForm();$('userList').replaceChildren();favoriteEpoch++;favoritesReady=false;favorites=new Set();favoriteOnly=false;$('favoriteCards').replaceChildren();$('headerStatus').hidden=true;$('menuToggle').hidden=true;$('nav').classList.remove('mobile-open');$('menuToggle').setAttribute('aria-expanded','false');for(const id of ['detailDialog','editDialog','zigbeeDialog','yandexDeviceDialog','labelDialog','orderDialog','cardPreferencesDialog','factoryDialog','obsBulkDialog','obsGroupDialog','espHistoryDialog','updateDialog','cameraFrameDialog'])if($(id).open)$(id).close();$('panel').hidden=true;$('login').hidden=false;$('logout').hidden=true}
 function showPanel(){try{const target=sessionStorage.getItem('tuya-update-target');if(target&&activeUser?.owner){uiUpdateTarget=target;uiUpdateStarted=Date.now();uiStartUpdatePoll();uiCheckStaged(true)}}catch{}applyAccess();obsRestorePrefs();obsPrefsInit();$('importBtn').disabled=!secretAllowed;for(const b of $('qrForm').querySelectorAll('input,button'))b.disabled=!secretAllowed;$('headerStatus').hidden=false;$('menuToggle').hidden=false;$('panel').hidden=false;refreshSystem();refreshGithubNotice().catch(()=>{});$('login').hidden=true;$('logout').hidden=false}
 async function run(fn){try{msg('');await fn()}catch(e){msg(e.message)}}
 function cell(row,text){const td=row.insertCell();td.textContent=text??'—';return td}

@@ -84,11 +84,40 @@ function renderMeterDetail(d,force=false){
 setInterval(async()=>{if(meterPolling||relayBusy||loadingDevices||document.hidden||!$('detailDialog').open||$('meterDetail').hidden||meterTab!=='home'||$('factoryDialog').open)return;const id=selected,epoch=liveEpoch;meterPolling=true;try{const data=await api('cards/live');if(epoch!==liveEpoch||selected!==id||!$('detailDialog').open||meterTab!=='home'||relayBusy)return;deviceData=data.wifi;renderDetail()}catch(e){if(epoch===liveEpoch&&selected===id&&$('detailDialog').open&&meterTab==='home'){const d=deviceData.find(x=>x.id===id);if(d?.profile){d.profile.phase_ts=null;d.profile.metrics=(d.profile.metrics||[]).filter(m=>!m.dp.startsWith('6.'));d.profile.summary_metrics=(d.profile.summary_metrics||[]).filter(m=>!m.dp.startsWith('6.'));renderDetail()}$('meterMessage').textContent='Нет свежего ответа сервера.'}}finally{meterPolling=false}},10000);
 function wifiCard(d){const tile=el('article',undefined,'device-card'),top=el('div',undefined,'top'),head=el('div');head.append(artworkHeading(d,d.display_name||d.name),el('small',d.model||'Модель неизвестна'));top.append(head,statusTag(d));tile.append(top,el('span',d.profile?.kind==='gateway'?'Шлюз · Wi-Fi':'Wi-Fi','transport-label'));const p=d.profile||{};if(p.relay!==null&&p.relay!==undefined)tile.append(el('p',(p.fresh?'Реле: ':'Последнее состояние: ')+(p.relay?'Включено':'Выключено')));if(p.summary_metrics?.length){const grid=el('div',undefined,'metrics');for(const m of p.summary_metrics){const metric=el('div',undefined,'metric');metric.append(el('small',m.label),el('strong',String(m.value)+' '+m.unit));grid.append(metric)}tile.append(grid);if(!p.fresh)tile.append(el('small','Последние сохранённые показания'));if(p.note)tile.append(el('small',p.note))}else{tile.append(el('small',p.kind==='gateway'?'Дочерние устройства во вкладке Zigbee':p.provisional?'Профиль предварительный':'Профиль не определён'));if(p.note)tile.append(el('small',p.note))};const b=el('button','Подробнее','detail-btn');b.onclick=()=>openDetail(d.id);tile.append(b);return tile}
 
+let edgeList=[],edgeListEpoch=0;
+function projectEdge(rows){
+ const items=new Map();
+ for(const r of rows){
+  if(!r||!r.site||!r.node||!r.mac)continue;
+  const mac=r.mac.toUpperCase(),key='edge:'+r.site+':'+mac;
+  const info=r.identity||{},name=info.hint||r.name||r.model||mac;
+  const raw={...r,source_key:key};
+  items.set(key,{type:'edge',raw,name,location:'Edge · '+r.site,model:r.model||info.network_vendor||r.vendor||'',category:r.protocol||'',searchId:[mac,r.ip,r.node,r.site,r.vendor,info.network_vendor].join(' '),online:false,status:'В реестре Edge'});
+ }
+ return [...items.values()]
+}
+async function refreshEdgeList(){
+ const who=activeUser,seq=++edgeListEpoch;
+ if(!isAdmin()){edgeList=[];return true}
+ try{
+  const data=await api('edge/discovery',{action:'all'});
+  if(seq!==edgeListEpoch||who!==activeUser||!isAdmin())return true;
+  if(data.state==='missing'){edgeList=[];return true}
+  if(data.state!=='saved'||!Array.isArray(data.devices))return false;
+  edgeList=projectEdge(data.devices);return true
+ }catch(e){return false}
+}
+function openEdgeInfo(d){
+ if(!isAdmin())return;
+ const r=d.raw,body=$('edgeInfoBody');body.replaceChildren(el('h2',d.name));
+ for(const [key,value] of [['Объект',r.site],['Узел',r.node],['Имя в сети',r.name],['IP',r.ip],['MAC',r.mac],['Источник',r.protocol?.toUpperCase()],['Сетевой модуль',r.identity?.network_vendor||r.vendor],['Модель',r.model],['Снимок',r.seen?new Date(r.seen*1000).toLocaleString('ru-RU'):'']])if(value)body.append(el('p',key+' · '+value));
+ body.append(el('small','Сохранённые сведения. Управление и проверка доступности не подключены.'));$('edgeInfo').showModal()
+}
 function combinedInventory(){
  const direct=deviceData.map(d=>({type:d.profile?.kind==='gateway'?'gateway':'wifi',name:d.display_name||d.name,location:d.display_location||'',model:d.model||'',category:d.category||'',searchId:d.id,raw:d,online:!!(d.profile?.fresh||(d.profile?.kind==='gateway'&&gatewayFresh(d.gateway_status))),status:state(d)}));
  const children=zigbeeData.nodes.map(n=>{const g=zigbeeData.gateways.find(x=>x.id===n.gateway_id)||n.gateway_status,fresh=gatewayFresh(g);return {type:'zigbee',name:n.display_name||n.name||'Узел '+n.cid,location:n.display_location||'',model:n.model||'',category:n.category||'',searchId:n.cid,raw:n,gateway:g,online:!!(fresh&&n.online===1),status:n.online===null?'Статус неизвестен':(fresh?'':'Последний статус: ')+(n.online===1?'В сети по данным хаба':'Не в сети по данным хаба')}});
  const cloud=yandexData.devices.filter(n=>n.visible===true).map(n=>({type:'yandex',name:n.display_name||n.name,location:n.display_location||n.room||'',model:n.type.replace('devices.types.',''),category:n.type,searchId:n.id,raw:n,online:false,status:'Облачные данные'}));
- const rank=new Map(savedOrder.order.map((k,i)=>[k,i]));return [...direct,...children,...cloud].sort((a,b)=>(rank.get(orderKey(a))??Infinity)-(rank.get(orderKey(b))??Infinity)||a.name.localeCompare(b.name,'ru')||orderKey(a).localeCompare(orderKey(b)));
+ const rank=new Map(savedOrder.order.map((k,i)=>[k,i]));return [...direct,...children,...cloud,...(isAdmin()?edgeList:[])].sort((a,b)=>(rank.get(orderKey(a))??Infinity)-(rank.get(orderKey(b))??Infinity)||a.name.localeCompare(b.name,'ru')||orderKey(a).localeCompare(orderKey(b)));
 }
 const metricNames={smoke:['Дым',''],water_leak:['Протечка',''],voice_activity:['Голосовая активность',''],color_setting:['Цвет освещения',''],dishwashing:['Режим мойки',''],on_off:['Питание',''],zigbee_node:['Zigbee-узел',''],assistant_response_style:['Стиль ответа Алисы',''],kids_pro:['Детский режим',''],screen_brightness:['Яркость экрана',''],custom_spotter:['Фраза активации',''],motion_setting:['Настройки движения',''],temperature:['Температура',' °C'],humidity:['Влажность',' %'],battery_level:['Заряд',' %'],brightness:['Яркость',' %'],on:['Включено',''],open:['Открыто',''],pause:['Пауза',''],controls_locked:['Блокировка',''],temperature_k:['Цветовая температура',' K'],signal_level:['Уровень сигнала',''],work_speed:['Скорость','']};
 const unitNames={'unit.percent':' %','unit.temperature.celsius':' °C','unit.temperature.kelvin':' K','unit.pressure.pascal':' Па','unit.pressure.mmhg':' мм рт. ст.','unit.watt':' Вт','unit.volt':' В','unit.ampere':' А','unit.kilowatt_hour':' кВт·ч','unit.illumination.lux':' лк','unit.density.mcg_m3':' мкг/м³','unit.ppm':' ppm'};
@@ -188,7 +217,7 @@ async function yandexControlLoad(n){
 }
 
 $('closeYandexDevice').onclick=()=>{yandexControlEpoch++;$('yandexDeviceDialog').close()};
-function transportName(d){return d.type==='zigbee'?'Zigbee':d.type==='gateway'?'Шлюз':d.type==='yandex'?'Яндекс':'Wi-Fi'}
+function transportName(d){if(d.type==='edge')return 'Edge';return d.type==='zigbee'?'Zigbee':d.type==='gateway'?'Шлюз':d.type==='yandex'?'Яндекс':'Wi-Fi'}
 
 function currentDevice(d){
  const key=orderKey(d);return combinedInventory().find(x=>orderKey(x)===key)||d
@@ -222,7 +251,7 @@ function artworkHeading(d,label){const h=el('h3',undefined,'device-art-heading')
 function deviceTitleButton(d,label=d.name){
  const b=el('button',undefined,'meter-open-title device-title-link');b.append(artworkImage(d),el('span',label));b.type='button';b.title='Открыть устройство: '+d.name;b.setAttribute('aria-label','Открыть устройство: '+d.name);b.onclick=()=>openInventoryDetail(currentDevice(d));return b
 }
-function openInventoryDetail(d){if(d.type==='zigbee')openZigbee(d.raw);else if(d.type==='yandex')openYandexDevice(d.raw);else if(d.type==='esphome')run(()=>page('discovery'));else openDetail(d.raw.id)}
+function openInventoryDetail(d){if(d.type==='edge')return openEdgeInfo(d);if(d.type==='zigbee')openZigbee(d.raw);else if(d.type==='yandex')openYandexDevice(d.raw);else if(d.type==='esphome')run(()=>page('discovery'));else openDetail(d.raw.id)}
 function detailSettings(target,d){
  target.replaceChildren();if(!isAdmin())return;
  const latest=()=>currentDevice(d);
@@ -269,7 +298,7 @@ function swapOrder(a,b,direction=null){
  [orderDraft[i],orderDraft[j]]=[orderDraft[j],orderDraft[i]];orderDefault=false;orderDrag=null;renderOrder(a,direction);$('orderMessage').textContent='Порядок изменён. Сохраните изменения.';
 }
 function openOrder(){
- if(!orderReady||loadingDevices||orderBusy)return;const all=combinedInventory();orderItems=new Map(all.map(d=>[orderKey(d),d]));orderDraft=all.map(orderKey);orderBaseRevision=savedOrder.revision;orderDefault=false;orderDrag=null;$('orderMessage').textContent='';renderOrder();$('orderDialog').showModal();
+ if(!orderReady||loadingDevices||orderBusy)return;const all=combinedInventory().filter(d=>d.type!=='edge');orderItems=new Map(all.map(d=>[orderKey(d),d]));orderDraft=all.map(orderKey);orderBaseRevision=savedOrder.revision;orderDefault=false;orderDrag=null;$('orderMessage').textContent='';renderOrder();$('orderDialog').showModal();
 }
 $('arrangeCards').onclick=openOrder;
 $('orderReset').onclick=()=>{if(orderBusy)return;orderDraft=[...orderItems.keys()].sort((a,b)=>orderItems.get(a).name.localeCompare(orderItems.get(b).name,'ru')||a.localeCompare(b));orderDefault=true;renderOrder();$('orderMessage').textContent='Алфавитный порядок. Нажмите «Сохранить порядок».';
@@ -469,6 +498,9 @@ $('favoriteBrowse').onclick=()=>{favoriteOnly=false;$('deviceLocation').value=''
 function compactDevice(d){
  const card=el('article',undefined,'device-card compact-card'),head=el('div',undefined,'compact-head'),identity=el('div',undefined,'compact-identity'),title=el('h3');
  title.append(deviceTitleButton(d));identity.append(title,el('small',[d.location,transportName(d)].filter(Boolean).join(' · '),'device-location'));
+ if(d.type==='edge'){
+  head.append(identity);card.append(head,el('span',d.status,'compact-status'),el('p',d.raw.ip+' · '+d.raw.node),el('small',d.raw.mac));return card
+ }
  head.append(identity,favoriteButton(d));card.append(head);card.dataset.liveKey=orderKey(d);card.append(cardLiveBody(d));return card
 }
 function cardLiveBody(d){
@@ -497,8 +529,8 @@ function cardLiveBody(d){
 }
 function renderCards(ds){const area=$('deviceCards');area.replaceChildren();for(const d of ds)area.append(compactDevice(d))}
 function updateDeviceCounts(){const all=combinedInventory();$('count').textContent=all.length;$('navDeviceCount').textContent=all.length;$('onlineCount').textContent=all.filter(d=>d.online).length;$('keyedCount').textContent=deviceData.filter(d=>d.has_key).length}
-function obsDeviceSummary(all){const box=$('obsDeviceStats');box.replaceChildren();const local=all.filter(d=>d.type!=='yandex');for(const [label,value,filter] of [['Всего устройств',all.length,'all'],['Локально на связи',local.filter(d=>d.online).length,'online'],['Требуют внимания',local.filter(d=>!d.online).length,'other'],['Облачные записи',all.length-local.length,'cloud']]){const b=el('button',undefined,'tile obs-device-stat');b.type='button';b.append(el('small',label),el('b',String(value)));b.dataset.obsFilter=filter;b.setAttribute('aria-pressed',String($('deviceFilter').value===filter));b.onclick=()=>{favoriteOnly=false;obsGroupActive='';obsGroupOptions();$('deviceFilter').value=filter;$('deviceTransport').value='all';$('deviceLocation').value='';$('deviceSearch').value='';renderDevices()};box.append(b)}}
-function renderDevices(){const q=$('deviceSearch').value.trim().toLowerCase(),f=$('deviceFilter').value,t=$('deviceTransport').value,all=combinedInventory(),loc=$('deviceLocation'),prior=loc.value;loc.replaceChildren();energyOption(loc,'','Все расположения');energyOption(loc,'__unassigned__','Без расположения');for(const l of [...new Set(all.map(d=>d.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')))energyOption(loc,'loc:'+l,l);if([...loc.options].some(o=>o.value===prior))loc.value=prior;renderRoomQuick(all);renderFavoriteHome(all);renderOverviewRooms(all);obsDeviceSummary(all);const ds=all.filter(d=>(!obsGroupActive||obsGroups.find(g=>g.id===obsGroupActive)?.keys.includes(orderKey(d)))&&(!favoriteOnly||favorites.has(orderKey(d)))&&(!q||[d.name,d.location,d.raw.name,d.model,d.category,d.searchId,d.gateway?.display_name||d.gateway?.name||'',d.raw?.room||''].join(' ').toLowerCase().includes(q))&&(!loc.value||(loc.value==='__unassigned__'?!d.location:loc.value==='loc:'+d.location))&&(t==='all'||d.type===t)&&(f==='all'||(f==='online'?d.online:f==='cloud'?d.type==='yandex':d.type!=='yandex'&&!d.online)));obsVisibleKeys=ds.map(orderKey);$('obsGroupCreate').disabled=!ds.length||obsGroups.length>=40;$('deviceSummary').textContent='Показано '+ds.length+' из '+all.length+' · Wi-Fi: '+all.filter(d=>d.type==='wifi').length+' · шлюзы: '+all.filter(d=>d.type==='gateway').length+' · Zigbee: '+all.filter(d=>d.type==='zigbee').length+' · Яндекс: '+all.filter(d=>d.type==='yandex').length+' · локально на связи: '+all.filter(d=>d.online).length;$('linkSummary').textContent='В общий список добавлены '+yandexData.devices.filter(d=>d.visible).length+' из '+yandexData.devices.length+' устройств Яндекса. Выбор можно изменить во вкладке «Яндекс».';$('deviceCards').hidden=deviceView!=='cards';$('deviceList').hidden=deviceView!=='list';$('emptyDevices').hidden=ds.length>0;for(const [id,v] of [['cardsView','cards'],['listView','list']]){$(id).classList.toggle('active',deviceView===v);$(id).setAttribute('aria-pressed',String(deviceView===v))}if(deviceView==='cards')renderCards(ds);else{$('deviceRows').replaceChildren();for(const d of ds){const r=$('deviceRows').insertRow();cell(r,'').append(deviceTitleButton(d));cell(r,d.location||'—');cell(r,transportName(d));cell(r,d.model||'—');cell(r,d.status);const actions=cell(r,'');button(actions,'Открыть',()=>openInventoryDetail(currentDevice(d)));}}}
+function obsDeviceSummary(all){const box=$('obsDeviceStats');box.replaceChildren();const local=all.filter(d=>d.type!=='yandex');for(const [label,value,filter] of [['Всего устройств',all.length,'all'],['Локально на связи',local.filter(d=>d.online).length,'online'],['Требуют внимания',local.filter(d=>d.type!=='edge'&&!d.online).length,'other'],['Облачные записи',all.length-local.length,'cloud']]){const b=el('button',undefined,'tile obs-device-stat');b.type='button';b.append(el('small',label),el('b',String(value)));b.dataset.obsFilter=filter;b.setAttribute('aria-pressed',String($('deviceFilter').value===filter));b.onclick=()=>{favoriteOnly=false;obsGroupActive='';obsGroupOptions();$('deviceFilter').value=filter;$('deviceTransport').value='all';$('deviceLocation').value='';$('deviceSearch').value='';renderDevices()};box.append(b)}}
+function renderDevices(){const q=$('deviceSearch').value.trim().toLowerCase(),f=$('deviceFilter').value,t=$('deviceTransport').value,all=combinedInventory(),loc=$('deviceLocation'),prior=loc.value;loc.replaceChildren();energyOption(loc,'','Все расположения');energyOption(loc,'__unassigned__','Без расположения');for(const l of [...new Set(all.map(d=>d.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')))energyOption(loc,'loc:'+l,l);if([...loc.options].some(o=>o.value===prior))loc.value=prior;renderRoomQuick(all);renderFavoriteHome(all);renderOverviewRooms(all);obsDeviceSummary(all);const ds=all.filter(d=>(!obsGroupActive||obsGroups.find(g=>g.id===obsGroupActive)?.keys.includes(orderKey(d)))&&(!favoriteOnly||favorites.has(orderKey(d)))&&(!q||[d.name,d.location,d.raw.name,d.model,d.category,d.searchId,d.gateway?.display_name||d.gateway?.name||'',d.raw?.room||''].join(' ').toLowerCase().includes(q))&&(!loc.value||(loc.value==='__unassigned__'?!d.location:loc.value==='loc:'+d.location))&&(t==='all'||d.type===t)&&(f==='all'||(f==='online'?d.online:f==='cloud'?d.type==='yandex':d.type!=='yandex'&&d.type!=='edge'&&!d.online)));obsVisibleKeys=ds.map(orderKey);$('obsGroupCreate').disabled=!ds.length||obsGroups.length>=40;$('deviceSummary').textContent='Показано '+ds.length+' из '+all.length+' · Wi-Fi: '+all.filter(d=>d.type==='wifi').length+' · шлюзы: '+all.filter(d=>d.type==='gateway').length+' · Zigbee: '+all.filter(d=>d.type==='zigbee').length+' · Яндекс: '+all.filter(d=>d.type==='yandex').length+' · Edge: '+all.filter(d=>d.type==='edge').length+' · локально на связи: '+all.filter(d=>d.online).length;$('linkSummary').textContent='В общий список добавлены '+yandexData.devices.filter(d=>d.visible).length+' из '+yandexData.devices.length+' устройств Яндекса. Выбор можно изменить во вкладке «Яндекс».';$('deviceCards').hidden=deviceView!=='cards';$('deviceList').hidden=deviceView!=='list';$('emptyDevices').hidden=ds.length>0;for(const [id,v] of [['cardsView','cards'],['listView','list']]){$(id).classList.toggle('active',deviceView===v);$(id).setAttribute('aria-pressed',String(deviceView===v))}if(deviceView==='cards')renderCards(ds);else{$('deviceRows').replaceChildren();for(const d of ds){const r=$('deviceRows').insertRow();cell(r,'').append(deviceTitleButton(d));cell(r,d.location||'—');cell(r,transportName(d));cell(r,d.model||'—');cell(r,d.status);const actions=cell(r,'');button(actions,'Открыть',()=>openInventoryDetail(currentDevice(d)));}}}
 let inventoryFlight=null,inventorySources=new Set();
 async function loadDevices(force=false){
  const who=activeUser;
@@ -510,7 +542,7 @@ async function loadDevices(force=false){
  if(!inventoryFlight)inventoryFlight=fetchDeviceList().finally(()=>{inventoryFlight=null});
  return inventoryFlight
 }
-async function fetchDeviceList(){if($('orderDialog').open||$('cardPreferencesDialog').open)return;liveEpoch++;loadingDevices=true;$('arrangeCards').disabled=true;const rev=yandexRevision;try{const favEpoch=favoriteEpoch;const [direct,children,links,ordering,prefs,favs]=await Promise.allSettled([api('devices'),api('zigbee'),api('yandex/account'),api('device-order'),api('card-preferences'),api('favorites')]);if($('panel').hidden)return;const warning=[];
+async function fetchDeviceList(){if($('orderDialog').open||$('cardPreferencesDialog').open)return;liveEpoch++;loadingDevices=true;$('arrangeCards').disabled=true;const rev=yandexRevision;try{const favEpoch=favoriteEpoch;const [direct,children,links,ordering,prefs,favs,edges]=await Promise.allSettled([api('devices'),api('zigbee'),api('yandex/account'),api('device-order'),api('card-preferences'),api('favorites'),refreshEdgeList()]);if($('panel').hidden)return;const warning=[];if(!edges.value)warning.push('Не удалось обновить Edge');
 inventorySources=new Set();
 if(direct.status==='fulfilled'){inventorySources.add('wifi');inventorySources.add('gateway')}
 if(children.status==='fulfilled')inventorySources.add('zigbee');

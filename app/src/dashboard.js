@@ -143,7 +143,7 @@ function obsLimitRender(){const id=$('obsCostMeter').value,limit=Object.hasOwn(o
  $('obsLimitStatus').textContent=kwh===null?'Нет учтённых данных за месяц':energyNum(kwh)+' из '+energyNum(limit)+' кВт·ч · '+energyNum(ratio*100)+'% · '+(ratio>=1?'Информационный лимит достигнут':'Учтённый расход ниже лимита');
 }
 $('obsMonthlyLimit').onchange=()=>{const id=$('obsCostMeter').value,v=$('obsMonthlyLimit').value.trim(),n=Number(v);if(!id)return;if(v&&(!Number.isFinite(n)||n<0||n>10000000)){msg('Некорректный лимит');obsLimitRender();return}obsMonthlyLimits=Object.assign(Object.create(null),obsMonthlyLimits);if(!v||n===0)delete obsMonthlyLimits[id];else obsMonthlyLimits[id]=n;obsWrite('monthly-limits',obsMonthlyLimits);obsLimitRender()};
-function obsUpdateDeviceStats(){if($('devices').hidden)return;const all=combinedInventory(),local=all.filter(d=>d.type!=='yandex'),counts={all:all.length,online:local.filter(d=>d.online).length,other:local.filter(d=>!d.online).length,cloud:all.length-local.length};for(const b of $('obsDeviceStats').querySelectorAll('[data-obs-filter]')){const value=b.querySelector('b');if(value)value.textContent=String(counts[b.dataset.obsFilter]??0)}}
+function obsUpdateDeviceStats(){if($('devices').hidden)return;const all=combinedInventory(),local=all.filter(d=>d.type!=='yandex'),counts={all:all.length,online:local.filter(d=>d.online).length,other:local.filter(d=>d.type!=='edge'&&!d.online).length,cloud:all.length-local.length};for(const b of $('obsDeviceStats').querySelectorAll('[data-obs-filter]')){const value=b.querySelector('b');if(value)value.textContent=String(counts[b.dataset.obsFilter]??0)}}
 
 
 /* Personal preferences: explicit versioned sync; never upload on login or retry writes. */

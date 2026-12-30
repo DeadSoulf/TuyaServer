@@ -51,7 +51,11 @@ async fn access(app: Shared, h: HeaderMap, q: QueryEdge, mobile: bool) -> ApiRes
             return Ok(Json(json!({"state":"missing","nodes":[]})));
         }
         let lock = fs::File::open(&root).map_err(internal)?;
-        lock.try_lock().map_err(|_| conflict())?;
+        if q.action == "all" {
+            lock.lock_shared().map_err(internal)?;
+        } else {
+            lock.try_lock().map_err(|_| conflict())?;
+        }
         execute(&root, q, jiff::Timestamp::now().as_second())
     })
     .await
@@ -109,8 +113,56 @@ fn save(p: &Path, x: &Value) -> ApiResult {
     r.map_err(internal)?;
     Ok(Json(json!({"state":"saved"})))
 }
+// The catalogue belongs to the site. A second reachable node must not
+// duplicate devices, and an offline node does not invalidate saved records.
+fn all_saved(root: &Path, snap: &Value) -> ApiResult {
+    let mut devices = Vec::new();
+    let mut skipped = snap["skipped"].as_u64().unwrap_or_default();
+    let mut truncated = snap["truncated"] == true;
+    let inventory = root.join("inventory");
+    if inventory.try_exists().map_err(internal)? {
+        let meta = inventory.symlink_metadata().map_err(internal)?;
+        if !meta.is_dir() || !private(&meta) {
+            return Err(denied());
+        }
+        let sites = snap["nodes"].as_array().ok_or_else(bad)?.iter()
+            .filter(|n| n["status"] != "revoked")
+            .filter_map(|n| n["site"].as_str().filter(|s| valid_id(s)))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut bytes = 0;
+        'sites: for site in sites {
+            let catalog = match load(&inventory.join(format!("{site}.json"))) {
+                Ok(Some(Value::Object(rows))) => rows,
+                Ok(None) => continue,
+                _ => { skipped += 1; continue; }
+            };
+            for (mac, row) in catalog {
+                if row["site"] != site || row["mac"] != mac || row["state"] != "added"
+                    || !row["node"].as_str().is_some_and(valid_id)
+                    || mac.len() != 17 || !mac.split(':').all(|s| s.len()==2 && u8::from_str_radix(s,16).is_ok()) {
+                    skipped += 1;
+                    continue;
+                }
+                let mut view = json!({"site":site,"mac":mac,"state":"added","seen":row["seen"].as_i64()});
+                for key in ["node","ip","protocol","name","vendor","model"] {
+                    view[key] = json!(row[key].as_str().unwrap_or("").chars().take(96).collect::<String>());
+                }
+                identity::annotate(&mut view);
+                bytes += view.to_string().len() + 1;
+                if bytes > 2_000_000 || devices.len() >= 4096 {
+                    truncated = true;
+                    break 'sites;
+                }
+                devices.push(view);
+            }
+        }
+    }
+    Ok(Json(json!({"state":"saved","devices":devices,"skipped":skipped,"truncated":truncated})))
+}
+
 fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
     let snap = snapshot(root).map_err(internal)?;
+    if q.action == "all" { return all_saved(root, &snap); }
     if q.action == "nodes" {
         return Ok(Json(snap));
     }
@@ -314,6 +366,21 @@ mod tests {
             now
         )
         .is_err());
+        let list = || execute(&root, QueryEdge { action:"all".into(), ..Default::default() }, now).ok().unwrap().0;
+        let saved = list();
+        let rows = saved["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0]["site"], rows[1]["site"]);
+        assert_eq!(rows[0]["mac"],rows[1]["mac"]);
+        assert!(rows.iter().all(|r| r["identity"]["source"]=="Локальный MAC"));
+        let path=registry.join("b.json");
+        let mut node=load(&path).ok().flatten().unwrap();
+        node["Seen"]=json!(now-500);
+        assert!(save(&path,&node).is_ok());
+        assert_eq!(list()["devices"].as_array().unwrap().len(),2);
+        node["Revoked"]=json!(true);
+        assert!(save(&path,&node).is_ok());
+        assert_eq!(list()["devices"].as_array().unwrap().len(),1);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -49,7 +49,7 @@ async function edgeSearch(action){
  else{
  const moved=item.state==='address_changed';label.textContent=moved?'Изменился IP-адрес':'Новое устройство';
  const btn=el('button',moved?'Обновить адрес':'Добавить в реестр');btn.type='button';
- btn.onclick=()=>run(async()=>{if(!live())return;btn.disabled=true;try{const result=await ask(moved?'update':'add',d.id,item.mac);if(result.state!=='saved')throw Error('Повторите поиск');btn.remove();added()}finally{btn.disabled=false}});
+ btn.onclick=()=>run(async()=>{if(!live())return;btn.disabled=true;try{const result=await ask(moved?'update':'add',d.id,item.mac);if(result.state!=='saved')throw Error('Повторите поиск');btn.remove();added();if(who===activeUser&&isAdmin()){const ok=await refreshEdgeList();if(who===activeUser&&isAdmin()){updateDeviceCounts();renderDevices();if(!ok)note.textContent='Сохранено. Не удалось обновить список Edge.'}}}finally{btn.disabled=false}});
  card.append(btn);
  }
  list.append(card);

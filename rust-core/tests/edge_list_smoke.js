@@ -1,0 +1,21 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const html=fs.readFileSync(process.argv[2]||'app/index.html','utf8');
+const start=html.indexOf('let edgeList=[]'),end=html.indexOf('const metricNames=',start);
+assert(start>0&&end>start);
+const d={site:'home',node:'node01',ip:'192.168.0.1',mac:'02:aa:bb:cc:dd:ee',protocol:'dhcp',identity:{hint:'Test device'}};
+let admin=true;
+const ctx={isAdmin:()=>admin,activeUser:{},deviceData:[],zigbeeData:{nodes:[]},yandexData:{devices:[]},savedOrder:{order:[]},orderKey:d=>d.raw.source_key};
+vm.runInNewContext(html.slice(start,end),ctx);
+(async()=>{
+ ctx.api=async(path,q)=>{assert.equal(path,'edge/discovery');assert.equal(q.action,'all');return {state:'saved',devices:[d,{...d,node:'node02',mac:d.mac.toUpperCase()},{...d,site:'flat'}]}};
+ assert(await ctx.refreshEdgeList());
+ const items=ctx.combinedInventory();
+ assert.equal(items.length,2);assert.equal(items[0].name,'Test device');assert.notEqual(ctx.orderKey(items[0]),ctx.orderKey(items[1]));
+ assert(items.every(d=>d.type==='edge'&&!d.online&&d.searchId.includes('192.168.0.1')));
+ ctx.api=()=>Promise.reject(Error('Unavailable'));
+ assert.equal(await ctx.refreshEdgeList(),false);assert.equal(ctx.combinedInventory().length,2);
+ let finish;ctx.api=()=>new Promise(resolve=>finish=resolve);
+ const late=ctx.refreshEdgeList();admin=false;await ctx.refreshEdgeList();ctx.activeUser={};finish({state:'saved',devices:[d]});await late;
+ admin=true;assert.equal(ctx.combinedInventory().length,0);
+ console.log('PASS Edge list: deduplication, sites, admin, late response, partial failure');
+})().catch(e=>{console.error(e);process.exitCode=1});
