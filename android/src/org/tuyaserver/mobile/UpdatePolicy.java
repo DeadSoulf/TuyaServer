@@ -7,6 +7,17 @@ final class UpdatePolicy{
   String[] x=a.split("\\."),y=b.split("\\.");for(int i=0;i<3;i++){int c=Integer.compare(Integer.parseInt(x[i]),Integer.parseInt(y[i]));if(c!=0)return c;}return 0;
  }
 
+ // A previously observed newer release remains required even if the endpoint is offline
+ // or temporarily omits that release. Only an equal/newer installed version clears it.
+ static String requiredVersion(String current,String cached,String observed){
+  String best="";
+  for(String v:new String[]{cached,observed}){
+   if(v==null||!v.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}"))continue;
+   if(compare(v,current)>0&&(best.isEmpty()||compare(v,best)>0))best=v;
+  }
+  return best;
+ }
+ static boolean canEnter(String current,String cached,String observed){return requiredVersion(current,cached,observed).isEmpty();}
  static boolean allowed(URL u,boolean asset){
   String host=u.getHost();
   return u.getProtocol().equals("https")&&u.getUserInfo()==null&&(u.getPort()==-1||u.getPort()==443)&&

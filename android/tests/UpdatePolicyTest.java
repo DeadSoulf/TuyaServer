@@ -18,6 +18,18 @@ public final class UpdatePolicyTest {
   check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,0,url));
   check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,40L*1024*1024,url));
   check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,100,"https://example.com/TuyaServer.apk"));
+  // Startup gate survives canceled installation, process death and offline checks.
+  check(UpdatePolicy.canEnter("0.5.93","",null));
+  check(UpdatePolicy.canEnter("0.5.93","0.5.92",null));
+  check(!UpdatePolicy.canEnter("0.5.93","","0.5.94"));
+  check(!UpdatePolicy.canEnter("0.5.93","0.5.94",null));
+  check(!UpdatePolicy.canEnter("0.5.93","0.5.95","0.5.94"));
+  check(UpdatePolicy.requiredVersion("0.5.93","0.5.94","0.6.0").equals("0.6.0"));
+  check(UpdatePolicy.requiredVersion("0.5.93","0.5.95","0.5.94").equals("0.5.95"));
+  check(UpdatePolicy.canEnter("0.5.94","0.5.94",null));
+  check(UpdatePolicy.canEnter("0.5.95","0.5.94",null));
+  check(UpdatePolicy.canEnter("0.5.93","invalid",null));
+  System.out.println("MANDATORY UPDATE PASS: cached release, offline, lower/withdrawn result, cancellation/restart, installed version");
   System.out.println("UPDATE POLICY PASS: version ordering, stable Android tag, fixed asset, size/digest, redirect hosts");
  }
 }

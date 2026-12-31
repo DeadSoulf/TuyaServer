@@ -9,7 +9,7 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class AppUpdate{
- static final String VERSION="0.5.92";
+ static final String VERSION="0.5.93";
  static final String REPO="DeadSoulf/TuyaServer",ASSET="TuyaServer.apk";
  static final long MAX_APK=32L*1024*1024;
  static final class Release{
@@ -27,10 +27,11 @@ final class AppUpdate{
   }throw new IOException("Redirect limit");
  }
  static Release check()throws Exception{
+  long deadline=System.nanoTime()+25_000_000_000L;
   HttpsURLConnection c=open("https://api.github.com/repos/"+REPO+"/releases?per_page=100",false);
   JSONArray releases;
   try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-   byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>4*1024*1024)throw new IOException("response size");out.write(b,0,n);}
+   byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>4*1024*1024||System.nanoTime()>deadline)throw new IOException("response limit");out.write(b,0,n);}
    releases=new JSONArray(out.toString("UTF-8"));
   }finally{c.disconnect();}
   Release best=null;

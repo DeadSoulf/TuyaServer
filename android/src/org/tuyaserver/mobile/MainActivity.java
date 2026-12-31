@@ -140,9 +140,9 @@ public final class MainActivity extends Activity {
   if(visible)handler.postDelayed(this,30000);
  }};
  final Runnable poll=new Runnable(){public void run(){if(visible&&token!=null&&!busy&&!home.dragging()&&!(tab==MAP&&mapView!=null&&mapView.draggingMarker())&&(tab<=FAVORITES||tab==HOME||tab==MAP&&cameraDialog==null||tab==CAMERAS&&cameraDialog==null)&&!(getCurrentFocus() instanceof EditText))load();if(visible)handler.postDelayed(this,20000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);entryScreen("");applyNoiseIntent(getIntent());}
+ @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);vault=new LoginVault(this);noiseStore=new NoiseStore(this);updateScreen.prepare();}
  @Override protected void onNewIntent(android.content.Intent intent){
-  super.onNewIntent(intent);setIntent(intent);applyNoiseIntent(intent);
+  super.onNewIntent(intent);setIntent(intent);if(updateScreen.entryAllowed())applyNoiseIntent(intent);
  }
  void applyNoiseIntent(android.content.Intent intent){
   if(intent==null||intent.getData()==null||!"tuya-noise".equals(intent.getData().getScheme()))return;
@@ -256,7 +256,9 @@ public final class MainActivity extends Activity {
   if(livePreview!=null){livePreview.relayout();return;}
   if(token!=null&&content!=null)render();
  }
- @Override protected void onResume(){super.onResume();visible=true;handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(planPoll);handler.postDelayed(planPoll,5000);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();updateScreen.onResume();}
+ @Override protected void onResume(){super.onResume();visible=true;if(updateScreen.entryAllowed())resumeMain();updateScreen.onResume();}
+ void startAfterUpdateCheck(String message){entryScreen("");if(!message.isEmpty()&&status!=null)status.setText(message);applyNoiseIntent(getIntent());if(visible)resumeMain();}
+ void resumeMain(){handler.removeCallbacks(poll);handler.post(poll);handler.removeCallbacks(planPoll);handler.postDelayed(planPoll,5000);handler.removeCallbacks(alertPoll);handler.postDelayed(alertPoll,3000);unlockMethods.onResume();authScreens.onResume();}
  @Override protected void onPause(){cameraWall.clear();closeCameraDialog();closeAccountDialog();home.cancelDrag();touchPointer=-1;consumeTileTouch=false;clearRefreshGesture();visible=false;handler.removeCallbacks(planPoll);handler.removeCallbacks(poll);handler.removeCallbacks(alertPoll);if(alertSummaryView!=null)alertSummaryView.setVisibility(View.GONE);updateScreen.onPause();super.onPause();}
  @Override protected void onStop(){super.onStop();home.cancelDrag();closeCameraDialog();closeAccountDialog();unlockMethods.cancel();}
  @Override protected void onDestroy(){AlertJob.disable(this);closeAccountDialog();cameraWall.destroy();generation++;token=null;handler.removeCallbacksAndMessages(null);executor.shutdownNow();authExecutor.shutdownNow();videoMetadata.shutdownNow();updateScreen.close();updateExecutor.shutdownNow();unlockMethods.cancel();super.onDestroy();}

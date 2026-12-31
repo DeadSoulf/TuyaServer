@@ -89,3 +89,17 @@ assert "token=null" not in stop and "recreate()" not in resume and "needsUnlock"
 assert "token=null" in main.split("void onDestroy(){",1)[1].split("\n",1)[0]
 assert "entryScreen(" in main.split("void lockNow(){",1)[1].split("\n",1)[0]
 print("ANDROID SESSION LIFECYCLE PASS")
+
+# The launch gate must precede PIN/login, deep links and background polls.
+update=(src/"UpdateScreen.java").read_text()
+create=main.split("void onCreate(Bundle state){",1)[1].split("\n",1)[0]
+assert "updateScreen.prepare()" in create and "entryScreen(" not in create and "applyNoiseIntent(" not in create
+assert "if(updateScreen.entryAllowed())resumeMain()" in resume
+assert "if(updateScreen.entryAllowed())applyNoiseIntent(intent)" in main
+assert "a.startAfterUpdateCheck(message)" in update and "if(started||!required.isEmpty()||!alive())return" in update
+assert 'putString("required-version",required).commit()' in update
+assert '.setCancelable(false)' in update and '.setCanceledOnTouchOutside(false)' in update
+assert '"Позже"' not in update and 'a.startActivity(i);downloaded=null' not in update
+assert 'AppUpdate.download(a,r' in update and 'if(!required.isEmpty())blocked' in update
+assert 'if(AppUpdate.file(a).isFile()){if(dialog==null)showReady();return;}' in update
+print("ANDROID MANDATORY UPDATE LIFECYCLE PASS: launch, deep link, persistent gate, cancellation, package installer")
