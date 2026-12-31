@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "project": "DeadSoulf/TuyaServer",
   "tasks": [
     {
@@ -77,7 +77,7 @@
       "depends_on": [
         "EDGE-01"
       ],
-      "evidence": "31.12 18:07 UTC: Native 1.1.82 CI 53011077689 PASS; Edge 0.1.6 CI 53013442629 PASS, pinned release и cold restoration 47 файлов PASS; production 1.1.79/.4 до завершения soak. 31.12 17:45 UTC: Кандидат 1.1.82: целевой поиск и сохранённый инвентарь с карточки узла; управление выдачей/отзывом открыто. 31.12 16:00 UTC: Native CI 1.1.81 PASS, локальная и общая проекции протестированы; управление узлами открыто. 31.12, кандидат Core 1.1.81: общий и локальный списки сохранённых устройств имеют одинаковую безопасную проекцию; неверные данные пропускаются. Rust CI PASS; управление узлами остаётся открытым. CLI выдачи и отзыва, API и Web-список для администратора. Управление из Web и Android открыто."
+      "evidence": "31.12 18:07 UTC: Native 1.1.82 CI 53011077689 PASS; Edge 0.1.6 CI 53013442629 PASS, pinned release и cold restoration 47 файлов PASS; production 1.1.79/.4 до завершения soak. 31.12 17:45 UTC: Кандидат 1.1.82: целевой поиск и сохранённый инвентарь с карточки узла; управление выдачей/отзывом открыто. 31.12 16:00 UTC: Native CI 1.1.81 PASS, локальная и общая проекции протестированы; управление узлами открыто. 31.12, кандидат Core 1.1.81: общий и локальный списки сохранённых устройств имеют одинаковую безопасную проекцию; неверные данные пропускаются. Rust CI PASS; управление узлами остаётся открытым. CLI выдачи и отзыва, API и Web-список для администратора. Управление из Web и Android открыто. 01.01: кандидат Core 1.1.84, persistent server-side SQLite history 100 events, 30s read-only complete registry, atomic baseline+events, no push; Web admin display and regression PASS 16 files. Rust CI pending, installation after clean soak; hardware acceptance pending."
     },
     {
       "id": "EDGE-03",

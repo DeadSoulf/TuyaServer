@@ -23,11 +23,13 @@ pub(super) async fn nodes(State(app): State<Shared>, h: HeaderMap) -> ApiResult 
             Some(dir) => status_snapshot(&dir.join(".local/share/tuyaserver-edge")),
             None => Err(io::ErrorKind::InvalidInput.into()),
         };
-        Ok(Json(match result {
+        let mut result = match result {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => json!({"state":"missing","nodes":[]}),
             Err(_) => json!({"state":"unavailable","nodes":[]}),
-        }))
+        };
+        monitor::attach_history(db.connection(), &mut result);
+        Ok(Json(result))
     }).await
 }
 
@@ -98,6 +100,9 @@ fn read_node(path: &Path, now: i64) -> Option<Value> {
     }
     project(path.file_stem()?.to_str()?, &serde_json::from_slice(&data).ok()?, now)
 }
+
+#[path="edge_monitor.rs"]
+pub(in crate::http) mod monitor;
 
 fn valid_id(s: &str) -> bool {
     (1..=48).contains(&s.len()) && s.as_bytes()[0].is_ascii_alphanumeric()

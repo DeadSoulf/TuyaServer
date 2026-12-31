@@ -74,7 +74,7 @@ function edgeResetMonitor(){
  edgeMonitorOwner=null;edgeMonitorRows=[];edgeMonitorBaseline=new Map();edgeMonitorEvents=[];
  edgeMonitorCheckedAt=0;edgeMonitorBaselineAt=0;edgeMonitorFresh=false;edgeMonitorRenderKey='';
  $('edgePanel').hidden=!isAdmin();$('edgeRows').replaceChildren();$('edgeNote').textContent='';
- $('edgeMonitorEvents').replaceChildren();$('edgeRefresh').disabled=false;
+ $('edgeMonitorEvents').replaceChildren();$('edgeHistoryNote').textContent='';$('edgeRefresh').disabled=false;
 }
 function edgeMonitorVisible(){
  return isAdmin()&&!$('panel').hidden&&!$('systemSettings').hidden&&!document.hidden
@@ -110,6 +110,25 @@ function edgeTrackSnapshot(rows,checkedAt){
   const box=$('edgeMonitorEvents');box.replaceChildren();
   for(const e of edgeMonitorEvents)box.append(el('p',formatStamp(e.checkedAt)+' · '+e.site+' / '+e.node+' — '+(e.loss?'Потеря свежих отчётов':'Свежие отчёты восстановились')));
  }
+}
+function edgeServerHistory(d){
+ if(!Object.hasOwn(d,'history_state'))return false;
+ const valid=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(v);
+ const states={ok:'Сервер сохраняет историю каждые 30 секунд, в том числе при закрытой панели.',
+  stale:'Последняя сохранённая история; свежего полного снимка нет.',
+  waiting:'Сервер ещё не сохранил первый полный снимок.',
+  unavailable:'Сохранённая история недоступна.'};
+ if(!Object.hasOwn(states,d.history_state)||!Array.isArray(d.history)||d.history.length>100||
+  !Number.isSafeInteger(d.history_checked_at)||d.history_checked_at<0||
+  d.history.some(e=>!e||!valid(e.node)||!valid(e.site)||!Number.isSafeInteger(e.checked_at)||e.checked_at<=0||typeof e.loss!=='boolean'))
+  throw Error('Некорректная история Edge');
+ edgeMonitorEvents=d.history.map(e=>({node:e.node,site:e.site,checkedAt:e.checked_at,loss:e.loss}));
+ const note=$('edgeHistoryNote');
+ note.textContent=states[d.history_state]+(d.history_checked_at?' Проверено '+formatStamp(d.history_checked_at)+'.':'');
+ const box=$('edgeMonitorEvents');box.replaceChildren();
+ if(!edgeMonitorEvents.length)box.textContent='Переходов связи пока не зафиксировано.';
+ for(const e of edgeMonitorEvents)box.append(el('p',formatStamp(e.checkedAt)+' · '+e.site+' / '+e.node+' — '+(e.loss?'Потеря свежих отчётов':'Свежие отчёты восстановились')));
+ return true
 }
 async function edgeOpenNode(node,action,who){
  if(who!==activeUser||!isAdmin()||!edgeMonitorFresh||!edgeMonitorRows.some(n=>n.node===node&&
@@ -160,11 +179,12 @@ async function refreshEdgeNodes(){
   if(!r.ok)throw Error('Не удалось получить состояние узлов.');
   const d=await r.json();
   if(!live())return;
+  const serverHistory=edgeServerHistory(d);
   if(d.state!=='ok'){problem=({disabled:'Мониторинг доступен в рабочем режиме.',missing:'Реестр пока недоступен.'})[d.state]||'Реестр недоступен.'}
   else{
    const {rows,complete}=edgeNormalizeSnapshot(d);
    if(complete){
-    edgeTrackSnapshot(rows,d.checked_at);edgeMonitorRows=rows;edgeMonitorCheckedAt=d.checked_at;edgeMonitorFresh=true;
+    if(!serverHistory)edgeTrackSnapshot(rows,d.checked_at);edgeMonitorRows=rows;edgeMonitorCheckedAt=d.checked_at;edgeMonitorFresh=true;
     const counts={recent:0,stale:0,pending:0,revoked:0,clock:0};
     for(const n of rows)counts[n.status]++;
     note.textContent='Проверено '+formatStamp(d.checked_at)+' · На связи: '+counts.recent+' · Нет свежего отчёта: '+counts.stale+
@@ -175,7 +195,7 @@ async function refreshEdgeNodes(){
    problem='Неполный реестр.'+(d.skipped?' Пропущено записей: '+d.skipped+'.':'')+(d.truncated?' Достигнут лимит.':'');
    if(!edgeMonitorCheckedAt)edgeMonitorRows=rows
   }
- }catch{if(live())problem='Не удалось получить состояние узлов.'}
+ }catch{if(live()){problem='Не удалось получить состояние узлов.';$('edgeHistoryNote').textContent='Последняя полученная история; сервер недоступен.'}}
  finally{clearTimeout(timeout);if(id===edgeRequest){edgeMonitorAbort=null;edgeMonitorBusy=false;button.disabled=false}}
  if(live()){
   edgeMonitorFresh=false;note.textContent=problem+(edgeMonitorCheckedAt?' Последний подтверждённый снимок: '+formatStamp(edgeMonitorCheckedAt)+'.':'')+' Изменения связи не определяются.';

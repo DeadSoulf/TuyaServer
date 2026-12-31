@@ -308,5 +308,17 @@
     "download_hash": "pass",
     "zip_integrity": "pass",
     "phone_acceptance": "pending"
+  },
+  "edge_persistent_monitor_candidate": {
+    "core_web_noise": "1.1.84",
+    "ci": "pending",
+    "installed": false,
+    "sampling_seconds": 30,
+    "event_limit": 100,
+    "web_smoke": "pass_16_files",
+    "rust_regressions": "pending_ci",
+    "physical_acceptance": "pending",
+    "production_soak_samples": 455,
+    "production_soak_errors": 0
   }
 }

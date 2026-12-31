@@ -785,6 +785,15 @@ async fn serve_combined_inner(
     } else {
         None
     };
+    let edge_monitor = if production {
+        let copy = db.clone();
+        let stop = stop.clone();
+        Some(tokio::task::spawn_blocking(move || {
+            if web::edge::monitor::run(&copy, &stop).is_err() {
+                eprintln!("Edge connection monitor stopped")
+            }
+        }))
+    } else { None };
     let mut worker = tokio::task::spawn_blocking(move || {
         crate::permanent::run_owned(
             &copy,
@@ -826,6 +835,7 @@ async fn serve_combined_inner(
             r.and_then(|_|poll.map_err(anyhow::Error::from).and_then(|x|x).map(|v|println!("{v}")))
         }
     };
+    if let Some(s) = edge_monitor { s.await?; }
     if let Some(s) = esp {
         s.await?;
     }
