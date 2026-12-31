@@ -111,7 +111,8 @@
     "samples_at_15_59_utc": 122,
     "failed_samples": 0,
     "cameras_receiving": 6,
-    "status": "running"
+    "status": "running",
+    "samples_at_18_07_utc": 249
   },
   "observed_date": "2026-12-31",
   "candidate": {
@@ -242,7 +243,7 @@
   "wave5_candidate": {
     "core_web_noise": "1.1.82",
     "edge": "0.1.6",
-    "ci": "pending",
+    "ci": "pass",
     "installed": false,
     "scope": [
       "EDGE-02",
@@ -263,10 +264,20 @@
     "web_js_files_passed": 16,
     "sqlite_model_passed": 10,
     "backup_fixtures": "pass",
-    "candidate_cold_restore": "pending",
+    "candidate_cold_restore": "pass_47_files_core_noise_edge_mtls_9_devices",
     "production_video_metadata": "6/6; 526 positive duration segments at 17:41 UTC",
     "hardware_acceptance": "pending",
     "chromium": "unavailable",
-    "backup_candidate_verify_real_snapshot": "47 files PASS, read-only under backup lock, no live changes"
+    "backup_candidate_verify_real_snapshot": "47 files PASS, read-only under backup lock, no live changes",
+    "native_run": 53011077689,
+    "release_commit": "95666b713e1dfa7565b7426eddd8755cef4d548b",
+    "edge_run": 53013442629,
+    "edge_release_commit": "2afce1d0a15e20ac583e6b1819af2631d38784c1",
+    "edge_initial_failed_run": 53011077786,
+    "edge_failure_fixed": "unused test import net/http",
+    "signature_verified": true,
+    "stage_sha256": "7274af7423a9e1278831c8f4154199e23ab6bda9754efe553571e39bcf6b8baa",
+    "edge_amd64_sha256": "9be7cfb1e72a68d79b82cb02ab040babcac0dcb364d55f2be6e8956b13cdff00",
+    "certificate_status": "CA Hub and one node valid in disposable copy"
   }
 }
