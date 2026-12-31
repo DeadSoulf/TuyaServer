@@ -206,6 +206,17 @@ pub(crate) fn simulate(
     )?;
     Ok(result)
 }
+pub(crate) fn has_simulation_request(c: &Connection, key: &str) -> Result<bool> {
+    let exists: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='scenario_simulation_requests' AND type='table')",
+        [], |r| r.get(0),
+    )?;
+    if !exists { return Ok(false); }
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_simulation_requests WHERE request_id=?1)",
+        [key], |r| r.get(0),
+    )?)
+}
 /// Optional idempotency key for explicit simulation requests from either UI.
 /// The caller owns the enclosing immediate transaction. A conflicting reuse is
 /// rejected and the bounded ledger is never silently pruned or reused.
@@ -238,6 +249,9 @@ pub(crate) fn simulate_once(
             bail!("simulation request conflict")
         }
         return Ok(serde_json::from_str(&result)?);
+    }
+    if crate::event_queue::has_request(c, key)? {
+        bail!("request id already used by queued simulation")
     }
     if c.query_row(
         "SELECT count(*) FROM scenario_simulation_requests",

@@ -21,6 +21,8 @@ arch_segment=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x"*1024)
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     archive_fault=None
+    upstream_arrived=None
+    upstream_release=None
     def reply(self,code,body,content_type="application/json",headers=None):
         self.send_response(code);self.send_header("Content-Type",content_type);self.send_header("Content-Length",str(len(body)))
         for k,v in (headers or {}).items():self.send_header(k,v)
@@ -68,6 +70,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(101);self.send_header("Upgrade","websocket");self.send_header("Connection","Upgrade");self.send_header("Sec-WebSocket-Accept",accept);self.end_headers()
             self.connection.settimeout(5);opcode,data=read_frame(self.rfile);assert opcode==1
             assert json.loads(data)["type"]=="mse"
+            if self.upstream_arrived is not None:
+                self.upstream_arrived.set()
+                assert self.upstream_release.wait(8), "release not signalled"
             self.wfile.write(frame(1,b'{"type":"mse","value":"video/mp4; codecs=\\"avc1.640029\\""}'))
             self.wfile.write(frame(2,sub_segment if self.path.endswith("_sub") else segment));self.wfile.write(frame(8,b"\x03\xe8"));self.wfile.flush()
             self.close_connection=True
@@ -111,7 +116,7 @@ try:
                 except urllib.error.HTTPError as e:x=e
                 with x:
                     raw=x.read();assert x.status==code,(path,x.status,code);return raw,x.headers
-            def ws(origin,cookie,expect,stream="main"):
+            def ws(origin,cookie,expect,stream="main",before_media=None):
                 with ctx.wrap_socket(socket.create_connection(("127.0.0.1",port),timeout=5),server_hostname="127.0.0.1") as s:
                     s.settimeout(10);key=base64.b64encode(os.urandom(16)).decode()
                     request=f"GET /api/video/{camera}/live?hevc=false&stream={stream} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n"
@@ -121,6 +126,17 @@ try:
                         line=f.readline();assert line.split()[1]==str(expect).encode(),line
                         while f.readline() not in (b"\r\n",b""):pass
                         if expect==101:
+                            if before_media is not None:
+                                before_media()
+                                # The close may precede the negotiation message or
+                                # follow it, but no binary media may be disclosed.
+                                while True:
+                                    first=f.peek(1)
+                                    if not first:break
+                                    op,d=read_frame(f)
+                                    assert op!=2,"revoked Web session received media"
+                                    if op==8:break
+                                return
                             op,d=read_frame(f);assert op==1 and json.loads(d)["type"]=="mse"
                             op,d=read_frame(f);assert op==2 and d==(sub_segment if stream=="sub" else segment)
             try:
@@ -258,6 +274,19 @@ try:
                 req(f"/api/v1/video/{other}/live?stream=main",extra=vh,code=403)
                 req(f"/api/v1/video/{other}/live-clip?stream=main",extra=vh,code=403)
                 req("/api/cameras/ptz",{"id":camera,"revision":1,"onvif_port":80,"username":"fixture","password":"fixture","direction":"left","confirmed":True},cookie=vc,code=403)
+                # Revoke the fixture Web session while its upstream
+                # subscription is paused, before the first frame arrives.
+                Fixture.upstream_arrived=threading.Event()
+                Fixture.upstream_release=threading.Event()
+                def revoke_pending():
+                    try:
+                        assert Fixture.upstream_arrived.wait(5)
+                        req("/api/logout",{},cookie=vc)
+                    finally:Fixture.upstream_release.set()
+                try:ws(url,vc,101,before_media=revoke_pending)
+                finally:
+                    Fixture.upstream_release.set()
+                    Fixture.upstream_arrived=None;Fixture.upstream_release=None
                 family=json.loads(req(mobile_family_path,extra=bearer)[0])
                 both={"camera:"+camera:"view","camera:"+other:"view"}
                 req("/api/v1/family-access",dict(grant,revision=family["revision"],grants=both),extra=bearer)

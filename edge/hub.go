@@ -133,6 +133,17 @@ func issueHubCert(name string, ip net.IP, issuer *x509.Certificate, signer ed255
 	default:
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	}
+	if !tmpl.IsCA {
+		if now.Before(issuer.NotBefore) || !now.Before(issuer.NotAfter) {
+			return "", "", empty, errors.New("issuer is not currently valid")
+		}
+		if tmpl.NotBefore.Before(issuer.NotBefore) {
+			tmpl.NotBefore = issuer.NotBefore
+		}
+		if tmpl.NotAfter.After(issuer.NotAfter) {
+			tmpl.NotAfter = issuer.NotAfter
+		}
+	}
 	raw, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, pub, signer)
 	if err != nil {
 		return "", "", empty, err

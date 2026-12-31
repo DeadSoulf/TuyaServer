@@ -47,12 +47,49 @@ def private_dir(p):
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise ValueError("Expected private directory")
 
-def digest(p):
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for block in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
+def private_read(p, limit=None, hash_only=False):
+    # Open once, reject links/FIFOs and bound reads before consuming contents.
+    # Digest and manifest parsing must inspect the same verified descriptor.
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        before = os.fstat(f.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or before.st_nlink != 1 or before.st_mode & 0o077
+                or (limit is not None and before.st_size > limit)):
+            raise ValueError("Unsafe backup file")
+        h = hashlib.sha256()
+        data = bytearray()
+        remaining = before.st_size
+        while remaining:
+            block = f.read(min(remaining, 1024 * 1024))
+            if not block:
+                raise ValueError("Backup file truncated during read")
+            remaining -= len(block)
+            if hash_only:
+                h.update(block)
+            else:
+                data.extend(block)
+        if f.read(1):
+            raise ValueError("Backup file grew during read")
+        after = os.fstat(f.fileno())
+        current = p.lstat()
+        def identity(st):
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+                    st.st_mode, st.st_nlink, st.st_uid)
+        if identity(before) != identity(after) or identity(after) != identity(current):
+            raise ValueError("Backup file changed during read")
+        return h.hexdigest() if hash_only else bytes(data)
+
+def digest(p, limit=None):
+    return private_read(p, limit, hash_only=True)
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate manifest field")
+        result[key] = value
+    return result
 
 def copy_file(src, dest):
     # O_NOFOLLOW on the source and descriptor-based metadata validation.
@@ -90,18 +127,18 @@ def copy_tree(src, dst, skip=()):
 def verify_files(root):
     private_dir(root)
     manifest = root / "manifest.json"
-    if not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > 1024 * 1024:
-        raise ValueError("Invalid manifest")
-    doc = json.loads(manifest.read_text())
-    files = doc["files"]
-    if doc.get("format") not in (1, 2):
+    doc = json.loads(private_read(manifest, 1024 * 1024), object_pairs_hook=unique_json_object)
+    if not isinstance(doc, dict) or type(doc.get("format")) is not int or doc["format"] not in (1, 2):
         raise ValueError("Unsupported backup format")
+    files = doc.get("files")
+    if not isinstance(files, dict) or not REQUIRED.issubset(files):
+        raise ValueError("Incomplete backup")
+    if any(not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None for v in files.values()):
+        raise ValueError("Invalid backup checksum")
     if doc["format"] == 2:
         enabled = "systemd/tuyaserver-edge.service" in files or any(n.startswith("edge/") for n in files)
         if type(doc.get("edge")) is not bool or doc["edge"] != enabled or (enabled and not EDGE_REQUIRED.issubset(files)):
             raise ValueError("Incomplete Edge backup")
-    if not isinstance(files, dict) or not REQUIRED.issubset(files):
-        raise ValueError("Incomplete backup")
     actual = {}
     for f in root.rglob("*"):
         s = f.lstat()
@@ -113,7 +150,7 @@ def verify_files(root):
             raise ValueError("Unsafe backup file")
         name = f.relative_to(root).as_posix()
         if name != "manifest.json":
-            actual[name] = digest(f)
+            actual[name] = digest(f, LIMIT)
     if actual != files:
         raise ValueError("Backup contents or checksums differ")
     noise = {"noise/server.key", "noise/server.pub", "noise/clients.txt", "noise/tuyaserver-noise"}

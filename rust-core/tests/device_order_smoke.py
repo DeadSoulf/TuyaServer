@@ -286,6 +286,13 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         reused,_=req("/api/v1/event-queue",qbody,fresh)
         assert reused["id"]==job["id"] and reused["reused"] is True
         req("/api/v1/event-queue",{**qbody,"button":2},fresh,400)
+        # Reusing a direct simulation UUID cannot create queued work, even
+        # across a Core restart; a queue UUID cannot create an extra audit.
+        req("/api/v1/event-queue",body,fresh,400)
+        req("/api/v1/scenario-preview/test",qbody,fresh,400)
+        with sqlite3.connect(db) as c:
+            assert c.execute("SELECT count(*) FROM scenario_tests").fetchone()[0]==1
+
         req("/api/v1/event-queue",qbody,viewer,403)
         req("/api/v1/event-queue",headers=viewer,status=403)
         req("/api/event-queue",headers=fresh,status=401)
@@ -293,7 +300,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-order-ci-") as tmp:
         assert queued["pending"]==1 and queued["items"][0]["id"]==job["id"]
         with sqlite3.connect(db) as c:
             assert c.execute("SELECT count(*) FROM event_work_queue").fetchone()[0]==1
-        print("EVENT QUEUE API PASS: durable insertion, duplicate, conflict, ACL")
+        print("EVENT QUEUE API PASS: durable insertion, duplicate, cross-mode key conflict, ACL")
         req("/api/v1/esphome/discover",{},fresh,403)
         req("/api/v1/esphome/discover",{},viewer,403)
         req("/api/v1/esphome/add",{"address":"192.0.2.100","port":6053,"key":""},fresh,403)

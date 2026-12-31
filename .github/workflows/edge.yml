@@ -31,9 +31,9 @@ jobs:
           go vet ./...
           go test -race ./...
           bash build.sh
-          python3 check.py dist/tuyaserver-edge-0.1.5-linux-amd64 --all
-          docker load -i dist/tuyaserver-edge-0.1.5-linux-amd64.tar.gz
-          test "$(docker run --rm --network none tuyaserver-edge:0.1.5 --version)" = 0.1.5
+          python3 check.py dist/tuyaserver-edge-0.1.6-linux-amd64 --all
+          docker load -i dist/tuyaserver-edge-0.1.6-linux-amd64.tar.gz
+          test "$(docker run --rm --network none tuyaserver-edge:0.1.6 --version)" = 0.1.6
       - name: Sign verified artifacts
         env:
           RELEASE_KEY: ${{ secrets.TUYASERVER_RELEASE_SIGNING_KEY }}
@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=edge-v0.1.5
+          tag=edge-v0.1.6
           if gh release view "$tag" >/dev/null 2>&1; then echo "Existing release retained"; exit 0; fi
-          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.5 · bounded local file reads" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Bounded regular-file reads for node state and Hub registry; retains mTLS and graceful checkpoint protections. Hardware acceptance pending."
+          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.6 · certificate lifecycle and retries" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Same-CA Hub leaf renewal, private expiry status and bounded identical-report retry on the existing mTLS endpoint. Node/CA rotation and RouterOS acceptance remain separate. Hardware acceptance pending."
           gh release edit "$tag" --draft=false --latest=false

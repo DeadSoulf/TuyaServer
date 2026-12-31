@@ -2,9 +2,9 @@ async function obsIntegrations(){loadModuleCatalog().catch(()=>{});const box=$('
 async function uiLoadEvents(){uiEvents=[];uiRenderEvents();uiEvents=await api('events');uiRenderEvents()}
 let edgeRequest=0;
 let edgeEpoch=0;
-async function edgeSearch(action){
+async function edgeSearch(action,target){
  if(!isAdmin())return;
- const who=activeUser,epoch=++edgeEpoch,root=$('edgeFound'),sel=$('edgeScope'),chosen=sel.value;
+ const who=activeUser,epoch=++edgeEpoch,root=$('edgeFound'),sel=$('edgeScope'),chosen=target??sel.value;
  const live=()=>epoch===edgeEpoch&&isAdmin()&&who===activeUser;
  root.replaceChildren();
  try{
@@ -63,26 +63,125 @@ async function edgeSearch(action){
 $('edgeFind').onclick=()=>edgeSearch('start');
 $('edgeSaved').onclick=()=>edgeSearch('saved');
 $('edgeScope').onchange=()=>{edgeEpoch++;$('edgeFound').replaceChildren()};
-async function refreshEdgeNodes(){
- const id=++edgeRequest,box=$('edgeRows'),note=$('edgeNote');
- $('edgePanel').hidden=!isAdmin();box.replaceChildren();note.textContent='';
- if(!isAdmin())return;
- note.textContent='Загрузка…';
- try{
-  const d=await api('edge/nodes');
-  if(id!==edgeRequest||!isAdmin())return;
-  if(d.state!=='ok'){note.textContent=({disabled:'Доступно в рабочем режиме.',missing:'Реестр ещё не создан.'})[d.state]||'Реестр недоступен.';return}
-  const labels={pending:'Ожидает первого отчёта',recent:'На связи',stale:'Нет отчёта более 3 минут',revoked:'Доступ отозван',clock:'Проверьте время сервера'};
-  note.textContent=[d.nodes.length?'Состояние по времени получения отчёта.':'Узлов для отображения нет.',d.skipped?'Пропущено записей: '+d.skipped+'.':'',d.truncated?'Показана только часть реестра.':''].filter(Boolean).join(' ');
-  for(const n of d.nodes){
-   const card=el('article',undefined,'tile');
-   card.append(el('h3',n.node),el('p','Локация: '+n.site),el('b',labels[n.status]||'Неизвестно'),
-    el('p','Последний отчёт: '+(n.seen?new Date(n.seen*1000).toLocaleString('ru-RU'):'—')),
-    el('p','Версия: '+(n.version||'—')),
-    el('p','Память агента: '+(n.memory_bytes==null?'—':(n.memory_bytes/1048576).toFixed(2)+' МиБ')),
-    el('p','Средняя нагрузка за минуту: '+(n.load_1m??'—')));
-   box.append(card)
+// The monitor is scoped to the current administrator and visible settings
+// page. It never sends discovery requests unless a person clicks a node action.
+let edgeMonitorOwner=null,edgeMonitorAbort=null,edgeMonitorBusy=false;
+let edgeMonitorRows=[],edgeMonitorBaseline=new Map(),edgeMonitorEvents=[];
+let edgeMonitorCheckedAt=0,edgeMonitorBaselineAt=0,edgeMonitorFresh=false,edgeMonitorRenderKey='';
+const edgeStatusLabels={pending:'Ожидает первого отчёта',recent:'На связи',stale:'Нет свежего отчёта',revoked:'Доступ отозван',clock:'Проверьте время сервера'};
+function edgeResetMonitor(){
+ edgeRequest++;edgeMonitorAbort?.abort();edgeMonitorAbort=null;edgeMonitorBusy=false;
+ edgeMonitorOwner=null;edgeMonitorRows=[];edgeMonitorBaseline=new Map();edgeMonitorEvents=[];
+ edgeMonitorCheckedAt=0;edgeMonitorBaselineAt=0;edgeMonitorFresh=false;edgeMonitorRenderKey='';
+ $('edgePanel').hidden=!isAdmin();$('edgeRows').replaceChildren();$('edgeNote').textContent='';
+ $('edgeMonitorEvents').replaceChildren();$('edgeRefresh').disabled=false;
+}
+function edgeMonitorVisible(){
+ return isAdmin()&&!$('panel').hidden&&!$('systemSettings').hidden&&!document.hidden
+}
+function edgeNormalizeSnapshot(d){
+ if(!Array.isArray(d.nodes)||d.nodes.length>128||!Number.isSafeInteger(d.checked_at)||d.checked_at<=0||
+  !Number.isSafeInteger(d.skipped)||d.skipped<0||typeof d.truncated!=='boolean')throw Error('Некорректный снимок');
+ const ids=new Set(),valid=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(v);
+ const rows=d.nodes.map(n=>{
+  if(!n||!valid(n.node)||!valid(n.site)||ids.has(n.node)||!Object.hasOwn(edgeStatusLabels,n.status)||
+    !Number.isSafeInteger(n.seen)||n.seen<0)throw Error('Некорректная запись узла');
+  ids.add(n.node);
+  return {node:n.node,site:n.site,status:n.status,seen:n.seen,version:typeof n.version==='string'?n.version.slice(0,64):null,
+   memory_bytes:Number.isSafeInteger(n.memory_bytes)&&n.memory_bytes>=0?n.memory_bytes:null,
+   load_1m:Number.isFinite(n.load_1m)&&n.load_1m>=0?n.load_1m:null}
+ });
+ return {rows,complete:d.skipped===0&&!d.truncated}
+}
+function edgeTrackSnapshot(rows,checkedAt){
+ // Reports that disappear or revert to pending/clock/revoked are not link
+ // losses or recoveries. A clock rollback or registration reset re-baselines.
+ const next=new Map(),changes=[];
+ for(const n of rows){
+  const old=edgeMonitorBaseline.get(n.node);next.set(n.node,n);
+  if(!old||checkedAt<edgeMonitorBaselineAt||old.site!==n.site||n.seen<old.seen)continue;
+  const loss=old.status==='recent'&&n.status==='stale';
+  const recovery=old.status==='stale'&&n.status==='recent'&&n.seen>old.seen;
+  if(loss||recovery)changes.push({node:n.node,site:n.site,checkedAt,loss});
+ }
+ edgeMonitorBaseline=next;edgeMonitorBaselineAt=checkedAt;
+ if(changes.length){
+  edgeMonitorEvents=[...changes,...edgeMonitorEvents].slice(0,20);
+  const box=$('edgeMonitorEvents');box.replaceChildren();
+  for(const e of edgeMonitorEvents)box.append(el('p',formatStamp(e.checkedAt)+' · '+e.site+' / '+e.node+' — '+(e.loss?'Потеря свежих отчётов':'Свежие отчёты восстановились')));
+ }
+}
+async function edgeOpenNode(node,action,who){
+ if(who!==activeUser||!isAdmin()||!edgeMonitorFresh||!edgeMonitorRows.some(n=>n.node===node&&
+  n.status!=='revoked'&&(action==='saved'||n.status==='recent')))return;
+ await page('discovery',action,node)
+}
+function edgeRenderMonitor(){
+ const key=JSON.stringify([edgeMonitorRows,edgeMonitorFresh]);
+ if(key===edgeMonitorRenderKey)return;
+ edgeMonitorRenderKey=key;
+ const box=$('edgeRows'),who=activeUser;box.replaceChildren();
+ for(const n of edgeMonitorRows){
+  const card=el('article',undefined,'tile');
+  card.append(el('h3',n.node),el('p','Локация: '+n.site),el('b',(edgeMonitorFresh?'':'Последний статус: ')+edgeStatusLabels[n.status]),
+   el('p','Последний отчёт: '+(n.seen?formatStamp(n.seen):'—')),
+   el('p','Версия: '+(n.version||'—')),
+   el('p','Память агента: '+(n.memory_bytes==null?'—':(n.memory_bytes/1048576).toFixed(2)+' МиБ')),
+   el('p','Средняя нагрузка за минуту: '+(n.load_1m??'—')));
+  if(n.status!=='revoked'){
+   const actions=el('div',undefined,'dialog-actions');
+   for(const [action,label] of [['saved','Сохранённые устройства'],['start','Найти устройства']]){
+    const b=el('button',label);b.type='button';b.disabled=!edgeMonitorFresh||(action==='start'&&n.status!=='recent');
+    b.onclick=()=>run(()=>edgeOpenNode(n.node,action,who));actions.append(b)
+   }
+   card.append(actions)
   }
- }catch{if(id===edgeRequest&&isAdmin())note.textContent='Не удалось получить состояние узлов.'}
+  box.append(card)
+ }
+}
+async function refreshEdgeNodes(){
+ if(!isAdmin()){edgeResetMonitor();return}
+ const who=activeUser;
+ if(edgeMonitorOwner!==who){edgeResetMonitor();edgeMonitorOwner=who}
+ $('edgePanel').hidden=false;
+ if(edgeMonitorBusy)return;
+ const id=++edgeRequest,note=$('edgeNote'),button=$('edgeRefresh'),abort=new AbortController();
+ const live=()=>id===edgeRequest&&isAdmin()&&who===activeUser;
+ edgeMonitorAbort=abort;edgeMonitorBusy=true;button.disabled=true;
+ const timeout=setTimeout(()=>abort.abort(),8000);
+ if(!edgeMonitorCheckedAt)note.textContent='Загрузка…';
+ if(!edgeMonitorEvents.length)$('edgeMonitorEvents').textContent='Переходов связи пока не замечено.';
+ let problem='';
+ try{
+  const r=await fetch('/api/edge/nodes',{cache:'no-store',signal:abort.signal});
+  if(!live())return;
+  if(r.status===401){edgeResetMonitor();showLogin();return}
+  if(r.status===403){edgeResetMonitor();$('edgePanel').hidden=true;return}
+  if(!r.ok)throw Error('Не удалось получить состояние узлов.');
+  const d=await r.json();
+  if(!live())return;
+  if(d.state!=='ok'){problem=({disabled:'Мониторинг доступен в рабочем режиме.',missing:'Реестр пока недоступен.'})[d.state]||'Реестр недоступен.'}
+  else{
+   const {rows,complete}=edgeNormalizeSnapshot(d);
+   if(complete){
+    edgeTrackSnapshot(rows,d.checked_at);edgeMonitorRows=rows;edgeMonitorCheckedAt=d.checked_at;edgeMonitorFresh=true;
+    const counts={recent:0,stale:0,pending:0,revoked:0,clock:0};
+    for(const n of rows)counts[n.status]++;
+    note.textContent='Проверено '+formatStamp(d.checked_at)+' · На связи: '+counts.recent+' · Нет свежего отчёта: '+counts.stale+
+     ' · Ожидают: '+counts.pending+' · Отозваны: '+counts.revoked+' · Ошибка времени: '+counts.clock+'.';
+    edgeRenderMonitor();return
+   }
+   // Never infer node disappearance or recovery from a partial registry.
+   problem='Неполный реестр.'+(d.skipped?' Пропущено записей: '+d.skipped+'.':'')+(d.truncated?' Достигнут лимит.':'');
+   if(!edgeMonitorCheckedAt)edgeMonitorRows=rows
+  }
+ }catch{if(live())problem='Не удалось получить состояние узлов.'}
+ finally{clearTimeout(timeout);if(id===edgeRequest){edgeMonitorAbort=null;edgeMonitorBusy=false;button.disabled=false}}
+ if(live()){
+  edgeMonitorFresh=false;note.textContent=problem+(edgeMonitorCheckedAt?' Последний подтверждённый снимок: '+formatStamp(edgeMonitorCheckedAt)+'.':'')+' Изменения связи не определяются.';
+  edgeRenderMonitor()
+ }
 }
 $('edgeRefresh').onclick=refreshEdgeNodes;
+setInterval(()=>{if(edgeMonitorVisible())void refreshEdgeNodes()},30000);
+document.addEventListener('visibilitychange',()=>{if(edgeMonitorVisible())void refreshEdgeNodes()});

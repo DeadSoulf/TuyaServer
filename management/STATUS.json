@@ -1,19 +1,143 @@
 {
-  "quality":{"base": "5b6c403", "rust_passed": 232, "ignored_lan": 1, "web_passed": 17, "unwrap_before": 49, "unwrap_after": 21, "deployed": true},
-  "edge_list":{"core":"1.1.77","android":"0.5.92","chromium":"passed","hardware_acceptance":"pending"},
-  "edge_identity":{"base":"5bb7b05","core_tests":"passed","chromium":"passed","phone_acceptance":"pending"},
-  "web_add":{"base":"7be51a0","chromium":"passed","api_parity":"passed","deployed":true},
-  "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
-  "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
-  "backup": {"format":2,"daily":"success","restore_rehearsal":"passed","files":47,"edge_saved_devices":9,"retained_verified_snapshots":1,"rollback_copies":1,"previous_core":"1.1.77","previous_edge":"0.1.2","snapshot_core_noise":"1.1.79","snapshot_edge":"0.1.4","isolated_cold_start":"passed_actual_47_file_backup_core_1.1.79_noise_1.1.79_edge_0.1.4_mtls_9_devices","full_disaster_restore":"pending_new_host","external_encrypted_export":"synthetic_verified_destination_unset","integrity_recheck":"47 hashes and rehearsal marker unchanged; transient empty SQLite sidecars removed and fresh snapshot verified"},
+  "quality": {
+    "base": "5b6c403",
+    "rust_passed": 232,
+    "ignored_lan": 1,
+    "web_passed": 17,
+    "unwrap_before": 49,
+    "unwrap_after": 21,
+    "deployed": true
+  },
+  "edge_list": {
+    "core": "1.1.77",
+    "android": "0.5.92",
+    "chromium": "passed",
+    "hardware_acceptance": "pending"
+  },
+  "edge_identity": {
+    "base": "5bb7b05",
+    "core_tests": "passed",
+    "chromium": "passed",
+    "phone_acceptance": "pending"
+  },
+  "web_add": {
+    "base": "7be51a0",
+    "chromium": "passed",
+    "api_parity": "passed",
+    "deployed": true
+  },
+  "plan_readings": {
+    "base": "3825963",
+    "web": "passed",
+    "api_parity": "passed",
+    "deployed": true,
+    "core_web_noise": "1.1.75",
+    "android_release": "0.5.90",
+    "phone_acceptance": "pending"
+  },
+  "plan_sync": {
+    "base": "eedcd40",
+    "api_test": "passed",
+    "web_test": "passed",
+    "android_source_test": "passed",
+    "deployed": true,
+    "core_web_noise": "1.1.75",
+    "android_release": "0.5.90",
+    "phone_acceptance": "pending"
+  },
+  "backup": {
+    "format": 2,
+    "daily": "success",
+    "restore_rehearsal": "passed",
+    "files": 47,
+    "edge_saved_devices": 9,
+    "retained_verified_snapshots": 1,
+    "rollback_copies": 1,
+    "previous_core": "1.1.77",
+    "previous_edge": "0.1.2",
+    "snapshot_core_noise": "1.1.79",
+    "snapshot_edge": "0.1.4",
+    "isolated_cold_start": "passed_actual_47_file_backup_core_1.1.79_noise_1.1.79_edge_0.1.4_mtls_9_devices",
+    "full_disaster_restore": "pending_new_host",
+    "external_encrypted_export": "synthetic_verified_destination_unset",
+    "integrity_recheck": "47 hashes and rehearsal marker unchanged; transient empty SQLite sidecars removed and fresh snapshot verified"
+  },
   "schema_version": 1,
-  "wave4_candidate": {"core_web_noise":"1.1.81","edge":"0.1.5","ci":"passed","native_run":52992185682,"release_commit":"c002108b210b2cf44959a1a1ff6367c5286f8c34","signature_verified":true,"stage_sha256":"91e3b8de02e2f04c7b87b6edda53b474452a581ef27d7f2dd1a06c93c24919aa","cold_restore":"passed_47_files_core_noise_edge_mtls_9_devices","installed":false,"scope":["TS-13","TS-14","TS-29","EDGE-02","EDGE-10","EDGE-12","EDGE-14"],"archive_fixture":"17_local_and_27_integration_assertions_pass","preferences_sqlite_model":"4_pass","edge_kernel_fixture":"pass"},
-  "wave3_candidate": {"core_web_noise":"1.1.80","edge":"0.1.5","ci":"passed","native_run":52991755153,"edge_run":52991755128,"installed":false,"scope":["TS-21","TS-30","TS-31","EDGE-10","EDGE-14"],"sql_wal_fixture":"3_pass","queue_sql_fixture":"9_faults_and_clean_pass","kernel_file_fixture":"4_pass"},
-  "active_soak": {"version":"1.1.79","started_at":"2026-12-31T13:58:08Z","interval_seconds":60,"samples_at_15_59_utc":122,"failed_samples":0,"cameras_receiving":6,"status":"running"},
+  "wave4_candidate": {
+    "core_web_noise": "1.1.81",
+    "edge": "0.1.5",
+    "ci": "passed",
+    "native_run": 52992185682,
+    "release_commit": "c002108b210b2cf44959a1a1ff6367c5286f8c34",
+    "signature_verified": true,
+    "stage_sha256": "91e3b8de02e2f04c7b87b6edda53b474452a581ef27d7f2dd1a06c93c24919aa",
+    "cold_restore": "passed_47_files_core_noise_edge_mtls_9_devices",
+    "installed": false,
+    "scope": [
+      "TS-13",
+      "TS-14",
+      "TS-29",
+      "EDGE-02",
+      "EDGE-10",
+      "EDGE-12",
+      "EDGE-14"
+    ],
+    "archive_fixture": "17_local_and_27_integration_assertions_pass",
+    "preferences_sqlite_model": "4_pass",
+    "edge_kernel_fixture": "pass"
+  },
+  "wave3_candidate": {
+    "core_web_noise": "1.1.80",
+    "edge": "0.1.5",
+    "ci": "passed",
+    "native_run": 52991755153,
+    "edge_run": 52991755128,
+    "installed": false,
+    "scope": [
+      "TS-21",
+      "TS-30",
+      "TS-31",
+      "EDGE-10",
+      "EDGE-14"
+    ],
+    "sql_wal_fixture": "3_pass",
+    "queue_sql_fixture": "9_faults_and_clean_pass",
+    "kernel_file_fixture": "4_pass"
+  },
+  "active_soak": {
+    "version": "1.1.79",
+    "started_at": "2026-12-31T13:58:08Z",
+    "interval_seconds": 60,
+    "samples_at_15_59_utc": 122,
+    "failed_samples": 0,
+    "cameras_receiving": 6,
+    "status": "running"
+  },
   "observed_date": "2026-12-31",
-  "candidate": {"core_web_noise":"1.1.79","edge":"0.1.4","ci":"passed","installed":true,"native_run":52970999791,"edge_run":52970999811,"release_commit":"a444d0836851e4cc70d4f75ccf89609c819cf0fb","prior_edge_release":"0.1.3_signed_ci_pass","prior_core":"1.1.78_ci_pass"},
+  "candidate": {
+    "core_web_noise": "1.1.79",
+    "edge": "0.1.4",
+    "ci": "passed",
+    "installed": true,
+    "native_run": 52970999791,
+    "edge_run": 52970999811,
+    "release_commit": "a444d0836851e4cc70d4f75ccf89609c819cf0fb",
+    "prior_edge_release": "0.1.3_signed_ci_pass",
+    "prior_core": "1.1.78_ci_pass"
+  },
   "source_base": "a444d0836851e4cc70d4f75ccf89609c819cf0fb",
-  "edge": {"release":"edge-v0.1.4","scope":"telemetry_and_dhcp_arp_inventory","signed_manifest_verified":true,"routeros_acceptance":"recent_report_verified_boot_pending","deployment":"private_hub_relay","hub_version":"0.1.4","agent_version":"0.1.2","saved_devices":9,"registered_nodes":1,"saved_inventory_verified":true},
+  "edge": {
+    "release": "edge-v0.1.4",
+    "scope": "telemetry_and_dhcp_arp_inventory",
+    "signed_manifest_verified": true,
+    "routeros_acceptance": "recent_report_verified_boot_pending",
+    "deployment": "private_hub_relay",
+    "hub_version": "0.1.4",
+    "agent_version": "0.1.2",
+    "saved_devices": 9,
+    "registered_nodes": 1,
+    "saved_inventory_verified": true
+  },
   "production": {
     "core": "1.1.79",
     "web": "1.1.79",
@@ -23,7 +147,14 @@
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "31.12 13:54 UTC: 1.1.77 full 24h service uptime, 0 warnings and restarts, 6/6 cameras positive FPS and archive at sample. At 13:55 1.1.79 installed; post-check PASS; continuous camera acceptance and 1.1.79 24h remain open.","installed_at":"2026-12-31T13:55:26Z","sqlite_schema":22,"sqlite_integrity":"ok","vault_verified_keys":10,"cameras_with_recent_recordings":6,"unauth_api":401,"untrusted_host":403
+    "soak": "31.12 13:54 UTC: 1.1.77 full 24h service uptime, 0 warnings and restarts, 6/6 cameras positive FPS and archive at sample. At 13:55 1.1.79 installed; post-check PASS; continuous camera acceptance and 1.1.79 24h remain open.",
+    "installed_at": "2026-12-31T13:55:26Z",
+    "sqlite_schema": 22,
+    "sqlite_integrity": "ok",
+    "vault_verified_keys": 10,
+    "cameras_with_recent_recordings": 6,
+    "unauth_api": 401,
+    "untrusted_host": 403
   },
   "android": {
     "published": "0.5.92",
@@ -107,5 +238,35 @@
     "ptz_hold": "driver_installed_capabilities_verified_motion_pending",
     "audio": "implemented_pending_device_checks",
     "adaptive_camera_ui": "implemented_pending_device_checks"
+  },
+  "wave5_candidate": {
+    "core_web_noise": "1.1.82",
+    "edge": "0.1.6",
+    "ci": "pending",
+    "installed": false,
+    "scope": [
+      "EDGE-02",
+      "EDGE-10",
+      "EDGE-04",
+      "EDGE-13",
+      "TS-21",
+      "TS-22",
+      "TS-23",
+      "TS-30",
+      "TS-31",
+      "TS-13",
+      "TS-14",
+      "TS-33",
+      "TS-34",
+      "TS-32"
+    ],
+    "web_js_files_passed": 16,
+    "sqlite_model_passed": 10,
+    "backup_fixtures": "pass",
+    "candidate_cold_restore": "pending",
+    "production_video_metadata": "6/6; 526 positive duration segments at 17:41 UTC",
+    "hardware_acceptance": "pending",
+    "chromium": "unavailable",
+    "backup_candidate_verify_real_snapshot": "47 files PASS, read-only under backup lock, no live changes"
   }
 }

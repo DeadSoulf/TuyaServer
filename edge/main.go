@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.1.5"
+const version = "0.1.6"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {
@@ -131,29 +131,70 @@ func (s *State) appendSample(start int64) {
 	}
 	s.Queue = append(s.Queue, Report{Node: s.Node, Site: s.Site, Version: version, Arch: runtime.GOARCH, Seq: s.Seq, Started: start, Time: time.Now().Unix(), Memory: m.Alloc, Load: load})
 }
+// Retry only a transient transport outage, or a gateway/service failure,
+// using the identical serialized report at the same authenticated endpoint.
+// Never retry certificate verification, authentication, conflict or redirect.
+func retryableReportError(err error) bool {
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
+func sendReport(ctx context.Context, cl *http.Client, endpoint string, b []byte) (http.Header, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/report", bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		r, err := cl.Do(req)
+		var retry bool
+		if err != nil {
+			retry = retryableReportError(err)
+			err = errors.New("connection or TLS failure")
+		} else {
+			r.Body.Close()
+			if r.StatusCode == http.StatusNoContent {
+				return r.Header, nil
+			}
+			retry = r.StatusCode == http.StatusBadGateway || r.StatusCode == http.StatusServiceUnavailable || r.StatusCode == http.StatusGatewayTimeout
+			err = fmt.Errorf("hub HTTP %d", r.StatusCode)
+		}
+		if !retry || attempt != 0 || ctx.Err() != nil {
+			return nil, err
+		}
+		// Discard old idle connections before re-dialing; OS routing may
+		// have recovered. This never selects an alternative endpoint.
+		cl.CloseIdleConnections()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return nil, errors.New("report retry exhausted")
+}
+
 func flush(ctx context.Context, cl *http.Client, endpoint string, s *State) error {
 	for len(s.Queue) > 0 {
 		b, e := json.Marshal(s.Queue[0])
 		if e != nil {
 			return e
 		}
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/report", bytes.NewReader(b))
+		h, e := sendReport(ctx, cl, endpoint, b)
 		if e != nil {
 			return e
 		}
-		req.Header.Set("Content-Type", "application/json")
-		r, e := cl.Do(req)
-		if e != nil {
-			return errors.New("connection or TLS failure")
-		}
-		r.Body.Close()
-		if r.StatusCode != 204 {
-			return fmt.Errorf("hub HTTP %d", r.StatusCode)
-		}
 		s.Queue = s.Queue[1:]
 		// Process only after the final telemetry ACK. Never hold up queued reports.
-		if len(s.Queue) == 0 && r.Header.Get(taskHeader) != "" {
-			return sendInventory(ctx, cl, endpoint, r.Header, "/inventory/devices.json")
+		if len(s.Queue) == 0 && h.Get(taskHeader) != "" {
+			return sendInventory(ctx, cl, endpoint, h, "/inventory/devices.json")
 		}
 	}
 	return nil
@@ -302,12 +343,16 @@ func cli(a []string) error {
 		return serve(a[1], a[2])
 	case len(a) == 2 && a[0] == "status":
 		return status(a[1])
+	case len(a) == 2 && a[0] == "cert-status":
+		return printCertificateStatus(a[1])
+	case len(a) == 2 && a[0] == "renew-hub-cert":
+		return renewHubCertificate(a[1])
 	case len(a) == 2 && (a[0] == "run" || a[0] == "once"):
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
 		return run(ctx, a[1], a[0] == "once")
 	}
-	return errors.New("usage: edge init DIR IP | enroll DIR NODE SITE https://IP:PORT | revoke DIR NODE | status DIR | serve DIR IP:PORT | run DIR | once DIR | --version")
+	return errors.New("usage: edge init DIR IP | enroll DIR NODE SITE https://IP:PORT | revoke DIR NODE | status DIR | cert-status DIR | renew-hub-cert DIR | serve DIR IP:PORT | run DIR | once DIR | --version")
 }
 func main() {
 	syscall.Umask(0077)

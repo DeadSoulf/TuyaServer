@@ -29,13 +29,23 @@ async fn authorize_for(app:Shared,h:HeaderMap,id:String,live:bool,mobile:bool)->
  tokio::task::spawn_blocking(move||{
   let _permit=permit;let db=Storage::open(&app.db).map_err(internal)?;
   if !app.production{return Err(denied())}
-  let u=if mobile{app.sessions.principal(db.connection(),&token(&h)?).map_err(internal)?.ok_or_else(unauthorized)?}else{principal(&app,db.connection(),&h)?.ok_or_else(unauth)?};
+  // Session, ACL and camera state must be read from the same SQLite snapshot.
+  // Otherwise a replaced account could be authorized with its old session
+  // and the new account's permissions. Validate again outside the snapshot.
+  let authenticate=|c:&Connection|->std::result::Result<crate::auth::PublicAccount,ApiError>{
+   if mobile{app.sessions.principal(c,&token(&h)?).map_err(internal)?.ok_or_else(unauthorized)}
+   else{principal(&app,c,&h)?.ok_or_else(unauth)}
+  };
   let c=db.connection();
-  if !super::cameras::view_allowed(c,&u,&id).map_err(internal)?{return Err(denied())}
-  let table:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0)).map_err(internal)?;
+  let tx=c.unchecked_transaction().map_err(internal)?;
+  let u=authenticate(&tx)?;
+  if !super::cameras::view_allowed(&tx,&u,&id).map_err(internal)?{return Err(denied())}
+  let table:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='camera_registry')",[],|r|r.get(0)).map_err(internal)?;
   if !table{return Err(ApiError(StatusCode::NOT_FOUND,"Камера не зарегистрирована"))}
-  let found:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND (?2=0 OR (enabled=1 AND archived=0)))",rusqlite::params![id,live],|r|r.get(0)).map_err(internal)?;
+  let found:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM camera_registry WHERE id=?1 AND (?2=0 OR (enabled=1 AND archived=0)))",rusqlite::params![id,live],|r|r.get(0)).map_err(internal)?;
   if !found{return Err(ApiError(StatusCode::NOT_FOUND,"Камера недоступна"))}
+  tx.commit().map_err(internal)?;
+  if authenticate(c)?!=u{return Err(if mobile{unauthorized()}else{unauth()})}
   Ok(())
  }).await.map_err(internal)?
 }
@@ -213,13 +223,24 @@ async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(St
  if status==StatusCode::PARTIAL_CONTENT{
   if !range.as_deref().zip(content_range.as_ref().and_then(|v|v.to_str().ok())).is_some_and(|(request,response)|matching_content_range(request,response,len)){return Err(unavailable())}
  }else if content_range.is_some(){return Err(unavailable())}
- authorize(app,h,id,false).await?;
+ authorize(app.clone(),h.clone(),id.clone(),false).await?;
  // Keep the semaphore permit for the entire HTTP response (including slow clients).
- let stream=futures_util::stream::unfold((r,permit,len),|(mut r,permit,left)|async move{
+ // Recheck on both sides of a potentially slow upstream read; the client may
+ // also pause consumption of the body between two chunks.
+ let stream=futures_util::stream::unfold((r,permit,len,app,h,id,Instant::now()),|(mut r,permit,left,app,h,id,mut checked)|async move{
   if left==0{return None}
-  match r.chunk().await{
-   Ok(Some(b)) if b.len() as u64<=left=>{let remain=left-b.len() as u64;Some((Ok::<_,std::io::Error>(b),(r,permit,remain)))},
-   _=>Some((Err(std::io::Error::other("recording interrupted")),(r,permit,0)))
+  if checked.elapsed()>=Duration::from_secs(15){
+   if authorize(app.clone(),h.clone(),id.clone(),false).await.is_err(){return Some((Err(std::io::Error::other("recording authorization ended")),(r,permit,0,app,h,id,checked)))}
+   checked=Instant::now();
+  }
+  let chunk=r.chunk().await;
+  if checked.elapsed()>=Duration::from_secs(15){
+   if authorize(app.clone(),h.clone(),id.clone(),false).await.is_err(){return Some((Err(std::io::Error::other("recording authorization ended")),(r,permit,0,app,h,id,checked)))}
+   checked=Instant::now();
+  }
+  match chunk{
+   Ok(Some(b)) if b.len() as u64<=left=>{let remain=left-b.len() as u64;Some((Ok::<_,std::io::Error>(b),(r,permit,remain,app,h,id,checked)))},
+   _=>Some((Err(std::io::Error::other("recording interrupted")),(r,permit,0,app,h,id,checked)))
   }
  });
  let mut out=Response::builder().status(status).header(header::CONTENT_TYPE,"video/mp4").header(header::CONTENT_LENGTH,len).header(header::ACCEPT_RANGES,"bytes");
@@ -314,10 +335,16 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
  let codecs=live_codecs(hevc);
  let request=json!({"type":"mse","value":codecs}).to_string();
  if !matches!(timeout(Duration::from_secs(5),upstream.send(UpMessage::Text(request.into()))).await,Ok(Ok(()))){return}
+ // The upstream handshake may have taken several seconds. A revoked
+ // browser session must not receive the first frame before the next tick.
+ if authorize(app.clone(),h.clone(),id.clone(),true).await.is_err(){
+  let _=timeout(Duration::from_secs(1),upstream.close(None)).await;return
+ }
  let deadline=Instant::now()+Duration::from_secs(300);
  let mut check=tokio::time::interval(Duration::from_secs(15));check.tick().await;
  // Control frames cannot keep a stalled video subscription open forever.
  let mut media_deadline=Instant::now()+Duration::from_secs(12);
+ let mut first_media=true;
  loop{
   tokio::select!{
    _=tokio::time::sleep_until(deadline)=>break,
@@ -325,7 +352,12 @@ async fn live_socket(mut socket:WebSocket,app:Shared,h:HeaderMap,id:String,sourc
    _=check.tick()=>{if authorize(app.clone(),h.clone(),id.clone(),true).await.is_err(){break}},
    msg=socket.recv()=>match msg{Some(Ok(Message::Ping(b)))=>{if !send(&mut socket,Message::Pong(b)).await{break}},Some(Ok(Message::Pong(_)))=>{},_=>break},
    msg=upstream.next()=>match msg{
-    Some(Ok(UpMessage::Binary(b)))=>{if b.is_empty()||b.len()>4*1024*1024||!send(&mut socket,Message::Binary(b)).await{break}
+    Some(Ok(UpMessage::Binary(b)))=>{
+     if first_media{
+      if authorize(app.clone(),h.clone(),id.clone(),true).await.is_err(){break}
+      first_media=false;
+     }
+     if b.is_empty()||b.len()>4*1024*1024||!send(&mut socket,Message::Binary(b)).await{break}
      media_deadline=Instant::now()+Duration::from_secs(12);},
     Some(Ok(UpMessage::Text(t)))=>{
      if t.len()>1024{break}

@@ -83,6 +83,9 @@ def main():
                 out.flush()
                 os.fsync(out.fileno())
             backup.verify_files(a.backup)
+            # Verify the completed private file before publication. Once linked
+            # it temporarily has two names, which backup digest rejects.
+            checksum = backup.digest(Path(temp))
             # Atomic no-overwrite publication on the same filesystem.
             os.link(temp,a.output,follow_symlinks=False)
             parent_fd = os.open(a.output.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -91,7 +94,7 @@ def main():
             finally:
                 os.close(parent_fd)
 
-            print("Encrypted archive SHA256:",backup.digest(a.output))
+            print("Encrypted archive SHA256:",checksum)
         finally:
             os.unlink(temp)
 

@@ -29,7 +29,7 @@ function applyAccess(){
  if(!isAdmin()){edgeListEpoch++;edgeList=[];$('edgeInfo').close();$('edgeInfoBody').replaceChildren();if($('deviceTransport').value==='edge')$('deviceTransport').value='all';$('deviceCards').replaceChildren();$('deviceRows').replaceChildren()}
  if(!isAdmin()){edgeEpoch++;$('edgeFound').replaceChildren();$('edgeScope').replaceChildren()}
  if(!isAdmin()){$('scanRows').replaceChildren();$('esphomeRows').replaceChildren()}
- if(!isAdmin()){$('edgePanel').hidden=true;$('edgeRows').replaceChildren();$('edgeNote').textContent='';}
+ if(!isAdmin())edgeResetMonitor();
  $('obsBulkOpen').hidden=!canOperate();if(!isAdmin()){$('overviewPlanMount').hidden=true;$('sitemap').hidden=true;}
  $('obsSessionManagement').hidden=!isAdmin();$('frigatePanel').hidden=!activeUser;$('videoTabsettings').hidden=!isAdmin();$('frigateRefresh').hidden=!isAdmin();$('videoStorage').hidden=!isAdmin();if(!isAdmin()&&videoTab==='settings')videoMode('live');if(!isAdmin()){stopLive();stopArchive();cameraDiscoveryView=null;$('onvifDevices').replaceChildren();$('onvifStatus').textContent='';$('cameraRegistry').replaceChildren();$('cameraManagerStatus').textContent='';if($('cameraEditDialog').open)$('cameraEditDialog').close();}
  $('accountInfo').hidden=!activeUser;$('accountInfo').textContent=activeUser?activeUser.username+' · '+roleName(activeUser.role,activeUser.owner):'';

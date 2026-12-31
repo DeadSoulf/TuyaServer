@@ -52,6 +52,29 @@ with tempfile.TemporaryDirectory() as t:
         write(snap/"manifest.json",{"format":2,"edge":True,"files":files})
         return len(files)
     n=manifest(); assert backup.verify_files(snap)==n
+    # The verifier must reject malformed manifests and special files without
+    # blocking or changing the valid original snapshot.
+    badmanifest=snap/"manifest.json";original=badmanifest.read_bytes()
+    for bad in (b"[]", b'{"format":2,"files":null}', b'{"format":2,"files":[]}',
+                b'{"format":1,"format":2,"files":{}}'):
+        badmanifest.write_bytes(bad)
+        fail(lambda:backup.verify_files(snap))
+    badmanifest.write_bytes(original)
+    assert backup.verify_files(snap)==n
+    extra=snap/"unexpected"
+    os.mkfifo(extra,0o600)
+    fail(lambda:backup.digest(extra));fail(lambda:backup.verify_files(snap))
+    extra.unlink()
+    extra.symlink_to(badmanifest)
+    fail(lambda:backup.digest(extra));fail(lambda:backup.verify_files(snap))
+    extra.unlink()
+    os.link(badmanifest,extra)
+    fail(lambda:backup.digest(badmanifest));fail(lambda:backup.verify_files(snap))
+    extra.unlink()
+    badmanifest.chmod(0o644)
+    fail(lambda:backup.verify_files(snap))
+    badmanifest.chmod(0o600)
+    assert backup.verify_files(snap)==n
     restore=p/"restore";backup.copy_tree(snap,restore)
     assert backup.verify_files(restore)==n and backup.check_edge(restore)==(1,1,1)
     bad={**row,"Fingerprint":[0]*32};write(restore/"edge/registry/node.json",bad)

@@ -73,6 +73,19 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         p.terminate()
         p.wait(timeout=5)
+    # Renew only the server certificate while the fixture Hub is stopped.
+    # Existing clients and revoked registrations must remain unchanged.
+    old_rows = rows()
+    old_hub = json.loads((hub/'hub.json').read_text())
+    before = json.loads(call('cert-status', hub))
+    assert {n['Node']: n['Revoked'] for n in before['Nodes']} == {'n1': True, 'n2': False, 'n3': False}
+    call('renew-hub-cert', hub)
+    new_hub = json.loads((hub/'hub.json').read_text())
+    after = json.loads(call('cert-status', hub))
+    assert new_hub['CA'] == old_hub['CA'] and new_hub['Host'] == old_hub['Host']
+    assert new_hub['Cert'] != old_hub['Cert'] and new_hub['Key'] != old_hub['Key']
+    assert before['CA'] == after['CA'] and before['Nodes'] == after['Nodes']
+    assert old_rows == rows()
     p = start()
     try:
         call('once', root/'n1', ok=False)
@@ -85,4 +98,4 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         p.terminate()
         p.wait(timeout=5)
-print('PASS: three nodes, two sites, outage, replay, isolation, revocation, restart')
+print('PASS: three nodes, two sites, outage, replay, isolation, revocation, same-CA server renewal, restart')

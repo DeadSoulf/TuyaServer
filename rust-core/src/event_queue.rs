@@ -19,6 +19,12 @@ const MAX_AGE_SECONDS:i64=300;
 fn exists(c:&Connection)->Result<bool>{
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='event_work_queue' AND type='table')",[],|r|r.get(0))?)
 }
+/// Direct simulation and queued simulation have distinct response contracts,
+/// but a client request id must never create work in both paths.
+pub(crate) fn has_request(c:&Connection,key:&str)->Result<bool>{
+    if !exists(c)?{return Ok(false)}
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE request_id=?1)",[key],|r|r.get(0))?)
+}
 fn ensure(c:&Connection)->Result<()>{
     c.execute_batch("CREATE TABLE IF NOT EXISTS event_work_queue(
       id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE,
@@ -39,6 +45,9 @@ pub(crate) fn enqueue(c:&Connection,r:Request,now:i64)->Result<Value>{
     if let Some((id,scenario,button,event,state))=c.query_row("SELECT id,scenario_id,button,event,state FROM event_work_queue WHERE request_id=?1",[&r.request_id],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?,row.get::<_,i64>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?))).optional()?{
         if (scenario,button,event.as_str())!=(r.scenario_id,r.button as i64,r.event.as_str()){bail!("queue request conflict")}
         return Ok(json!({"id":id,"state":state,"reused":true,"commands_sent":0}))
+    }
+    if crate::automation::has_simulation_request(c,&r.request_id)?{
+        bail!("request id already used by direct simulation")
     }
     // Do not silently recycle idempotency keys. Capacity failure is explicit.
     if c.query_row("SELECT count(*) FROM event_work_queue",[],|row|row.get::<_,i64>(0))?>=MAX_LEDGER{bail!("queue ledger full")}
@@ -257,6 +266,41 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
         let mut c=Connection::open(&path).unwrap();assert_eq!(drain(&mut c,103).unwrap(),0);
         assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         assert_eq!(enqueue(&c,request(1),104).unwrap()["state"],"done");
+        drop(c);std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn direct_and_queued_requests_cannot_replay_each_other_after_restart(){
+        let dir=std::env::temp_dir().join(format!("tuya-queue-namespace-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
+        std::fs::create_dir(&dir).unwrap();let path=dir.join("queue.sqlite");
+        let mut c=Connection::open(&path).unwrap();fixture(&c);
+        let direct=request(1);let queued=request(2);
+        {
+            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            let result=crate::automation::simulate_once(&tx,1,1,"click",100,Some(&direct.request_id)).unwrap();
+            assert_eq!(result["commands_sent"],0);
+            tx.commit().unwrap();
+        }
+        {
+            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            assert_eq!(enqueue(&tx,request(1),101).unwrap_err().to_string(),"request id already used by direct simulation");
+            tx.rollback().unwrap();
+        }
+        {
+            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            enqueue(&tx,request(2),101).unwrap();tx.commit().unwrap();
+        }
+        drop(c);let mut c=Connection::open(&path).unwrap();
+        for now in [102,104] {
+            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            assert_eq!(crate::automation::simulate_once(&tx,1,1,"click",now,Some(&queued.request_id)).unwrap_err().to_string(),"request id already used by queued simulation");
+            tx.rollback().unwrap();
+            if now==102{assert_eq!(drain(&mut c,103).unwrap(),1);}
+        }
+        assert_eq!(drain(&mut c,105).unwrap(),0);
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        let replay=crate::automation::simulate_once(&c,1,1,"click",105,Some(&direct.request_id)).unwrap();
+        assert_eq!(replay["commands_sent"],0);
+        assert_eq!(enqueue(&c,request(2),105).unwrap()["state"],"done");
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),2);
         drop(c);std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn queue_is_durable_idempotent_and_rejects_stale_work(){

@@ -101,6 +101,12 @@ pub fn ingest_checked(
 ) -> Result<Receipt> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !allowed(&tx, e)? { bail!("event source denied"); }
+    // Replays are still authenticated, but must not depend on a later rule
+    // edit or catalog failure. No new plan is evaluated for accepted work.
+    if let Some(receipt) = prior_receipt(&tx, e, now)? {
+        tx.commit()?;
+        return Ok(receipt);
+    }
     let snapshot = evaluate(e, rules)?;
     let receipt = accept_in(&tx, e, &snapshot, now)?;
     tx.commit()?;
@@ -117,7 +123,7 @@ pub fn accept(c: &mut Connection, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -
     Ok(receipt)
 }
 
-fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -> Result<Receipt> {
+fn prior_receipt(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, now: i64) -> Result<Option<Receipt>> {
     if !opaque(e.source) || !opaque(e.stable_id) || !opaque(e.device)
         || !(1..=3).contains(&e.button) || !matches!(e.kind,"click"|"double_click"|"long_press")
         || e.received < 0 || now < 0 || e.received > now {
@@ -128,8 +134,15 @@ fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], 
         params![e.source,e.stable_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     if let Some((id,device,button,kind)) = old {
         if device != e.device || button != e.button || kind != e.kind { bail!("event identity conflict"); }
-        return Ok(Receipt{event_id:id,reused:true});
+        return Ok(Some(Receipt{event_id:id,reused:true}));
     }
+    Ok(None)
+}
+
+fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], now: i64) -> Result<Receipt> {
+    if let Some(receipt) = prior_receipt(tx, e, now)? { return Ok(receipt); }
+    let sync:i64=tx.query_row("PRAGMA synchronous",[],|r|r.get(0))?;
+    if sync<2 { bail!("durable intake required"); }
     if now.saturating_sub(e.received)>MAX_AGE || plans.len()>100 { bail!("stale event or too many commands"); }
     let mut keys = std::collections::BTreeSet::new();
     for p in plans {
@@ -156,6 +169,21 @@ fn accept_in(tx: &rusqlite::Transaction<'_>, e: &Event<'_>, plans: &[Plan<'_>], 
     for p in plans {
         if tx.execute("INSERT INTO automation_command_v1(event_id,rule_id,revision,target,action,state,changed) VALUES(?1,?2,?3,?4,?5,'prepared',?6)",
             params![id,p.rule_id,p.revision,p.target,p.action,now])? != 1 { bail!("command not persisted"); }
+    }
+    // A successful row count is not a durable acknowledgement if the
+    // stored identity or any command differs from the frozen input.
+    let recorded:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_ingress_v1
+        WHERE id=?1 AND source=?2 AND stable_id=?3 AND device=?4 AND button=?5 AND kind=?6 AND received=?7)",
+        params![id,e.source,e.stable_id,e.device,e.button,e.kind,e.received],|r|r.get(0))?;
+    let command_count:i64=tx.query_row("SELECT count(*) FROM automation_command_v1 WHERE event_id=?1",[id],|r|r.get(0))?;
+    if !recorded || command_count!=plans.len() as i64 { bail!("intake did not persist"); }
+    // Order is part of the dependency contract: claim checks earlier IDs.
+    let mut q=tx.prepare("SELECT rule_id,revision,target,action,state,changed FROM automation_command_v1 WHERE event_id=?1 ORDER BY id")?;
+    let rows=q.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?;
+    for (row,p) in rows.zip(plans) {
+        let (rule_id,revision,target,action,state,changed)=row?;
+        if (rule_id,revision,target.as_str(),action.as_str(),state.as_str(),changed)
+            !=(p.rule_id,p.revision,p.target,p.action,"prepared",now) { bail!("command plan did not persist"); }
     }
     Ok(Receipt{event_id:id,reused:false})
 }
@@ -344,6 +372,46 @@ mod tests {
         assert!(accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:b")],101).is_err());
         assert_eq!(count(&c,"automation_ingress_v1"),0);assert_eq!(count(&c,"automation_command_v1"),0);
         assert!(accept(&mut c,&event("fixture","1"),&[plan("relay:a"),plan("relay:a")],101).is_err());
+    }
+    #[test]
+    fn altered_intake_or_non_durable_journal_never_acknowledges() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        let e=event("fixture","integrity");let plans=[plan("relay:a"),plan("relay:b")];
+        c.execute_batch("PRAGMA synchronous=NORMAL").unwrap();
+        assert!(accept(&mut c,&e,&plans,100).is_err());
+        c.execute_batch("PRAGMA synchronous=FULL").unwrap();
+        for trigger in [
+            "CREATE TRIGGER bad AFTER INSERT ON automation_ingress_v1 BEGIN UPDATE automation_ingress_v1 SET stable_id='changed' WHERE id=NEW.id; END",
+            "CREATE TRIGGER bad AFTER INSERT ON automation_ingress_v1 BEGIN DELETE FROM automation_ingress_v1 WHERE id=NEW.id; END",
+            "CREATE TRIGGER bad AFTER INSERT ON automation_command_v1 WHEN NEW.target='relay:b' BEGIN UPDATE automation_command_v1 SET action='off' WHERE event_id=NEW.event_id AND target='relay:a'; END",
+            "CREATE TRIGGER bad AFTER INSERT ON automation_command_v1 WHEN NEW.target='relay:b' BEGIN DELETE FROM automation_command_v1 WHERE event_id=NEW.event_id AND target='relay:a'; END",
+            "CREATE TRIGGER bad AFTER INSERT ON automation_command_v1 WHEN NEW.target='relay:b' BEGIN UPDATE automation_command_v1 SET state='confirmed' WHERE id=NEW.id; END",
+        ] {
+            c.execute_batch(trigger).unwrap();
+            assert!(accept(&mut c,&e,&plans,100).is_err());
+            assert_eq!(count(&c,"automation_ingress_v1"),0);
+            assert_eq!(count(&c,"automation_command_v1"),0);
+            c.execute_batch("DROP TRIGGER bad").unwrap();
+        }
+        assert_eq!(accept(&mut c,&e,&plans,101).unwrap(),Receipt{event_id:1,reused:false});
+        assert_eq!(accept(&mut c,&e,&plans,102).unwrap(),Receipt{event_id:1,reused:true});
+        assert_eq!(count(&c,"automation_command_v1"),2);
+    }
+    #[test]
+    fn authenticated_replay_uses_accepted_snapshot_even_if_current_rules_invalid() {
+        let mut c=Connection::open_in_memory().unwrap();init_fixture(&mut c).unwrap();
+        let e=event("fixture","replay");
+        let actions=[("relay:a","toggle")];
+        let rule=|id|Rule{id,revision:1,source:"fixture",device:"hub/button",button:1,kind:"click",enabled:true,actions:&actions};
+        let first=ingest_checked(&mut c,&e,100,|_,_|Ok(true),&[rule(1)]).unwrap();
+        let invalid=[rule(1),rule(1)];
+        assert!(ingest_checked(&mut c,&e,101,|_,_|Ok(false),&invalid).is_err());
+        let replay=ingest_checked(&mut c,&e,101,|_,_|Ok(true),&invalid).unwrap();
+        assert_eq!(replay,Receipt{event_id:first.event_id,reused:true});
+        assert_eq!(count(&c,"automation_command_v1"),1);
+        let different=event("fixture","new");
+        assert!(ingest_checked(&mut c,&different,101,|_,_|Ok(true),&invalid).is_err());
+        assert_eq!(count(&c,"automation_ingress_v1"),1);
     }
     #[test]
     fn durable_claim_and_ambiguous_result_never_replayed() {
