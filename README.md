@@ -4,8 +4,8 @@
 
 - [Core/Web/Noise 1.1.77](https://github.com/DeadSoulf/TuyaServer/releases/tag/v1.1.77) — подписанные Linux x86_64/ARM64, рабочая установка проверена.
 - [Android 0.5.92](https://github.com/DeadSoulf/TuyaServer/releases/tag/android-v0.5.92) — опубликован; владелец сообщил, что проверил Android и пока не нашёл ошибок (точный номер установленного APK не указан).
-- [Edge Lite 0.1.2](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.2) — Hub и удалённый узел, телеметрия и поиск DHCP/ARP, общий реестр администратора; управление и видеотранспорт через Edge ещё не приняты.
-- Кандидаты Core/Web/Noise **1.1.79** и Edge **0.1.4** включают в себя исправления 1.1.78/0.1.3, плюс симуляцию, диагностику Frigate и штатный checkpoint очереди Edge. [Edge 0.1.3](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.3) подписан и опубликован; установка и остальные CI отдельно.
+- [Edge Lite 0.1.4](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.4) — Hub 0.1.4 установлен, удалённый агент 0.1.2 подтверждён свежим mTLS-отчётом, телеметрия и поиск DHCP/ARP, общий реестр администратора; управление и видеотранспорт через Edge ещё не приняты.
+- Core/Web/Noise **1.1.78** подписан и опубликован, кандидат **1.1.79** находится в CI. Edge **0.1.4** подписан, проверен и установлен на Hub. Изменения очереди агента остаются в выпуске до приёмки на RouterOS; production Core/Web/Noise пока 1.1.77.
 - [Резервное копирование](docs/FULL_BACKUP_USER.md): формат 2 включает Edge Hub, mTLS и сохранённый реестр, один проверенный ежедневный снимок и отдельную предыдущую версию для отката. Реальный изолированный запуск восстановленных Core, Noise и Edge пройден; перенос на другой хост не проверен.
 - [Актуальные открытые задачи](management/TASKS.json), [состояние](management/STATUS.json), [журнал изменений](CHANGELOG.md).
 
