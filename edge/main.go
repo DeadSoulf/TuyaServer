@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -23,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.1.4"
+const version = "0.1.5"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {
@@ -69,6 +70,32 @@ func writeJSON(path string, v any) error {
 	defer d.Close()
 	return d.Sync()
 }
+// Read and validate the same descriptor; reject aliases, special files and
+// oversized local state without ever blocking on a FIFO or reading past the cap.
+// Agent mounts can have RouterOS-assigned permissions; Hub files must be private.
+func readBoundedRegular(path string, limit int64, private bool) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || (private && info.Mode().Perm()&0077 != 0) || info.Size() > limit {
+		return nil, errors.New("invalid local file or permissions")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, errors.New("local file exceeds size limit")
+	}
+	return b, nil
+}
+
 func transport(c Config) (*http.Client, error) {
 	u, e := url.Parse(c.Endpoint)
 	if e != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" || !validID(c.Node) || !validID(c.Site) {
@@ -172,7 +199,7 @@ func run(ctx context.Context, dir string, once bool) (retErr error) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("cannot lock node data directory: %w", err)
 	}
-	b, e := os.ReadFile(filepath.Join(dir, "node.json"))
+	b, e := readBoundedRegular(filepath.Join(dir, "node.json"), 65536, false)
 	if e != nil {
 		return e
 	}
@@ -187,7 +214,7 @@ func run(ctx context.Context, dir string, once bool) (retErr error) {
 	defer cl.CloseIdleConnections()
 	path := filepath.Join(dir, "state.json")
 	s := State{Node: c.Node, Site: c.Site}
-	if b, e = os.ReadFile(path); e == nil {
+	if b, e = readBoundedRegular(path, 256<<10, false); e == nil {
 		var saved State
 		if json.Unmarshal(b, &saved) != nil || saved.Node != c.Node || saved.Site != c.Site || len(saved.Queue) > 60 || saved.Seq < uint64(len(saved.Queue)) {
 			return errors.New("invalid state or node mismatch")

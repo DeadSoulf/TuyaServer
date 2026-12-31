@@ -105,7 +105,14 @@ impl Storage {
     /// not read at this stage. No physical commands, no network discovery.
     pub fn local_inventory(&mut self, authenticated_username: &str) -> Result<Vec<Device>> {
         let tx = self.db.transaction()?;
-        let policy = Policy::load(&tx, authenticated_username)?;
+        let out = Self::local_inventory_in(&tx, authenticated_username)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Caller must authenticate in this same read transaction.
+    pub(crate) fn local_inventory_in(tx: &Connection, authenticated_username: &str) -> Result<Vec<Device>> {
+        let policy = Policy::load(tx, authenticated_username)?;
         let mut out = Vec::new();
         {
             let mut q = tx.prepare("SELECT 'wifi:'||d.id,COALESCE(NULLIF(l.alias,''),d.name),COALESCE(l.location,''),CASE WHEN d.connection='online' THEN 1 WHEN d.connection='offline' THEN 0 ELSE NULL END,d.checked_at FROM devices d LEFT JOIN device_labels l ON l.source='wifi:'||d.id")?;
@@ -121,7 +128,6 @@ impl Storage {
                 if policy.can_view(&d.id) { out.push(d); }
             }
         }
-        tx.commit()?;
         out.sort_by(|a,b| a.id.cmp(&b.id));
         Ok(out)
     }

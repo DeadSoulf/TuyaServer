@@ -56,14 +56,7 @@ func withHubLock(dir string, fn func() error) error {
 }
 
 func readHubFile(path string, dst any) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
-		return errors.New("invalid hub file or permissions")
-	}
-	b, err := os.ReadFile(path)
+	b, err := readBoundedRegular(path, 65536, true)
 	if err != nil {
 		return err
 	}

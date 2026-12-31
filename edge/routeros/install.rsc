@@ -1,4 +1,4 @@
-# TuyaServer Edge 0.1.4, one pilot per router. Edit a local copy only.
+# TuyaServer Edge 0.1.5, one pilot per router. Edit a local copy only.
 # Verify signed release and upload archive + edge01-data/node.json first.
 # RouterOS import is not transactional. After a failed import inspect and use rollback.rsc.
 {
@@ -17,7 +17,7 @@
         :if ((172.31.250.0 in $prefix4) || (172.31.250.1 in $prefix4) || (172.31.250.2 in $prefix4) || (172.31.250.3 in $prefix4)) do={ :error "Edge subnet overlaps a route" }
     }
     :if ([:len [/file/find where name="flash"]] > 0) do={ :set baseDir "flash/" }
-    :local imagePath ($baseDir . "tuyaserver-edge-0.1.4-linux-arm64.tar.gz")
+    :local imagePath ($baseDir . "tuyaserver-edge-0.1.5-linux-arm64.tar.gz")
     :local dataPath ($baseDir . "edge01-data")
     :local rootPath ($baseDir . "edge01-root")
     :local nodePath ($dataPath . "/node.json")

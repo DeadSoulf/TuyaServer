@@ -325,31 +325,47 @@ async fn climate_history(
 ) -> ApiResult {
     read_history(app, headers, q, Domain::Climate).await
 }
+// Bind authentication and ACL projection to one SQLite snapshot. Recheck the
+// session after releasing that snapshot so a revoked/replaced account cannot
+// receive data gathered while its previous identity was still visible.
+fn inventory_snapshot(
+    app: &App,
+    db: &Storage,
+    token: &str,
+    read: impl FnOnce(&rusqlite::Connection, &crate::auth::PublicAccount) -> ApiResult,
+) -> ApiResult {
+    let tx = db.connection().unchecked_transaction().map_err(internal)?;
+    let user = app.sessions.principal(&tx, token).map_err(internal)?.ok_or_else(unauthorized)?;
+    let result = read(&tx, &user)?;
+    tx.commit().map_err(internal)?;
+    if !app.sessions.principal(db.connection(), token).map_err(internal)?.is_some_and(|current| current == user) {
+        return Err(unauthorized());
+    }
+    Ok(result)
+}
 async fn local_inventory(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
     let token = token(&headers)?;
-    work(app,move |app,db|{
-        let user=app.sessions.principal(db.connection(),&token).map_err(internal)?.ok_or_else(unauthorized)?;
-        Ok(Json(json!({"devices":db.local_inventory(&user.username).map_err(internal)?,"timezone":db.timezone().map_err(internal)?,"cloud_available":false,"migration_preview":true})))
+    work(app, move |app, db| {
+        inventory_snapshot(app, db, &token, |tx, user| {
+            Ok(Json(json!({"devices":Storage::local_inventory_in(tx, &user.username).map_err(internal)?,"timezone":db.timezone().map_err(internal)?,"cloud_available":false,"migration_preview":true})))
+        })
     }).await
 }
 async fn cloud_inventory(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
     let token = token(&headers)?;
     work(app, move |app, db| {
-        let user = app
-            .sessions
-            .principal(db.connection(), &token)
-            .map_err(internal)?
-            .ok_or_else(unauthorized)?;
-        let Some((key, path)) = &app.cloud else {
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Cloud cache not configured",
-            ));
-        };
-        let vault = crate::vault::Vault::open(key).map_err(internal)?;
-        Ok(Json(
-            crate::cloud_cache::inventory(db, &vault, path, &user.username).map_err(internal)?,
-        ))
+        inventory_snapshot(app, db, &token, |tx, user| {
+            let Some((key, path)) = &app.cloud else {
+                return Err(ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Cloud cache not configured",
+                ));
+            };
+            let vault = crate::vault::Vault::open(key).map_err(internal)?;
+            Ok(Json(
+                crate::cloud_cache::inventory_in(tx, &vault, path, &user.username).map_err(internal)?,
+            ))
+        })
     })
     .await
 }
@@ -978,6 +994,68 @@ mod tests {
             token(&headers),
             Err(ApiError(StatusCode::UNAUTHORIZED, _))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_snapshot_rejects_recreated_account_and_never_projects_new_role() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = std::env::temp_dir().join(format!(
+            "tuya-inventory-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&temp)?;
+        let dir = Fixture(temp);
+        let path = dir.0.join("fixture.sqlite");
+        let writer = rusqlite::Connection::open(&path)?;
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA user_version=22;
+             CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER,password TEXT,revision INTEGER);
+             CREATE TABLE family_access(username TEXT,source TEXT,level TEXT);
+             CREATE TABLE yandex_visible(cloud_id TEXT);
+             CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,connection TEXT,checked_at TEXT,category TEXT);
+             CREATE TABLE device_labels(source TEXT PRIMARY KEY,alias TEXT,location TEXT);
+             CREATE TABLE zigbee_nodes(gateway_id TEXT,cid TEXT,name TEXT,online INTEGER,read_at TEXT);
+             INSERT INTO devices VALUES('private','Private','online',NULL,'other');
+             INSERT INTO devices VALUES('allowed','Allowed','online',NULL,'other');
+             INSERT INTO family_access VALUES('member','wifi:allowed','view');"
+        )?;
+        writer.execute("INSERT INTO users VALUES('member','viewer',1,?1,1)", [crate::auth::hash_password("old-password")?])?;
+        let app = read_only_app();
+        let db = Storage::open(&path)?;
+        let LoginResult::Accepted(old) = app.sessions.login(db.connection(), "member", "old-password")? else {
+            anyhow::bail!("fixture login rejected");
+        };
+        let replacement = crate::auth::hash_password("new-password")?;
+        let result = inventory_snapshot(&app, &db, &old.access_token, |tx, user| {
+            // A committed replacement on another SQLite connection between
+            // session validation and policy projection used to expose its ACL.
+            writer.execute("DELETE FROM users WHERE username='member'", []).map_err(internal)?;
+            writer.execute("INSERT INTO users VALUES('member','admin',1,?1,1)", [&replacement]).map_err(internal)?;
+            let inventory = Storage::local_inventory_in(tx, &user.username).map_err(internal)?;
+            assert_eq!(inventory.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["wifi:allowed"]);
+            Ok(Json(json!({"devices": inventory})))
+        });
+        assert!(matches!(result, Err(ApiError(StatusCode::UNAUTHORIZED, _))));
+        let denied_again = inventory_snapshot(&app, &db, &old.access_token, |_, _| {
+            panic!("revoked session reached inventory")
+        });
+        assert!(matches!(denied_again, Err(ApiError(StatusCode::UNAUTHORIZED, _))));
+        let LoginResult::Accepted(new) = app.sessions.login(db.connection(), "member", "new-password")? else {
+            anyhow::bail!("replacement login rejected");
+        };
+        let result = inventory_snapshot(&app, &db, &new.access_token, |tx, user| {
+            let inventory = Storage::local_inventory_in(tx, &user.username).map_err(internal)?;
+            Ok(Json(json!({"devices": inventory})))
+        });
+        assert!(matches!(result, Ok(Json(ref value)) if value["devices"].as_array().is_some_and(|d|d.len()==2)));
         Ok(())
     }
 

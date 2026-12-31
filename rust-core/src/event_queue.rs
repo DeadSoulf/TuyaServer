@@ -45,21 +45,28 @@ pub(crate) fn enqueue(c:&Connection,r:Request,now:i64)->Result<Value>{
     if c.query_row("SELECT count(*) FROM event_work_queue WHERE state='pending'",[],|row|row.get::<_,i64>(0))?>=MAX_PENDING{bail!("pending queue full")}
     let snap=snapshot(c,r.scenario_id)?.ok_or_else(||anyhow::anyhow!("scenario missing"))?;
     // RAISE(IGNORE) leaves last_insert_rowid() pointing to unrelated work.
-    if c.execute("INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')",params![r.request_id,r.scenario_id,r.button as i64,r.event,snap,now])?!=1{
+    if c.execute("INSERT INTO event_work_queue(request_id,scenario_id,button,event,snapshot,created,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')",params![&r.request_id,r.scenario_id,r.button as i64,&r.event,&snap,now])?!=1{
         bail!("queue insertion was not recorded")
     }
-    Ok(json!({"id":c.last_insert_rowid(),"state":"pending","reused":false,"commands_sent":0}))
+    // An AFTER INSERT trigger may rewrite or erase the row even if one
+    // affected row was reported. The caller rolls back on a mismatch.
+    let id=c.last_insert_rowid();
+    let recorded:bool=c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND request_id=?2 AND scenario_id=?3 AND button=?4 AND event=?5 AND snapshot=?6 AND created=?7 AND state='pending' AND finished IS NULL AND result_json='{}')",
+        params![id,&r.request_id,r.scenario_id,r.button as i64,&r.event,&snap,now],|row|row.get(0))?;
+    if !recorded{bail!("queue insertion did not persist")}
+    Ok(json!({"id":id,"state":"pending","reused":false,"commands_sent":0}))
 }
 pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
     if !exists(c)?{return Ok(0)}
     let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let pending={
-        let mut q=tx.prepare("SELECT id,scenario_id,button,event,snapshot,created FROM event_work_queue WHERE state='pending' ORDER BY id LIMIT ?1")?;
-        let rows=q.query_map([MAX_BATCH],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut q=tx.prepare("SELECT id,scenario_id,button,event,snapshot,created,request_id FROM event_work_queue WHERE state='pending' ORDER BY id LIMIT ?1")?;
+        let rows=q.query_map([MAX_BATCH],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?,r.get::<_,String>(6)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
     let mut completions=Vec::with_capacity(pending.len());
-    for (id,scenario,button,event,snap,created) in &pending{
+    for (id,scenario,button,event,snap,created,_) in &pending{
         let mut audit_id=None;
         let (state,result)=if now<*created||now.saturating_sub(*created)>MAX_AGE_SECONDS{
             ("rejected",json!({"reason":"expired_or_clock_changed","commands_sent":0}))
@@ -89,14 +96,14 @@ pub(crate) fn drain(c:&mut Connection,now:i64)->Result<usize>{
         if tx.execute("UPDATE event_work_queue SET state=?2,finished=?3,result_json=?4 WHERE id=?1 AND state='pending'",params![id,state,now,result.to_string()])?!=1{
             bail!("queue completion was not recorded")
         }
-        completions.push((*id,*scenario,state,result.to_string(),audit_id));
+        completions.push((state,result.to_string(),audit_id));
     }
     // Later writes can change an earlier outcome or erase its audit row.
     // Recheck the exact result and audit identity before committing the batch.
-    for (id,scenario,state,result,audit_id) in completions{
+    for ((id,scenario,button,event,snap,created,key),(state,result,audit_id)) in pending.iter().zip(completions){
         let finished:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND scenario_id=?2 AND state=?3 AND finished=?4 AND result_json=?5)",
-            params![id,scenario,state,now,result],|r|r.get(0))?;
+            "SELECT EXISTS(SELECT 1 FROM event_work_queue WHERE id=?1 AND scenario_id=?2 AND state=?3 AND finished=?4 AND result_json=?5 AND button=?6 AND event=?7 AND snapshot=?8 AND created=?9 AND request_id=?10)",
+            params![id,scenario,state,now,&result,button,event,snap,created,key],|r|r.get(0))?;
         if !finished{bail!("queue completion did not persist")}
         if let Some(audit)=audit_id{
             let recorded:bool=tx.query_row(
@@ -176,6 +183,27 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
         c.execute_batch("DROP TRIGGER ignored").unwrap();
         assert_ne!(enqueue(&c,request(2),100).unwrap()["id"],first["id"]);
     }
+    #[test]fn rewritten_enqueue_cannot_commit_false_acknowledgement(){
+        let mut c=Connection::open_in_memory().unwrap();fixture(&c);ensure(&c).unwrap();
+        for trigger in [
+            "CREATE TRIGGER fault AFTER INSERT ON event_work_queue BEGIN DELETE FROM event_work_queue WHERE id=NEW.id; END",
+            "CREATE TRIGGER fault AFTER INSERT ON event_work_queue BEGIN UPDATE event_work_queue SET request_id='changed' WHERE id=NEW.id; END",
+            "CREATE TRIGGER fault AFTER INSERT ON event_work_queue BEGIN UPDATE event_work_queue SET state='done' WHERE id=NEW.id; END",
+            "CREATE TRIGGER fault AFTER INSERT ON event_work_queue BEGIN UPDATE event_work_queue SET snapshot='[]' WHERE id=NEW.id; END",
+        ]{
+            c.execute_batch(trigger).unwrap();
+            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            assert_eq!(enqueue(&tx,request(1),100).unwrap_err().to_string(),"queue insertion did not persist");
+            drop(tx);
+            assert_eq!(listing(&c).unwrap()["items"].as_array().unwrap().len(),0);
+            c.execute_batch("DROP TRIGGER fault").unwrap();
+        }
+        let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        let queued=enqueue(&tx,request(1),100).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(enqueue(&c,request(1),101).unwrap()["id"],queued["id"]);
+        assert_eq!(drain(&mut c,102).unwrap(),1);
+    }
     #[test]fn lost_audit_or_reopened_completion_cannot_commit_partial_work(){
         let mut c=Connection::open_in_memory().unwrap();fixture(&c);
         for n in 1..=2{enqueue(&c,request(n),100).unwrap();}
@@ -183,6 +211,11 @@ pub(crate) fn listing(c:&Connection)->Result<Value>{
             "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN DELETE FROM scenario_tests WHERE id=1; END",
             "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET state='rejected' WHERE id=1; END",
             "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET result_json='{}' WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET request_id='changed' WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET button=2 WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET event='long_press' WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET snapshot='[]' WHERE id=1; END",
+            "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.id=2 BEGIN UPDATE event_work_queue SET created=99 WHERE id=1; END",
             "CREATE TRIGGER fault BEFORE INSERT ON scenario_tests WHEN EXISTS(SELECT 1 FROM scenario_tests) BEGIN SELECT RAISE(IGNORE); END",
             "CREATE TRIGGER fault AFTER UPDATE OF state ON event_work_queue WHEN NEW.state='done' BEGIN UPDATE event_work_queue SET state='pending' WHERE id=NEW.id; END",
         ]{

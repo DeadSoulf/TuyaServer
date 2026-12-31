@@ -162,15 +162,11 @@ func pendingTask(dir, node string) (inventoryTask, bool) {
 		return q, false
 	}
 	path := filepath.Join(results, node+".json")
-	info, err := os.Lstat(path)
+	b, err := readBoundedRegular(path, maxInventory, true)
 	if os.IsNotExist(err) {
 		return q, true
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxInventory {
-		return q, false
-	}
 	var previous struct{ ID string }
-	b, err := os.ReadFile(path)
 	return q, err == nil && json.Unmarshal(b, &previous) == nil && previous.ID != q.ID
 }
 
