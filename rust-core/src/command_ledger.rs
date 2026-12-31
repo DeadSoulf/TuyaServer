@@ -193,6 +193,19 @@ pub fn claim_checked(
         WHERE id=?1 AND state='prepared'",params![id,now,state])?!=1 {
         bail!("claim not recorded");
     }
+    // A successful UPDATE can still be undone or modified by an AFTER trigger.
+    // Verify the exact authorized event and plan, not just the row count.
+    let persisted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1 a
+        JOIN automation_ingress_v1 e ON e.id=a.event_id
+        WHERE a.id=?1 AND a.state=?2 AND a.changed=?3
+        AND e.source=?4 AND e.stable_id=?5 AND e.device=?6 AND e.button=?7
+        AND e.kind=?8 AND e.received=?9
+        AND a.rule_id=?10 AND a.revision=?11 AND a.target=?12 AND a.action=?13
+        AND NOT EXISTS (SELECT 1 FROM automation_command_v1 x
+            WHERE x.event_id=a.event_id AND x.id<a.id AND x.state!='confirmed'))",
+        params![id,state,now,source,stable_id,device,button,kind,received,rule_id,revision,target,action],
+        |r|r.get(0))?;
+    if !persisted { bail!("claim did not persist"); }
     tx.commit()?;
     Ok(ok)
 }
@@ -217,6 +230,10 @@ pub fn finish(c: &mut Connection, id: i64, now: i64, outcome: Outcome) -> Result
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute("UPDATE automation_command_v1 SET state=?3,changed=?2 WHERE id=?1 AND state='dispatching' AND changed<=?2",params![id,now,state])? != 1 {
         bail!("command completion not recorded");
+    }
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1
+        WHERE id=?1 AND state=?2 AND changed=?3)",params![id,state,now],|r|r.get::<_,bool>(0))? {
+        bail!("command completion did not persist");
     }
     tx.commit()?;
     Ok(())
@@ -250,9 +267,21 @@ pub fn dispatch_once(
 pub fn recover_exclusive(c: &mut Connection, now: i64) -> Result<usize> {
     if now<0 {bail!("invalid clock");}
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let expected={
+        let mut q=tx.prepare("SELECT id,max(changed,?1) FROM automation_command_v1 WHERE state='dispatching'")?;
+        let rows=q.query_map([now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
     let n=tx.execute("UPDATE automation_command_v1 SET state='unknown',changed=max(changed,?1) WHERE state='dispatching'",[now])?;
-    // Refuse to report successful recovery if a trigger suppresses an update.
-    if tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1 WHERE state='dispatching')",[],|r|r.get::<_,bool>(0))? {bail!("incomplete recovery");}
+    // Checking only for remaining dispatching rows misses a trigger that
+    // rewrites interrupted commands back to prepared, allowing another send.
+    if n!=expected.len() || tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1 WHERE state='dispatching')",[],|r|r.get::<_,bool>(0))? {bail!("incomplete recovery");}
+    for (id,changed) in expected {
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM automation_command_v1
+            WHERE id=?1 AND state='unknown' AND changed=?2)",params![id,changed],|r|r.get::<_,bool>(0))? {
+            bail!("recovery did not persist");
+        }
+    }
     tx.commit()?;
     Ok(n)
 }
@@ -422,6 +451,47 @@ mod tests {
         assert_eq!(state(&c,3),"dispatching");
         assert_eq!(recover_exclusive(&mut c,103).unwrap(),1);
         assert!(dispatch_once(&mut c,3,104,|_,_,_|Ok(true),send,||105).unwrap().is_none());
+        assert_eq!(calls.get(),1);
+    }
+
+    #[test]
+    fn rewritten_claim_must_not_send() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        accept(&mut c,&event("fixture","rewritten"),&[plan("relay:a")],100).unwrap();
+        for rewrite in ["state='prepared'", "target='relay:b'"] {
+            c.execute_batch(&format!("CREATE TRIGGER rewrite AFTER UPDATE ON automation_command_v1
+                WHEN NEW.state='dispatching' BEGIN UPDATE automation_command_v1 SET {rewrite}
+                WHERE id=NEW.id; END")).unwrap();
+            assert!(dispatch_once(&mut c,1,101,|_,_,_|Ok(true),
+                |_|panic!("unrecorded authorized claim sent"),||102).is_err());
+            assert_eq!(state(&c,1),"prepared");
+            assert_eq!(c.query_row("SELECT target FROM automation_command_v1 WHERE id=1",[],|r|r.get::<_,String>(0)).unwrap(),"relay:a");
+            c.execute_batch("DROP TRIGGER rewrite").unwrap();
+        }
+        assert!(matches!(dispatch_once(&mut c,1,101,|_,_,_|Ok(true),
+            |_|Ok(Outcome::Confirmed),||102).unwrap(),Some(Outcome::Confirmed)));
+    }
+
+    #[test]
+    fn rewritten_finish_and_recovery_never_allow_retry() {
+        let mut c=Connection::open_in_memory().unwrap();
+        init_fixture(&mut c).unwrap();
+        accept(&mut c,&event("fixture","interrupted"),&[plan("relay:a")],100).unwrap();
+        c.execute_batch("CREATE TRIGGER rewrite AFTER UPDATE ON automation_command_v1
+            WHEN NEW.state IN ('confirmed','unknown') BEGIN UPDATE automation_command_v1
+            SET state='prepared' WHERE id=NEW.id; END").unwrap();
+        let calls=std::cell::Cell::new(0);
+        let send=|_:&Plan<'_>| {calls.set(calls.get()+1);Ok(Outcome::Confirmed)};
+        assert!(dispatch_once(&mut c,1,101,|_,_,_|Ok(true),send,||102).is_err());
+        assert_eq!(state(&c,1),"dispatching");
+        assert!(recover_exclusive(&mut c,103).is_err());
+        assert_eq!(state(&c,1),"dispatching");
+        assert!(dispatch_once(&mut c,1,104,|_,_,_|Ok(true),send,||105).unwrap().is_none());
+        c.execute_batch("DROP TRIGGER rewrite").unwrap();
+        assert_eq!(recover_exclusive(&mut c,106).unwrap(),1);
+        assert_eq!(state(&c,1),"unknown");
+        assert!(dispatch_once(&mut c,1,107,|_,_,_|Ok(true),send,||108).unwrap().is_none());
         assert_eq!(calls.get(),1);
     }
 

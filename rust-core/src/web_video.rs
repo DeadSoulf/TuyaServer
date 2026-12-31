@@ -68,6 +68,8 @@ async fn recordings_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->
  authorize_for(app.clone(),h.clone(),id.clone(),false,mobile).await?;let p=port()?;
  let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
  let check_id=id.clone();let result=tokio::task::spawn_blocking(move||->ApiResult{
+  // Retain the concurrency slot even if the requesting client disconnects.
+  let _permit=permit;
   let r=client()?.get(format!("http://127.0.0.1:{p}/api/{id}/recordings?after={}&before={}",q.after,q.before)).send().map_err(|_|unavailable())?;
   if !r.status().is_success(){return Err(unavailable())}
   let mut bytes=Vec::new();r.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
@@ -75,7 +77,7 @@ async fn recordings_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->
   let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
   timeline(&raw,&q).map(Json).ok_or_else(unavailable)
  }).await.map_err(internal)?;
- drop(permit);authorize_for(app,h,check_id,false,mobile).await?;result
+ authorize_for(app,h,check_id,false,mobile).await?;result
 }
 // Strict camera/window projection for Frigate object events. Motion intervals
 // remain in recordings(); absence of object events is not proof of no motion.
@@ -159,10 +161,34 @@ fn segment_path(id:&str,ts:i64)->Option<String>{
  let t=jiff::Timestamp::from_second(ts).ok()?;
  Some(format!("recordings/{}/{id}/{}.mp4",t.strftime("%Y-%m-%d/%H"),t.strftime("%M.%S")))
 }
-fn valid_range(s:&str)->bool{
- let Some((a,b))=s.strip_prefix("bytes=").and_then(|s|s.split_once('-'))else{return false};
- let val=|x:&str|x.is_empty()||x.len()<=12&&x.bytes().all(|b|b.is_ascii_digit())&&x.parse::<u64>().is_ok();
- (!a.is_empty()||!b.is_empty())&&val(a)&&val(b)&&(a.is_empty()||b.is_empty()||a.parse::<u64>().unwrap()<=b.parse::<u64>().unwrap())
+fn parse_range(s:&str)->Option<(Option<u64>,Option<u64>)>{
+ let (a,b)=s.strip_prefix("bytes=")?.split_once('-')?;
+ let num=|x:&str|->Option<Option<u64>>{
+  if x.is_empty(){return Some(None)}
+  if x.len()>12||!x.bytes().all(|b|b.is_ascii_digit()){return None}
+  Some(Some(x.parse().ok()?))
+ };
+ let (a,b)=(num(a)?,num(b)?);
+ match (a,b){(None,None)|(None,Some(0))=>None,(Some(a),Some(b)) if a>b=>None,_=>Some((a,b))}
+}
+fn valid_range(s:&str)->bool{parse_range(s).is_some()}
+// A mismatched upstream range corrupts the native/browser seek position.
+// Validate the single-range representation before streaming any bytes.
+fn matching_content_range(request:&str,response:&str,len:u64)->bool{
+ let Some((a,b))=parse_range(request)else{return false};
+ let Some((interval,total))=response.strip_prefix("bytes ").and_then(|s|s.split_once('/'))else{return false};
+ let Some((first,last))=interval.split_once('-')else{return false};
+ let number=|x:&str|->Option<u64>{if x.is_empty()||!x.bytes().all(|b|b.is_ascii_digit()){return None}x.parse().ok()};
+ let (Some(first),Some(last),Some(total))=(number(first),number(last),number(total))else{return false};
+ // len is bounded independently by the segment handler.
+ if total==0||first>last||last>=total||last-first+1!=len{return false}
+ let expected=match (a,b){
+  (Some(start),Some(end))=>(start,end.min(total-1)),
+  (Some(start),None)=>(start,total-1),
+  (None,Some(suffix))=>(total.saturating_sub(suffix),total-1),
+  (None,None)=>return false
+ };
+ (first,last)==expected
 }
 async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
  let path=segment_path(&id,ts).ok_or_else(invalid)?;
@@ -171,14 +197,16 @@ async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(St
  let permit=ARCHIVE.try_acquire().map_err(|_|busy())?;
  let _=rustls::crypto::ring::default_provider().install_default();
  let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(20)).build().map_err(|_|unavailable())?;
- let mut r=client.get(format!("http://127.0.0.1:{p}/{path}"));if let Some(range)=range{r=r.header(header::RANGE,range)}
+ let mut r=client.get(format!("http://127.0.0.1:{p}/{path}"));if let Some(range)=range.as_deref(){r=r.header(header::RANGE,range)}
  let r=r.send().await.map_err(|_|unavailable())?;let status=r.status();
  if status==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
  if status==StatusCode::RANGE_NOT_SATISFIABLE{return Err(ApiError(StatusCode::RANGE_NOT_SATISFIABLE,"Диапазон недоступен"))}
  if !matches!(status,StatusCode::OK|StatusCode::PARTIAL_CONTENT)||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
  let len=r.content_length().filter(|n|*n>0&&*n<=MAX_SEGMENT as u64).ok_or_else(unavailable)?;
- let range=r.headers().get(header::CONTENT_RANGE).cloned();
- if status==StatusCode::PARTIAL_CONTENT&&range.is_none(){return Err(unavailable())}
+ let content_range=r.headers().get(header::CONTENT_RANGE).cloned();
+ if status==StatusCode::PARTIAL_CONTENT{
+  if !range.as_deref().zip(content_range.as_ref().and_then(|v|v.to_str().ok())).is_some_and(|(request,response)|matching_content_range(request,response,len)){return Err(unavailable())}
+ }else if content_range.is_some(){return Err(unavailable())}
  authorize(app,h,id,false).await?;
  // Keep the semaphore permit for the entire HTTP response (including slow clients).
  let stream=futures_util::stream::unfold((r,permit,len),|(mut r,permit,left)|async move{
@@ -189,7 +217,7 @@ async fn segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(St
   }
  });
  let mut out=Response::builder().status(status).header(header::CONTENT_TYPE,"video/mp4").header(header::CONTENT_LENGTH,len).header(header::ACCEPT_RANGES,"bytes");
- if let Some(v)=range{out=out.header(header::CONTENT_RANGE,v)}
+ if let Some(v)=content_range{out=out.header(header::CONTENT_RANGE,v)}
  out.body(Body::from_stream(stream)).map_err(internal)
 }
 async fn mobile_segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxPath<(String,i64)>)->std::result::Result<Response,ApiError>{
@@ -450,7 +478,27 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",
   assert!(archive_mount(1,2,2,true,true));
   for (r,a,f,ad,fd) in [(1,1,1,true,true),(1,2,3,true,true),(1,2,2,false,true),(1,2,2,true,false)]{assert!(!archive_mount(r,a,f,ad,fd))}
  }
- #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=abc-1"]{assert!(!valid_range(s))}}
+ #[test]fn safe_segment_and_range(){assert_eq!(segment_path("front",1577836835).as_deref(),Some("recordings/2020-01-01/00/front/00.35.mp4"));assert!(segment_path("../x",1577836835).is_none());for s in ["bytes=0-","bytes=1-9","bytes=-1024"]{assert!(valid_range(s))}for s in ["bytes=1-0","bytes=1-2,4-5","bytes=-","bytes=-0","bytes=abc-1"]{assert!(!valid_range(s))}}
+ #[test]fn range_response_matches_request(){
+  for (req,res,len) in [
+   ("bytes=0-99","bytes 0-99/1000",100),
+   ("bytes=900-2000","bytes 900-999/1000",100),
+   ("bytes=995-","bytes 995-999/1000",5),
+   ("bytes=-5","bytes 995-999/1000",5),
+   ("bytes=-2000","bytes 0-999/1000",1000),
+  ]{assert!(matching_content_range(req,res,len))}
+  for (req,res,len) in [
+   ("bytes=0-99","bytes 1-100/1000",100),
+   ("bytes=0-99","bytes 0-99/1000",99),
+   ("bytes=0-99","bytes 0-99/99",100),
+   ("bytes=0-99","bytes 0-99/*",100),
+   ("bytes=0-99","bytes 99-0/1000",100),
+   ("bytes=0-99","bytes 0-99/0",100),
+   ("bytes=0-99","bytes +0-99/1000",100),
+   ("bytes=0-99","bytes 0-99/18446744073709551616",100),
+   ("bytes=-0","bytes 995-999/1000",5),
+  ]{assert!(!matching_content_range(req,res,len))}
+ }
  #[test]fn archive_interval_boundaries(){
   assert!(!archive_interval(90.0,100.0,100,200));
   assert!(!archive_interval(200.0,210.0,100,200));

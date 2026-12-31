@@ -1,6 +1,6 @@
-# TuyaServer Edge Lite 0.1.2 · пилот RouterOS
+# TuyaServer Edge Lite 0.1.3 · пилот RouterOS
 
-[Выпуск](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.2) · [Руководство MikroTik](https://manual.mikrotik.com/docs/containers/)
+[Выпуск](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.3) · [Руководство MikroTik](https://manual.mikrotik.com/docs/containers/)
 
 В одной локации допускается несколько узлов. Для каждого нужен уникальный Node, а Site можно повторять. Отдельный приёмник Hub на Linux собирает статусы по исходящему HTTPS с взаимной проверкой сертификатов TLS 1.3. Предполагается действующий частный маршрут, например HomeNet. Не публикуйте порт в интернете. Существующие Core, Noise, Frigate, маршруты и адреса устройств не меняются.
 
@@ -26,7 +26,7 @@ done
 
 ```bash
 umask 077
-install -m 700 tuyaserver-edge-0.1.2-linux-amd64 "$HOME/edge"
+install -m 700 tuyaserver-edge-0.1.3-linux-amd64 "$HOME/edge"
 read -rp 'Частный IP Hub: ' HUB
 D="$HOME/edge-data"
 "$HOME/edge" init "$D" "$HUB"
@@ -73,13 +73,13 @@ D="$HOME/edge-data"
 
 ## Проверки и границы
 
-Для сборки из edge нужны Go 1.26.12, Python 3, Bash и qemu-user. Выполните `go test -race ./...`, `bash build.sh`, затем `python3 check.py dist/tuyaserver-edge-0.1.2-linux-amd64 --all`. Используются временные ключи и loopback.
+Для сборки из edge нужны Go 1.26.12, Python 3, Bash и qemu-user. Выполните `go test -race ./...`, `bash build.sh`, затем `python3 check.py dist/tuyaserver-edge-0.1.3-linux-amd64 --all`. Используются временные ключи и loopback.
 
 Edge не выполняет команды оборудованию. Core/Web 1.1.77 и Android 0.5.92 показывают сохранённый инвентарь в общем списке администратора; запись остаётся доступна при потере связи с узлом, но не подтверждает живую доступность устройства. Передача видео, опрос Tuya, Zigbee и ESPHome, автономные сценарии, резервный транспорт и централизованная установка обновлений остаются следующими этапами. Проверка в QEMU не заменяет импорт на физическом MikroTik.
 
 ## 4. Поиск устройств через Edge
 
-Установите Hub и агент 0.1.2 с прежними каталогами данных. Для обновления замените только контейнер, оставьте VETH, правила и EDGE01_DATA. Не запускайте два агента с одним сертификатом. Для нового узла сначала выполните install.rsc. После проверки подписи загрузите inventory.rsc и inventory-rollback.rsc. Сохраните конфигурацию роутера. Выполните `/import file-name=inventory.rsc verbose=yes dry-run`, затем при успешной проверке `/import file-name=inventory.rsc`. Для отката выполните inventory-rollback.rsc до общего rollback.rsc.
+Версия 0.1.3 усиливает контроль срока действия цепочки mTLS и защищает каталоги регистрации. На 31.12 действующие Hub и агент используют 0.1.2. После подписанного выпуска можно обновить Hub отдельно: формат отчётов и зарегистрированные идентичности не меняются. Установите Hub и агент 0.1.3 с прежними каталогами данных только после проверки подписей. Для обновления замените только контейнер, оставьте VETH, правила и EDGE01_DATA. Не запускайте два агента с одним сертификатом. Для нового узла сначала выполните install.rsc. После проверки подписи загрузите inventory.rsc и inventory-rollback.rsc. Сохраните конфигурацию роутера. Выполните `/import file-name=inventory.rsc verbose=yes dry-run`, затем при успешной проверке `/import file-name=inventory.rsc`. Для отката выполните inventory-rollback.rsc до общего rollback.rsc.
 
 На hAP скрипт раз в минуту записывает до 128 клиентов bridge из активных аренд DHCP и полных записей ARP в tmpfs размером 1 МиБ. Контейнер получает только чтение. Незнакомые статические устройства могут отсутствовать. Запись не доказывает доступность устройства. Проверяйте scheduler run-count, наличие devices.json и отсутствие SMB для RAM-диска после перезагрузки.
 

@@ -31,9 +31,9 @@ jobs:
           go vet ./...
           go test -race ./...
           bash build.sh
-          python3 check.py dist/tuyaserver-edge-0.1.2-linux-amd64 --all
-          docker load -i dist/tuyaserver-edge-0.1.2-linux-amd64.tar.gz
-          test "$(docker run --rm --network none tuyaserver-edge:0.1.2 --version)" = 0.1.2
+          python3 check.py dist/tuyaserver-edge-0.1.3-linux-amd64 --all
+          docker load -i dist/tuyaserver-edge-0.1.3-linux-amd64.tar.gz
+          test "$(docker run --rm --network none tuyaserver-edge:0.1.3 --version)" = 0.1.3
       - name: Sign verified artifacts
         env:
           RELEASE_KEY: ${{ secrets.TUYASERVER_RELEASE_SIGNING_KEY }}
@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=edge-v0.1.2
+          tag=edge-v0.1.3
           if gh release view "$tag" >/dev/null 2>&1; then echo "Existing release retained"; exit 0; fi
-          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.2 · RouterOS discovery" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Telemetry and admin-triggered DHCP and ARP inventory. Hardware acceptance pending."
+          gh release create "$tag" edge/dist/* --target "$GITHUB_SHA" --draft --title "TuyaServer Edge Lite 0.1.3 · mTLS and registry hardening" --notes "Pilot. Signed SHA256SUMS, four Linux binaries and single-platform RouterOS images. Read INSTALL.md. Certificate chain validity and private registry validation; telemetry and admin-triggered DHCP/ARP inventory unchanged. Hardware acceptance pending."
           gh release edit "$tag" --draft=false --latest=false

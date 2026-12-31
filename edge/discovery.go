@@ -197,7 +197,7 @@ func receiveResult(dir string, w http.ResponseWriter, r *http.Request, cert *x50
 	code := 204
 	err := withHubLock(dir, func() error {
 		var row hubRegistration
-		if readHubFile(filepath.Join(dir, "registry", node+".json"), &row) != nil ||
+		if readHubRegistration(dir, node, &row) != nil || currentHubClient(r) == nil ||
 			row.Revoked || row.Node != node || row.Fingerprint != sha256.Sum256(cert.Raw) {
 			code = 403
 			return nil

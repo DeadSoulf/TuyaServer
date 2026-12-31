@@ -5,9 +5,10 @@
   "web_add":{"base":"7be51a0","chromium":"passed","api_parity":"passed","deployed":true},
   "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
   "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
-  "backup": {"format":2,"daily":"success","restore_rehearsal":"passed","files":47,"edge_saved_devices":9,"retained_verified_snapshots":1,"rollback_copies":1,"previous_core":"1.1.76","full_disaster_restore":"pending","external_encrypted_export":"synthetic_verified_destination_unset"},
+  "backup": {"format":2,"daily":"success","restore_rehearsal":"passed","files":47,"edge_saved_devices":9,"retained_verified_snapshots":1,"rollback_copies":1,"previous_core":"1.1.76","isolated_cold_start":"passed_actual_47_file_backup_core_noise_edge_mtls_9_devices","full_disaster_restore":"pending_new_host","external_encrypted_export":"synthetic_verified_destination_unset"},
   "schema_version": 1,
   "observed_date": "2026-12-31",
+  "candidate": {"core_web_noise":"1.1.78","edge":"0.1.3","ci":"pending","installed":false},
   "source_base": "b19deec51e2706be6506cfa339c626c3200aaf31",
   "edge": {"release":"edge-v0.1.2","scope":"telemetry_and_dhcp_arp_inventory","signed_manifest_verified":true,"routeros_acceptance":"recent_report_verified_boot_pending","deployment":"private_hub_relay","hub_version":"0.1.2","saved_inventory_verified":true},
   "production": {
@@ -19,7 +20,7 @@
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "31.12: Core/Noise/Edge active, SQLite/vault OK, six cameras positive FPS and archive entries. No full 24h claim."
+    "soak": "31.12: Core/Noise/Edge active, SQLite/vault OK, six cameras positive FPS and archive entries. 13:05 UTC: 0 warning-level entries in past 24h and 0 restarts; 6/6 FPS. Core/Noise started 30.12 at 13:48 UTC, full 24h not yet elapsed."
   },
   "android": {
     "published": "0.5.92",

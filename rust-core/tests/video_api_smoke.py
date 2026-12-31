@@ -46,6 +46,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/recordings/") and self.path.endswith(f"/{camera}/{time.strftime('%M.%S',time.gmtime(now))}.mp4"):
             if self.headers.get("Range")=="bytes=0-99":
                 self.reply(206,arch_segment[:100],"video/mp4",{"Content-Range":f"bytes 0-99/{len(arch_segment)}"})
+            elif self.headers.get("Range")=="bytes=0-98":
+                # Wrong interval with correct body length must fail closed.
+                self.reply(206,arch_segment[:99],"video/mp4",{"Content-Range":f"bytes 1-99/{len(arch_segment)}"})
+            elif self.headers.get("Range")=="bytes=0-97":
+                self.reply(206,arch_segment[:97],"video/mp4",{"Content-Range":f"bytes 0-97/{len(arch_segment)}"})
+            elif self.headers.get("Range")=="bytes=-5":
+                self.reply(206,arch_segment[-5:],"video/mp4",{"Content-Range":f"bytes {len(arch_segment)-5}-{len(arch_segment)-1}/{len(arch_segment)}"})
             else:self.reply(200,arch_segment,"video/mp4")
         elif self.path in (f"/live/mse/api/ws?src={camera}",f"/live/mse/api/ws?src={camera}_sub") and self.headers.get("Upgrade","").lower()=="websocket":
             key=self.headers["Sec-WebSocket-Key"]
@@ -147,6 +154,10 @@ try:
 
                 route=f"/api/video/{camera}/segment/{now}"
                 raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=0-99"});assert raw==arch_segment[:100] and h["Content-Range"].startswith("bytes 0-99/")
+                raw,h=req(route,cookie=cookie,code=206,extra={"Range":"bytes=-5"});assert raw==arch_segment[-5:]
+                req(route,cookie=cookie,code=502,extra={"Range":"bytes=0-98"})
+                req(route,cookie=cookie,code=502,extra={"Range":"bytes=0-97"})
+                req(route,cookie=cookie,code=400,extra={"Range":"bytes=-0"})
                 req(route,cookie=cookie,code=400,extra={"Range":"bytes=1-2,3-4"})
                 req(route,code=401)
                 export=f"/api/video/{camera}/export?after={now}&before="

@@ -69,6 +69,40 @@ func readHubFile(path string, dst any) error {
 	}
 	return json.Unmarshal(b, dst)
 }
+// Registration paths are private directories, not aliases to arbitrary files.
+func readHubRegistration(dir, node string, row *hubRegistration) error {
+	root := filepath.Join(dir, "registry")
+	if !validID(node) || !privateDir(root) {
+		return errors.New("invalid registry directory or node")
+	}
+	return readHubFile(filepath.Join(root, node+".json"), row)
+}
+
+// TLS verifies certificate chains at handshake time. Recheck validity for
+// every request, including requests on a previously established connection.
+func currentHubClient(r *http.Request) *x509.Certificate {
+	if r.TLS == nil {
+		return nil
+	}
+	now := time.Now()
+	for _, chain := range r.TLS.VerifiedChains {
+		if len(chain) == 0 {
+			continue
+		}
+		valid := true
+		for _, cert := range chain {
+			if cert == nil || now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return chain[0]
+		}
+	}
+	return nil
+}
+
 func hubUnused(path string) error {
 	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
@@ -193,6 +227,9 @@ func enroll(dir, node, site, endpoint string) error {
 		if err != nil || endpoint != "https://"+u.Host || !hubAddress(u.Host, hub.Host) {
 			return errors.New("expected https://HUB_IP:PORT without path")
 		}
+		if !privateDir(filepath.Join(dir, "registry")) || !privateDir(filepath.Join(dir, "nodes")) {
+			return errors.New("invalid registry or nodes directory")
+		}
 		reg := filepath.Join(dir, "registry", node+".json")
 		bundle := filepath.Join(dir, "nodes", node+".json")
 		if err := hubUnused(reg); err != nil {
@@ -227,8 +264,11 @@ func revoke(dir, node string) error {
 	return withHubLock(dir, func() error {
 		path := filepath.Join(dir, "registry", node+".json")
 		var row hubRegistration
-		if err := readHubFile(path, &row); err != nil {
+		if err := readHubRegistration(dir, node, &row); err != nil {
 			return err
+		}
+		if row.Node != node {
+			return errors.New("registry node mismatch")
 		}
 		row.Revoked = true
 		return writeJSON(path, row)
@@ -237,6 +277,9 @@ func revoke(dir, node string) error {
 func status(dir string) error {
 	return withHubLock(dir, func() error {
 		root := filepath.Join(dir, "registry")
+		if !privateDir(root) {
+			return errors.New("invalid registry directory")
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			return err
@@ -262,11 +305,11 @@ func hubReportHandler(dir string) http.HandlerFunc {
 			w.WriteHeader(404)
 			return
 		}
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		cert := currentHubClient(r)
+		if cert == nil {
 			w.WriteHeader(403)
 			return
 		}
-		cert := r.TLS.VerifiedChains[0][0]
 		if r.URL.Path == "/v1/discovery" {
 			receiveResult(dir, w, r, cert)
 			return
@@ -286,7 +329,7 @@ func hubReportHandler(dir string) http.HandlerFunc {
 		err := withHubLock(dir, func() error {
 			path := filepath.Join(dir, "registry", report.Node+".json")
 			var row hubRegistration
-			if err := readHubFile(path, &row); err != nil || row.Revoked || row.Fingerprint != sha256.Sum256(cert.Raw) || row.Node != report.Node || row.Site != report.Site {
+			if err := readHubRegistration(dir, report.Node, &row); err != nil || currentHubClient(r) == nil || row.Revoked || row.Fingerprint != sha256.Sum256(cert.Raw) || row.Node != report.Node || row.Site != report.Site {
 				code = 403
 				return nil
 			}
@@ -296,13 +339,16 @@ func hubReportHandler(dir string) http.HandlerFunc {
 				}
 				return nil
 			}
+			row.Report = report
+			row.Seen = time.Now().Unix()
+			if err := writeJSON(path, row); err != nil {
+				return err
+			}
 			if pending, ok := pendingTask(dir, report.Node); ok {
 				w.Header().Set(taskHeader, pending.ID)
 				w.Header().Set(expiryHeader, strconv.FormatInt(pending.Expires, 10))
 			}
-			row.Report = report
-			row.Seen = time.Now().Unix()
-			return writeJSON(path, row)
+			return nil
 		})
 		if err != nil {
 			code = 503
