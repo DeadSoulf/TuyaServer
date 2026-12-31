@@ -74,7 +74,15 @@ const site=(()=>{
  function snap(v){return $('siteSnap').checked?Math.round(v/20)*20:Math.round(v)}
  function add(k,x,y,source='',name='',fromPalette=false){if(!editorMode||busy||!writable||!edit||!Object.hasOwn(names,k))return;
   const existing=source&&objects.find(o=>o.device===source);
-  if(existing){selected=existing.id;fit();panel();status('Устройство уже на плане. Выбрана его метка.');return}
+  if(existing){
+   selected=existing.id;
+   if(fromPalette){fit();panel();status('Устройство уже на плане. Выбрана его метка.');return}
+   // A drop from the registry moves an existing marker rather than duplicating it.
+   const nx=bound(snap(x),-4000,4000,existing.x),ny=bound(snap(y),-4000,4000,existing.y);
+   if(nx===existing.x&&ny===existing.y){draw();panel();return}
+   const auto=planId&&!dirty;existing.x=nx;existing.y=ny;existing.room=siteRoomAt(objects,nx,ny);
+   save();draw();panel();if(auto)return commitPlan();return
+  }
   if(objects.length>=300){status('На плане уже 300 объектов');return}
   const auto=source&&planId&&!dirty;
   if(source)name=Array.from(name.trim()).slice(0,100).join('');
@@ -98,13 +106,13 @@ const site=(()=>{
  function status(message=''){
   $('siteSave').textContent=planName+' · '+(dirty?'Есть несохранённые изменения':planId?'Сохранено на сервере · ревизия '+revision:'Новый план');
   $('sitePlanStatus').textContent=message||(busy?'Обмен с сервером…':!loaded?'Загрузите планы с сервера':!writable?'Режим просмотра':dirty?'Черновик не отправлен на сервер':!plans.length?'Нет сохранённых планов. Создайте план в настройках.':editorMode?'Планы: '+plans.length+' из 12':'Готовый план · '+planName);
-  $('siteCommit').disabled=busy||!writable||!dirty||!loaded;$('sitePlan').disabled=busy||!loaded;$('siteNew').disabled=busy||!writable||plans.length>=12;$('siteRename').disabled=busy||!writable;$('siteDelete').disabled=busy||!writable||!planId;$('siteReload').disabled=busy;$('siteEdit').disabled=busy||!writable;$('siteImport').disabled=busy||!writable;$('siteLegacy').disabled=busy||!writable;$('siteAdd').hidden=!edit||busy||!writable;$('siteUndo').disabled=!edit||busy||!undo.length;$('siteRedo').disabled=!edit||busy||!redo.length;$('siteDuplicate').disabled=!edit||busy||!get()||get()?.kind==='image';$('siteEdit').hidden=true;
+  $('siteCommit').disabled=busy||!writable||!dirty||!loaded;$('sitePlan').disabled=busy||!loaded;$('siteNew').disabled=busy||!writable||plans.length>=12;$('siteRename').disabled=busy||!writable;$('siteDelete').disabled=busy||!writable||!planId;$('siteReload').disabled=busy;$('siteEdit').disabled=busy||!writable;$('siteImport').disabled=busy||!writable;$('siteLegacy').disabled=busy||!writable;$('siteAdd').hidden=!edit||busy||!writable;$('siteUndo').disabled=!edit||busy||!undo.length;$('siteRedo').disabled=!edit||busy||!redo.length;$('siteDuplicate').disabled=!edit||busy||!get()||get()?.kind==='image';$('siteEdit').hidden=editorMode||!loaded||!writable||!isAdmin();
  }
  function save(){checkpoint();dirty=true;status()}
  function discard(){return !dirty||confirm('Отказаться от несохранённых изменений плана? Перед этим можно экспортировать JSON.')}
  function selectPlan(){const sel=$('sitePlan');sel.replaceChildren();if(editorMode||!plans.length)energyOption(sel,'','Новый план');for(const p of plans)energyOption(sel,String(p.id),p.name);sel.value=planId?String(planId):''}
  function resetView(){selected=null;drag=null;undo=[];redo=[];baseline=snapshot();setEdit(editorMode);fit();panel()}
- function setEdit(v){edit=!!v&&editorMode&&writable&&!busy;for(const c of $('obsMapLayers').querySelectorAll('input'))c.disabled=edit;$('siteEdit').setAttribute('aria-pressed',String(edit));$('siteEdit').textContent=edit?'Завершить редактирование':'Редактировать карту';svg.classList.toggle('editing',edit);if(!edit&&get()&&!layers.has(get().kind))selected=null;status();panel()}
+ function setEdit(v){edit=!!v&&editorMode&&writable&&!busy;for(const c of $('obsMapLayers').querySelectorAll('input'))c.disabled=edit;$('siteEdit').setAttribute('aria-pressed',String(edit));$('siteEdit').textContent='Переместить устройства / редактировать план';svg.classList.toggle('editing',edit);if(!edit&&get()&&!layers.has(get().kind))selected=null;status();panel()}
  async function choose(id,force=false){
   if(busy||!loaded)return;if(!force&&!discard()){selectPlan();return}
   const n=++seq,who=activeUser;busy=true;setEdit(false);status();let message='';
@@ -200,10 +208,10 @@ const site=(()=>{
     g.append(node('circle',{cx:o.x,cy:o.y,r:12,fill:online?'#166534':'#494348',stroke:active?stroke:'#e4bd78','stroke-width':active?3:1.5}));
     g.append(node('image',{x:o.x-11,y:o.y-11,width:22,height:22,href:artworkURL(kind==='camera'?{kind:'camera'}:d||{}),'pointer-events':'none'}));
    }
-   if(edit||!['wall','door','window','furniture'].includes(kind))g.append(node('text',{x:o.x+(shape(o)?8:16),y:o.y+(shape(o)?20:4),fill:'#edf4ff','font-size':13,'pointer-events':'none'},o.name));
+   if(edit||!['wall','door','window','furniture'].includes(kind))g.append(node('text',{x:o.x+(shape(o)?8:16),y:o.y+(shape(o)?20:4),fill:'#edf4ff','font-size':13,'pointer-events':edit&&!shape(o)?'visiblePainted':'none'},o.name));
    if(kind==='device'&&o.device){
     const reading=siteMapReading(mapReadings.get(o.device),performance.now()-mapReadAt);
-    if(reading)g.append(node('text',{x:o.x+16,y:o.y+20,fill:'#edf4ff',stroke:'#28241d','stroke-width':3,'paint-order':'stroke','stroke-linejoin':'round','font-size':14,'font-weight':700,'pointer-events':'none'},reading));
+    if(reading)g.append(node('text',{x:o.x+16,y:o.y+20,fill:'#edf4ff',stroke:'#28241d','stroke-width':3,'paint-order':'stroke','stroke-linejoin':'round','font-size':14,'font-weight':700,'pointer-events':edit?'visiblePainted':'none'},reading));
    }
    world.append(g);
   }
@@ -233,18 +241,47 @@ const site=(()=>{
   const del=el('button','Удалить объект','danger');del.onclick=()=>{if(!confirm('Удалить объект карты? Устройство из реестра не удаляется.'))return;objects=objects.filter(x=>x.id!==selected);for(const x of objects)if(x.room===selected)x.room='';selected=null;save();draw();panel()};box.append(del);
  }
  function point(e){const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse())}
- function zoom(n,p={x:400,y:300}){n=bound(n,.05,3,1);ox=p.x-(p.x-ox)*n/scale;oy=p.y-(p.y-oy)*n/scale;scale=n;draw()}
+ function zoom(n,p={x:400,y:300}){if(drag)return;n=bound(n,.05,3,1);ox=p.x-(p.x-ox)*n/scale;oy=p.y-(p.y-oy)*n/scale;scale=n;draw()}
  $('obsMapLayers').onchange=e=>{const k=e.target.dataset.layer;if(!Object.hasOwn(names,k))return;if(e.target.checked)layers.add(k);else{layers.delete(k);if(get()?.kind===k)selected=null}draw();panel()};
- $('siteEdit').onclick=()=>{if(busy||!writable)return;setEdit(!edit);draw();panel()};
+ $('siteEdit').onclick=()=>{if(busy||!writable||!isAdmin())return;return run(()=>page('siteEditor'))};
  $('sitePlus').onclick=()=>zoom(scale*1.2);$('siteMinus').onclick=()=>zoom(scale/1.2);$('siteFit').onclick=fit;$('siteResetView').onclick=()=>{scale=1;ox=oy=0;draw()};
  svg.addEventListener('wheel',e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.12:1/1.12),point(e))},{passive:false});
- svg.addEventListener('pointerdown',e=>{if(e.button!==0||busy||drag)return;const id=e.target.closest('[data-object]')?.dataset.object,p=point(e);if(!id&&!edit){selected=null;panel();draw()}if(id){selected=id;panel();draw();if(!edit){const o=get();if(o?.kind==='camera'&&o.device.startsWith('camera:')&&mapCameras.has(o.device))run(()=>openMapCamera(mapCameras.get(o.device).raw.id));return}}drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:get()?.x,y:get()?.y,w:get()?.w,h:get()?.h,resize:!!e.target.closest('[data-resize]')};svg.setPointerCapture(e.pointerId)});
- svg.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.pointerId)return;const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.id){const o=get();if(o){if(drag.resize){const a=o.angle*Math.PI/180;o.w=bound(snap(drag.w+(dx*Math.cos(a)+dy*Math.sin(a))/scale),20,1000,20);o.h=bound(snap(drag.h+(-dx*Math.sin(a)+dy*Math.cos(a))/scale),20,1000,20)}else{o.x=bound(snap(drag.x+dx/scale),-4000,4000,0);o.y=bound(snap(drag.y+dy/scale),-4000,4000,0)}}}else{ox=drag.ox+dx;oy=drag.oy+dy}draw()});
+ svg.addEventListener('pointerdown',e=>{
+  if(e.button!==0||busy||drag)return;
+  const id=e.target.closest('[data-object]')?.dataset.object,p=point(e),resize=!!e.target.closest('[data-resize]');
+  if(id){
+   selected=id;
+   if(!edit){panel();draw();const o=get();if(o?.kind==='camera'&&o.device.startsWith('camera:')&&mapCameras.has(o.device))run(()=>openMapCamera(mapCameras.get(o.device).raw.id));return}
+  }else if(!edit)selected=null;
+  const o=id?get():null;
+  if(id&&!o)return;
+  // Capture on the stable SVG before replacing the selected marker's DOM.
+  try{svg.setPointerCapture(e.pointerId)}catch{return}
+  drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:o?.x,y:o?.y,w:o?.w,h:o?.h,resize,scale,changed:false};
+  e.preventDefault?.();panel();draw()
+ });
+ function moveDrag(e){
+  if(!drag||e.pointerId!==drag.pointerId)return;
+  const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y;
+  if(!drag.changed&&dx===0&&dy===0)return;
+  drag.changed=true;
+  if(drag.id){
+   const o=objects.find(x=>x.id===drag.id);
+   if(o&&edit&&writable&&!busy){
+    if(dx===0&&dy===0)Object.assign(o,{x:drag.x,y:drag.y,w:drag.w,h:drag.h});
+    else if(drag.resize){const a=o.angle*Math.PI/180;o.w=bound(snap(drag.w+(dx*Math.cos(a)+dy*Math.sin(a))/drag.scale),20,1000,20);o.h=bound(snap(drag.h+(-dx*Math.sin(a)+dy*Math.cos(a))/drag.scale),20,1000,20)}
+    else{o.x=bound(snap(drag.x+dx/drag.scale),-4000,4000,0);o.y=bound(snap(drag.y+dy/drag.scale),-4000,4000,0)}
+   }
+  }else{ox=drag.ox+dx;oy=drag.oy+dy}
+  draw()
+ }
+ svg.addEventListener('pointermove',moveDrag);
  function finish(e){
   if(!drag||e.pointerId!==drag.pointerId)return;
-  const start=drag,o=get();drag=null;
-  if(!o||o.id!==start.id)return;
-  if(e.type!=='pointerup'){
+  if(e.type==='pointerup')moveDrag(e);
+  const start=drag,o=objects.find(x=>x.id===start.id);drag=null;
+  if(!o)return;
+  if(e.type!=='pointerup'||!edit||!writable||busy){
    Object.assign(o,{x:start.x,y:start.y,w:start.w,h:start.h});draw();panel();return
   }
   const moved=!start.resize&&(o.x!==start.x||o.y!==start.y);
@@ -257,7 +294,7 @@ const site=(()=>{
  for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,finish);
  $('siteAdd').onclick=e=>{const k=e.target.closest('[data-site-add]')?.dataset.siteAdd;add(k,(380-ox)/scale,(280-oy)/scale)};
  svg.addEventListener('dragover',e=>{if(edit&&e.dataTransfer.types.includes('application/x-tuyaserver-device')){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
- svg.addEventListener('drop',e=>{if(!edit)return;const k=e.dataTransfer.getData('application/x-tuyaserver-device'),d=lookup().get(k);if(!d)return;e.preventDefault();const p=point(e);add(d.type==='camera'?'camera':'device',(p.x-ox)/scale,(p.y-oy)/scale,k,d.name)});
+ svg.addEventListener('drop',e=>{if(!edit)return;const k=e.dataTransfer.getData('application/x-tuyaserver-device'),d=lookup().get(k);if(!d)return;e.preventDefault();const p=point(e);return add(d.type==='camera'?'camera':'device',(p.x-ox)/scale,(p.y-oy)/scale,k,d.name)});
  $('siteExport').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({schema:2,name:planName,objects},null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download='tuyaserver-map.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
  async function mapSwitch(source){
  if(!canOperate()||relayBusy||!inventoryValid||editorMode||edit||busy)return;

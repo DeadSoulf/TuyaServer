@@ -76,9 +76,9 @@ async function editorSmoke(){
  const apartment={id:2,name:'Квартира',revision:1,objects:[image]};
  let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
  const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
- let poll,refresh,hold,offline=false,detailReads=0;
+ let poll,refresh,hold,offline=false,detailReads=0,targetPage=null,writable=true;
  const api=async(path,body)=>{
-  if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable:true};
+  if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable};
   if(path==='site-plans/1'){detailReads++;const data=clone(stored);if(hold)await hold;return data}
   if(path==='site-plans/2')return clone(apartment);
   if(path==='site-plans/save'){if(body.revision!==stored.revision)throw Object.assign(Error('Conflict'),{httpStatus:409});writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
@@ -87,12 +87,13 @@ async function editorSmoke(){
   if(path==='site-plans/readings')return {devices:[{...p,id:marker.device}]};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,inventorySources:new Set(['zigbee']),combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn()};
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,inventorySources:new Set(['zigbee']),combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn(),page:id=>{targetPage=id}};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
  assert(site.mount('overview'));assert.equal($('sitemap').parentNode,$('overviewPlanMount'));assert(!$('overviewPlanMount').hidden&&!$('sitemap').hidden);await site.open();
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
+ assert(!$('siteEdit').hidden&&!$('siteEdit').disabled);await $('siteEdit').onclick();assert.equal(targetPage,'siteEditor');
  assert(hasText($('siteWorld'),'23,5 °C'));
  const temperature=$('siteWorld').children.find(n=>n.textContent==='23,5 °C');assert.equal(temperature.attrs.x,100);assert.equal(temperature.attrs.y,100);assert.equal(temperature.attrs.opacity,.45);assert(!hasText($('siteWorld'),'Термометр'));
  assert.equal(writes,0);
@@ -115,7 +116,7 @@ async function editorSmoke(){
  assert(!$('siteWorld').children.some(n=>n.tag==='image'));
  assert.equal(writes,0);
  assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert($('overviewPlanMount').hidden);await site.open();
- assert(!$('siteNew').hidden&&!$('siteAdd').hidden);
+ assert(!$('siteNew').hidden&&!$('siteAdd').hidden&&$('siteEdit').hidden);
  $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
  assert(hasText($('siteWorld'),'Стена'));
  $('siteUndo').onclick();assert(!hasText($('siteWorld'),'Стена'));
@@ -165,8 +166,27 @@ async function editorSmoke(){
  await click();assert.equal(writes,4);
  const [a,b]=stored.objects.slice(-2);
  assert(Math.hypot(a.x-b.x,a.y-b.y)>=29);
+ // Existing registry marker dragged onto the plan must move, not duplicate.
+ const count=stored.objects.length,rev=stored.revision;
+ const key=device.raw.source_key,old=stored.objects.find(o=>o.device===key);
+ await h.drop({dataTransfer:{getData:()=>key},clientX:700,clientY:500,preventDefault(){}});
+ assert.equal(writes,5);assert.equal(stored.objects.length,count);assert.equal(stored.revision,rev+1);
+ const relocated=stored.objects.find(o=>o.device===key);assert.equal(relocated.id,old.id);assert(relocated.x!==old.x||relocated.y!==old.y);
+ // Pointer-up can carry the final coordinate even if the browser coalesces moves.
+ const upStart={...start,target:{closest:q=>q==='[data-object]'?{dataset:{object:relocated.id}}:null}};
+ h.pointerdown(upStart);await h.pointerup({...upStart,type:'pointerup'});
+ assert.equal(writes,5);
+ h.pointerdown(upStart);await h.pointerup({...upStart,clientX:upStart.clientX+80,type:'pointerup'});
+ assert.equal(writes,6);
+ // A cancel restores position and does not write.
+ const beforeCancel=clone(stored);h.pointerdown(upStart);h.pointermove({...upStart,clientY:120});
+ h.lostpointercapture({...upStart,type:'lostpointercapture'});assert.deepEqual(stored,beforeCancel);
+ console.log('MAP RELOCATION PASS: quick editor link, drop existing, no duplicate, final pointer position, cancellation');
+
  console.log('WEB ADD PASS: partial inventory, drafts, room, autosave, duplicate and overlap');
  console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
+ writable=false;await site.open();assert($('siteEdit').hidden&&$('siteEdit').disabled);const beforeDenied=writes;
+ h.pointerdown(upStart);h.pointermove({...upStart,clientY:120});await h.pointerup({...upStart,type:'pointerup'});assert.equal(writes,beforeDenied);
  assert(!site.mount('energy'));assert($('sitemap').hidden&&$('overviewPlanMount').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
  deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('overviewPlanMount').hidden&&$('sitemap').hidden);
  console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');

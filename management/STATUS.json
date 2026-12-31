@@ -279,5 +279,14 @@
     "stage_sha256": "7274af7423a9e1278831c8f4154199e23ab6bda9754efe553571e39bcf6b8baa",
     "edge_amd64_sha256": "9be7cfb1e72a68d79b82cb02ab040babcac0dcb364d55f2be6e8956b13cdff00",
     "certificate_status": "CA Hub and one node valid in disposable copy"
+  },
+  "map_relocation_candidate": {
+    "core_web_noise": "1.1.83",
+    "base": "c4f71248c3d63e28e9f98fc55bbcf0ef9ebf257b",
+    "web_smoke": "pass",
+    "ci": "pending",
+    "installed": false,
+    "browser_acceptance": "pending",
+    "android_source_unchanged": true
   }
 }
