@@ -1,5 +1,9 @@
 # Журнал изменений
 
+## 01.01.2027 · 00:45 UTC+3 — 1.1.84 проверен
+
+Native CI 53042141419 success, signed immutable v1.1.84 target 4266ad9dcd958b35e97eb74a5e99fef75428d998 (16 assets). Stage verified pinned token `1.1.84 4266ad9dcd958b35e97eb74a5e99fef75428d998 0970f1071f58524396c79daeb85219244a5cc18dd1e09e2029c8e36754580803`. Edge 0.1.6 signature/SHA-256 PASS. На изолированной копии реального snapshot (47 файлов) persistent Edge monitor SQLite baseline PASS: 1 row, 0 history events (первичное наблюдение не является переходом). Core health/vault/ACL/no physical control, Noise listener, Edge mTLS/1 registration/9 inventory/1 read-only replay PASS; исходная копия 47/47 PASS после прогона. Реальные потери связи не инициировались. Core 1.1.79/Hub 0.1.4 production остаются без перезапуска; 467 samples без ошибок, все 6 камер, 0 рестартов на 31.12 21:44 UTC. Установка только после чистого суточного теста. Android 0.5.93 без изменений.
+
 ## 01.01.2027 · кандидат Core/Web/Noise 1.1.84 — постоянный мониторинг Edge
 
 - Каждые 30 секунд только production Core наблюдает локальный приватный реестр Hub; без запросов к устройствам, сети, push и новых служб. Сохранённый SQLite baseline и последние 100 переходов recent/stale записываются вместе атомарно, FULL synchronous. Таблица добавляется при первом полном снимке; входит в существующий снимок БД, схема 22 и совместимость старых выпусков сохранены.

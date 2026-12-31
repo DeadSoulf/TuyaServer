@@ -11,7 +11,7 @@
 - [Core/Web/Noise 1.1.82](https://github.com/DeadSoulf/TuyaServer/releases/tag/v1.1.82), [Edge 0.1.6](https://github.com/DeadSoulf/TuyaServer/releases/tag/edge-v0.1.6): подписаны, релизные CI и изолированное холодное восстановление на 47 файлах PASS, сертификаты действительны. Установка ожидает суточного теста 1.1.79 (249 замеров, 0 ошибок на 18:07 UTC).
 - [Core/Web/Noise 1.1.83](https://github.com/DeadSoulf/TuyaServer/releases/tag/v1.1.83): релизные CI, подпись/stage и изолированное холодное восстановление на 47 файлах вместе с Edge 0.1.6 PASS. Прямой переход к редактору и перенос меток; производство 1.1.79 до конца суточного мониторинга (280 замеров, 0 ошибок, 6/6 камер на 18:37 UTC).
 - [Android 0.5.93](https://github.com/DeadSoulf/TuyaServer/releases/tag/android-v0.5.93): подписан, CI, размер/SHA-256 и ZIP integrity PASS. Обязательная проверка до входа; подтверждённое обновление нельзя отложить/обойти, в том числе после перезапуска. Приёмка на телефоне ожидается.
-- Core/Web/Noise 1.1.84 (кандидат): постоянный журнал 100 переходов связи Edge на сервере, включая закрытую Web-панель и перезапуск Core. Сборка и физическая приёмка ожидаются.
+- [Core/Web/Noise 1.1.84](https://github.com/DeadSoulf/TuyaServer/releases/tag/v1.1.84): постоянный журнал 100 переходов связи Edge, подписан; Native CI и cold restore 47 файлов PASS, 1 baseline row. Production 1.1.79: 467 замеров, 0 ошибок; установка после суточного теста. Реальная приёмка связи ожидается.
 - [Актуальные открытые задачи](management/TASKS.json), [состояние](management/STATUS.json), [журнал изменений](CHANGELOG.md).
 
 

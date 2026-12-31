@@ -311,14 +311,19 @@
   },
   "edge_persistent_monitor_candidate": {
     "core_web_noise": "1.1.84",
-    "ci": "pending",
+    "ci": "pass",
     "installed": false,
     "sampling_seconds": 30,
     "event_limit": 100,
     "web_smoke": "pass_16_files",
     "rust_regressions": "pending_ci",
     "physical_acceptance": "pending",
-    "production_soak_samples": 455,
-    "production_soak_errors": 0
+    "production_soak_samples": 467,
+    "production_soak_errors": 0,
+    "native_run": 53042141419,
+    "release_commit": "4266ad9dcd958b35e97eb74a5e99fef75428d998",
+    "signature_verified": true,
+    "stage_sha256": "0970f1071f58524396c79daeb85219244a5cc18dd1e09e2029c8e36754580803",
+    "cold_restore": "pass_47_files_and_persistent_monitor_1_row_0_events"
   }
 }
