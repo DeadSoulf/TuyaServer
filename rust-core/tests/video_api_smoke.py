@@ -20,10 +20,18 @@ clip=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x")
 arch_segment=box(b"ftyp",b"isom0000")+box(b"moov",b"x")+box(b"mdat",b"x"*1024)
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
+    archive_fault=None
     def reply(self,code,body,content_type="application/json",headers=None):
         self.send_response(code);self.send_header("Content-Type",content_type);self.send_header("Content-Length",str(len(body)))
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers();self.wfile.write(body)
+    def whole_archive_reply(self,body,content_type="application/json"):
+        if self.archive_fault is None:
+            self.reply(200,body,content_type)
+        else:
+            code,partial=self.archive_fault
+            headers={"Content-Range":f"bytes 0-{len(body)-1}/{len(body)+1}"} if partial else None
+            self.reply(code,body,content_type,headers)
     def do_GET(self):
         if self.path=="/api/version":
             self.reply(200,b"0.18.2","text/plain")
@@ -34,11 +42,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         elif self.path==f"/api/{camera}/latest.jpg":
             self.reply(200,b"\xff\xd8\xff\xd9","image/jpeg")
         elif self.path.startswith("/api/events?"):
-            self.reply(200,json.dumps([{"camera":camera,"label":"person","start_time":now,"end_time":now+10,"data":{"top_score":0.8,"secret":"private"},"has_clip":True},{"camera":"other","label":"person","start_time":now}]).encode())
+            self.whole_archive_reply(json.dumps([{"camera":camera,"label":"person","start_time":now,"end_time":now+10,"data":{"top_score":0.8,"secret":"private"},"has_clip":True},{"camera":"other","label":"person","start_time":now}]).encode())
         elif self.path.startswith(f"/api/{camera}/recordings?"):
-            self.reply(200,json.dumps([{"start_time":now,"end_time":now+10,"motion":3,"path":"/secret"}]).encode())
+            self.whole_archive_reply(json.dumps([{"start_time":now,"end_time":now+10,"motion":3,"path":"/secret"}]).encode())
         elif self.path==f"/api/{camera}/start/{now}/end/{now+10}/clip.mp4":
-            self.reply(200,clip,"video/mp4")
+            self.whole_archive_reply(clip,"video/mp4")
         elif self.path==f"/api/{camera}/start/{now}/end/{now+11}/clip.mp4":
             self.reply(200,clip[:-1],"video/mp4")
         elif self.path==f"/api/{camera}/start/{now}/end/{now+12}/clip.mp4":
@@ -53,7 +61,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.reply(206,arch_segment[:97],"video/mp4",{"Content-Range":f"bytes 0-97/{len(arch_segment)}"})
             elif self.headers.get("Range")=="bytes=-5":
                 self.reply(206,arch_segment[-5:],"video/mp4",{"Content-Range":f"bytes {len(arch_segment)-5}-{len(arch_segment)-1}/{len(arch_segment)}"})
-            else:self.reply(200,arch_segment,"video/mp4")
+            else:self.whole_archive_reply(arch_segment,"video/mp4")
         elif self.path in (f"/live/mse/api/ws?src={camera}",f"/live/mse/api/ws?src={camera}_sub") and self.headers.get("Upgrade","").lower()=="websocket":
             key=self.headers["Sec-WebSocket-Key"]
             accept=base64.b64encode(hashlib.sha1((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -168,6 +176,27 @@ try:
                 req(export+str(now+12),cookie=cookie,code=502)
                 req(export+str(now+61),cookie=cookie,code=400)
                 req(export.replace(camera,"unknown_cam")+str(now+10),cookie=cookie,code=404)
+                # An archive fault with a syntactically valid body must never
+                # be projected as full-success metadata or media bytes.
+                archive_routes=[
+                    (q,{"cookie":cookie}),(mq,{"extra":bearer}),
+                    (q.replace("/recordings?","/events?"),{"cookie":cookie}),
+                    (mq.replace("/recordings?","/events?"),{"extra":bearer}),
+                    (export+str(now+10),{"cookie":cookie}),
+                    (export.replace("/api/video/","/api/v1/video/")+str(now+10),{"extra":bearer}),
+                    (route,{"cookie":cookie}),
+                    (route.replace("/api/video/","/api/v1/video/"),{"extra":bearer}),
+                    (f"/api/video/{camera}/compatible/{now}",{"cookie":cookie}),
+                ]
+                try:
+                    for fault in [(206,True),(200,True),(203,False)]:
+                        Fixture.archive_fault=fault
+                        for path,kwargs in archive_routes: req(path,code=502,**kwargs)
+                finally:
+                    Fixture.archive_fault=None
+                # Ordinary full aliases and legitimate byte ranges still work.
+                assert json.loads(req(q,cookie=cookie)[0])==d
+                assert req(route,cookie=cookie,extra={"Range":"bytes=0-99"},code=206)[0]==arch_segment[:100]
                 req(f"/api/video/{camera}/compatible/{now}",code=401)
                 ws("https://example.invalid",cookie,403);ws(url,None,401);ws(url,cookie,101);ws(url,cookie,101,"sub");ws(url,cookie,400,"invalid")
                 with sqlite3.connect(data/"tuyaserver.sqlite3") as c:

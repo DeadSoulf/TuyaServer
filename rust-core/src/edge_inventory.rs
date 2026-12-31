@@ -47,18 +47,32 @@ async fn access(app: Shared, h: HeaderMap, q: QueryEdge, mobile: bool) -> ApiRes
             .filter(|p| p.is_absolute())
             .ok_or_else(denied)?;
         let root = home.join(".local/share/tuyaserver-edge");
-        if !root.exists() {
-            return Ok(Json(json!({"state":"missing","nodes":[]})));
+        let lock = match open_root(&root) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Json(json!({"state":"missing","nodes":[]})));
+            }
+            Err(e) => return Err(internal(e)),
+        };
+        if !private(&lock.metadata().map_err(internal)?) {
+            return Err(denied());
         }
-        let lock = fs::File::open(&root).map_err(internal)?;
         if q.action == "all" {
-            lock.lock_shared().map_err(internal)?;
+            lock.try_lock_shared().map_err(|_| conflict())?;
         } else {
             lock.try_lock().map_err(|_| conflict())?;
         }
         execute(&root, q, jiff::Timestamp::now().as_second())
     })
     .await
+}
+fn open_root(root: &Path) -> std::io::Result<fs::File> {
+    // Validate the directory descriptor before taking a lock. A FIFO at the root
+    // must not stall a worker, and a symlink must not redirect the lock.
+    OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(root)
 }
 fn dir(root: &Path, name: &str) -> std::result::Result<PathBuf, ApiError> {
     let p = root.join(name);
@@ -113,6 +127,21 @@ fn save(p: &Path, x: &Value) -> ApiResult {
     r.map_err(internal)?;
     Ok(Json(json!({"state":"saved"})))
 }
+// The two saved-inventory views must use the same allowlisted projection.
+fn saved_view(site: &str, mac: &str, row: &Value) -> Option<Value> {
+    if row["site"] != site || row["mac"] != mac || row["state"] != "added"
+        || !row["node"].as_str().is_some_and(valid_id)
+        || mac.len() != 17 || !mac.split(':').all(|s| s.len() == 2 && u8::from_str_radix(s,16).is_ok()) {
+        return None;
+    }
+    let ip = row["ip"].as_str()?.parse::<Ipv4Addr>().ok().filter(|i| i.is_private())?;
+    let mut view = json!({"site":site,"mac":mac,"state":"added","seen":row["seen"].as_i64(),"ip":ip});
+    for key in ["node","protocol","name","vendor","model"] {
+        view[key] = json!(row[key].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(96).collect::<String>());
+    }
+    identity::annotate(&mut view);
+    Some(view)
+}
 // The catalogue belongs to the site. A second reachable node must not
 // duplicate devices, and an offline node does not invalidate saved records.
 fn all_saved(root: &Path, snap: &Value) -> ApiResult {
@@ -137,17 +166,10 @@ fn all_saved(root: &Path, snap: &Value) -> ApiResult {
                 _ => { skipped += 1; continue; }
             };
             for (mac, row) in catalog {
-                if row["site"] != site || row["mac"] != mac || row["state"] != "added"
-                    || !row["node"].as_str().is_some_and(valid_id)
-                    || mac.len() != 17 || !mac.split(':').all(|s| s.len()==2 && u8::from_str_radix(s,16).is_ok()) {
+                let Some(view) = saved_view(site, &mac, &row) else {
                     skipped += 1;
                     continue;
-                }
-                let mut view = json!({"site":site,"mac":mac,"state":"added","seen":row["seen"].as_i64()});
-                for key in ["node","ip","protocol","name","vendor","model"] {
-                    view[key] = json!(row[key].as_str().unwrap_or("").chars().take(96).collect::<String>());
-                }
-                identity::annotate(&mut view);
+                };
                 bytes += view.to_string().len() + 1;
                 if bytes > 2_000_000 || devices.len() >= 4096 {
                     truncated = true;
@@ -180,10 +202,15 @@ fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
     let catalog = dir(root, "inventory")?.join(format!("{site}.json"));
     let mut db = load(&catalog)?.unwrap_or_else(|| json!({}));
     if q.action == "saved" {
-        for row in db.as_object_mut().ok_or_else(bad)?.values_mut() { identity::annotate(row); }
-        return Ok(Json(
-            json!({"state":"saved","devices":db.as_object().ok_or_else(bad)?.values().collect::<Vec<_>>()}),
-        ));
+        let mut devices = Vec::new();
+        let mut skipped = 0;
+        for (mac, row) in db.as_object().ok_or_else(bad)? {
+            match saved_view(site, mac, row) {
+                Some(view) => devices.push(view),
+                None => skipped += 1,
+            }
+        }
+        return Ok(Json(json!({"state":"saved","devices":devices,"skipped":skipped})));
     }
     if row["status"] != "recent" {
         return Ok(Json(json!({"state":"offline"})));
@@ -292,6 +319,69 @@ fn execute(root: &Path, q: QueryEdge, now: i64) -> ApiResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn root_lock_requires_directory_and_does_not_wait() {
+        let base = std::env::temp_dir().join(format!(
+            "ts-edge-lock-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let root = dir(&base, "hub").ok().unwrap();
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(open_root(&alias).is_err());
+        let regular = base.join("file");
+        fs::File::create(&regular).unwrap();
+        assert!(open_root(&regular).is_err());
+        let holder = open_root(&root).unwrap();
+        holder.try_lock().unwrap();
+        let reader = open_root(&root).unwrap();
+        assert!(reader.try_lock_shared().is_err());
+        drop(holder);
+        reader.try_lock_shared().unwrap();
+        drop(reader);
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn saved_views_never_return_raw_catalogue_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "ts-saved-view-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let registry = dir(&root, "registry").ok().unwrap();
+        assert!(save(&registry.join("node.json"),
+            &json!({"Node":"node","Site":"site","Seen":now,"Revoked":false,
+                "Report":{"Node":"node","Site":"site","Version":"0.1.4"}})).is_ok());
+        let inventory = dir(&root, "inventory").ok().unwrap();
+        let mac = "02:11:22:33:44:55";
+        let row = json!({"site":"site","node":"node","mac":mac,"ip":"192.168.1.2",
+            "state":"added","seen":now,"protocol":"arp","name":"hello\nworld",
+            "unknown_private_field":"must not be returned","identity":{"hint":"fake"}});
+        let mut invalid = row.clone();
+        invalid["mac"] = json!("02:11:22:33:44:56");
+        invalid["site"] = json!("other");
+        let mut invalid_ip = row.clone();
+        invalid_ip["mac"] = json!("02:11:22:33:44:57");
+        invalid_ip["ip"] = json!("8.8.8.8");
+        assert!(save(&inventory.join("site.json"),
+            &json!({"02:11:22:33:44:55":row,"02:11:22:33:44:56":invalid,
+                "02:11:22:33:44:57":invalid_ip})).is_ok());
+        let query = |action: &str| execute(&root,
+            QueryEdge { action: action.into(), node: "node".into(), ..Default::default() }, now
+        ).ok().unwrap().0;
+        let site = query("saved");
+        let all = query("all");
+        assert_eq!(site["devices"], all["devices"]);
+        assert_eq!(site["skipped"], 2);
+        assert_eq!(all["skipped"], 2);
+        let rows = site["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "helloworld");
+        assert_eq!(rows[0]["identity"]["source"], "Локальный MAC");
+        assert!(rows[0].get("unknown_private_field").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn site_registry() {
         let root = std::env::temp_dir().join(format!(

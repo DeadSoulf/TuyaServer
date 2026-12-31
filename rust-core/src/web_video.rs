@@ -39,6 +39,12 @@ async fn authorize_for(app:Shared,h:HeaderMap,id:String,live:bool,mobile:bool)->
   Ok(())
  }).await.map_err(internal)?
 }
+// Only an ordinary whole response can satisfy an archive request that did
+// not ask for a range. A parseable partial response can otherwise look like
+// a complete empty timeline or a valid but incomplete exported clip.
+fn whole_archive_response(status:StatusCode,headers:&HeaderMap)->bool{
+ status==StatusCode::OK&&!headers.contains_key(header::CONTENT_RANGE)
+}
 fn client()->std::result::Result<reqwest::blocking::Client,ApiError>{
  let _=rustls::crypto::ring::default_provider().install_default();
  reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(15)).build().map_err(|_|unavailable())
@@ -71,7 +77,7 @@ async fn recordings_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->
   // Retain the concurrency slot even if the requesting client disconnects.
   let _permit=permit;
   let r=client()?.get(format!("http://127.0.0.1:{p}/api/{id}/recordings?after={}&before={}",q.after,q.before)).send().map_err(|_|unavailable())?;
-  if !r.status().is_success(){return Err(unavailable())}
+  if !whole_archive_response(r.status(),r.headers()){return Err(unavailable())}
   let mut bytes=Vec::new();r.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
   if bytes.len()>8*1024*1024{return Err(unavailable())}
   let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
@@ -104,7 +110,7 @@ async fn events_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->ApiR
  let result=tokio::task::spawn_blocking(move||->ApiResult{
   let _permit=permit;
   let response=client()?.get(format!("http://127.0.0.1:{p}/api/events?camera={camera}&after={}&before={}&limit=100&include_thumbnails=0",q.after,q.before)).send().map_err(|_|unavailable())?;
-  if !response.status().is_success(){return Err(unavailable())}
+  if !whole_archive_response(response.status(),response.headers()){return Err(unavailable())}
   let mut bytes=Vec::new();response.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
   if bytes.len()>1024*1024{return Err(unavailable())}
   let raw=serde_json::from_slice(&bytes).map_err(|_|unavailable())?;
@@ -146,7 +152,7 @@ async fn export_for(app:Shared,h:HeaderMap,id:String,q:Window,mobile:bool)->std:
   let _permit=permit;
   let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
   if r.status()==StatusCode::NOT_FOUND||r.status()==StatusCode::BAD_REQUEST{return Err(ApiError(StatusCode::NOT_FOUND,"Запись за указанный период не найдена"))}
-  if r.status()!=StatusCode::OK||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+  if !whole_archive_response(r.status(),r.headers())||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
   let expected=r.content_length();if expected.is_some_and(|n|n==0||n>limit as u64){return Err(unavailable())}
   let mut bytes=Vec::new();r.take(limit as u64+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
   if bytes.len()>limit||expected.is_some_and(|n|n!=bytes.len() as u64)||!complete_mp4(&bytes){return Err(unavailable())}
@@ -228,7 +234,7 @@ async fn mobile_segment(State(app):State<Shared>,h:HeaderMap,AxPath((id,ts)):AxP
   let _permit=permit;
   let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
   if r.status()==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
-  if r.status()!=StatusCode::OK||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+  if !whole_archive_response(r.status(),r.headers())||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
   let len=r.content_length().filter(|n|*n>0).ok_or_else(unavailable)?;
   if len>MAX_MOBILE_CLIP as u64{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Фрагмент превышает 4 МиБ; выберите короткий клип"))}
   let mut bytes=Vec::new();r.take(len+1).read_to_end(&mut bytes).map_err(|_|unavailable())?;
@@ -248,7 +254,7 @@ fn compatible_file(path:&str,p:u16)->std::result::Result<Vec<u8>,ApiError>{
  let _cleanup=Scratch(dir.clone());let input=dir.join("source.mp4");let output=dir.join("compatible.mp4");
  let r=client()?.get(format!("http://127.0.0.1:{p}/{path}")).send().map_err(|_|unavailable())?;
  if r.status()==StatusCode::NOT_FOUND{return Err(ApiError(StatusCode::NOT_FOUND,"Фрагмент не найден"))}
- if !r.status().is_success()||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
+ if !whole_archive_response(r.status(),r.headers())||r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("video/mp4"){return Err(unavailable())}
  let len=r.content_length().filter(|n|*n>0&&*n<=MAX_SEGMENT as u64).ok_or_else(unavailable)?;
  let mut file=fs::File::create(&input).map_err(internal)?;
  let n=std::io::copy(&mut r.take(len+1),&mut file).map_err(|_|unavailable())?;
@@ -460,6 +466,16 @@ pub(super) fn routes()->Router<Shared>{Router::new().route("/api/video/storage",
   let raw=json!([{"camera":"front","start_time":1577836810,"end_time":1577836820,"label":"person","data":{"top_score":0.87,"secret":"private"},"has_clip":true,"thumbnail":"private"},{"camera":"other","start_time":1577836810,"label":"person"},{"camera":"front","start_time":1577837000,"label":"person"},{"camera":"front","start_time":1577836810,"label":"http://private"}]);
   let result=object_events(&raw,"front",&q).unwrap();assert_eq!(result["events"].as_array().unwrap().len(),1);
   assert_eq!(result["events"][0]["label"],"person");assert!(!result.to_string().contains("private"));assert!(object_events(&json!(vec![json!({});101]),"front",&q).is_none());
+ }
+ #[test]fn whole_archive_rejects_partial_or_transformed_replies(){
+  let mut h=HeaderMap::new();
+  assert!(whole_archive_response(StatusCode::OK,&h));
+  for code in [StatusCode::PARTIAL_CONTENT,StatusCode::NON_AUTHORITATIVE_INFORMATION,StatusCode::NO_CONTENT,StatusCode::NOT_FOUND]{assert!(!whole_archive_response(code,&h))}
+  h.insert(header::CONTENT_RANGE,"bytes 0-9/20".parse().unwrap());
+  assert!(!whole_archive_response(StatusCode::OK,&h));
+  assert!(!whole_archive_response(StatusCode::PARTIAL_CONTENT,&h));
+  h.insert(header::CONTENT_RANGE,"malformed".parse().unwrap());
+  assert!(!whole_archive_response(StatusCode::OK,&h));
  }
  #[test]fn export_bounds_and_mp4(){
   let q=Window{after:1577836800,before:1577836860};

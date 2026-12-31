@@ -84,12 +84,43 @@ pub(in crate::http) fn personal_read(app:&App,c:&Connection,u:&PublicAccount)->A
     prefs_filter(&mut prefs,&sources,&meters);
     Ok(Json(json!({"prefs":prefs,"revision":revision,"writable":app.admin_write&&app.writes_allowed()})))
 }
+// A client only sees the filtered projection. Preserve previously stored,
+// still-permitted but unavailable keys/limits when it saves another setting.
+// Omitted visible keys and deleted groups are intentional edits; revoked
+// entries are not restored. Never accept new hidden keys from a client.
+fn prefs_save_visible(
+    c:&Connection,u:&PublicAccount,b:PersonalSave,sources:&BTreeSet<String>,meters:&BTreeSet<String>
+)->ApiResult{
+    if b.revision<0||!prefs_shape(&b.prefs){return Err(bad())}
+    if !prefs_authorized(&b.prefs,sources,meters){return Err(denied())}
+    let(old,rev)=prefs_row(c,&u.username).map_err(internal)?;
+    if rev!=b.revision{return Err(conflict())}
+    let policy=Policy::load(c,&u.username).map_err(internal)?;
+    let mut stored=b.prefs.clone();
+    for group in &mut stored.groups{
+        if let Some(prior)=old.groups.iter().find(|g|g.id==group.id){
+            for (index,key) in prior.keys.iter().enumerate(){
+                if !sources.contains(key)&&policy.can_view(key)&&
+                    (!key.starts_with("esphome:")||u.role=="admin"){
+                    group.keys.insert(index.min(group.keys.len()),key.clone());
+                }
+            }
+        }
+    }
+    for (id,value) in old.limits{
+        if !meters.contains(&id)&&policy.can_view(&format!("wifi:{id}")){
+            stored.limits.insert(id,value);
+        }
+    }
+    // The unfiltered value is persisted, but the response must use exactly
+    // the visible submitted projection (same visibility as GET).
+    let revision=prefs_store(c,&u.username,b.revision,&stored)?;
+    Ok(Json(json!({"prefs":b.prefs,"revision":revision,"writable":true})))
+}
 pub(in crate::http) fn personal_write(app:&App,c:&Connection,u:&PublicAccount,b:PersonalSave)->ApiResult{
     if b.revision<0||!prefs_shape(&b.prefs){return Err(bad())}
     let(sources,meters)=prefs_visible(app,c,u)?;
-    if !prefs_authorized(&b.prefs,&sources,&meters){return Err(denied())}
-    let revision=prefs_store(c,&u.username,b.revision,&b.prefs)?;
-    Ok(Json(json!({"prefs":b.prefs,"revision":revision,"writable":true})))
+    prefs_save_visible(c,u,b,&sources,&meters)
 }
 pub(super) async fn personal_get(State(app):State<Shared>,h:HeaderMap)->ApiResult{
     work(app,move|app,db|{
@@ -116,6 +147,59 @@ pub(super) async fn personal_save(State(app):State<Shared>,h:HeaderMap,Json(b):J
         let mut explicit=legacy;explicit.tariff.mode=Some("single".into());
         assert_eq!(prefs_store(&c,"alice",1,&explicit).ok(),Some(2));
     }
+    #[test]
+    fn projected_preference_save_preserves_unavailable_permitted_values_only(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE users(username TEXT PRIMARY KEY,role TEXT,enabled INTEGER);
+            CREATE TABLE family_access(username TEXT,source TEXT,level TEXT);
+            CREATE TABLE yandex_visible(cloud_id TEXT);
+            INSERT INTO users VALUES('alice','viewer',1);
+            INSERT INTO yandex_visible VALUES('cloud');
+            INSERT INTO family_access VALUES('alice','wifi:visible','view'),('alice','wifi:meter','view'),('alice','yandex:cloud','view');").unwrap();
+        let u=PublicAccount{username:"alice".into(),role:"viewer".into(),enabled:true,owner:false};
+        let mut saved=PersonalPrefs::default();
+        saved.groups.push(PersonalGroup{id:"g1".into(),name:"Group".into(),keys:vec!["yandex:cloud".into(),"wifi:visible".into(),"wifi:revoked".into()]});
+        saved.groups.push(PersonalGroup{id:"g2".into(),name:"Delete me".into(),keys:vec!["yandex:cloud".into()]});
+        saved.limits.insert("meter".into(),100.);
+        saved.limits.insert("revoked".into(),200.);
+        assert_eq!(prefs_store(&c,"alice",0,&saved).ok(),Some(1));
+        let sources=BTreeSet::from(["wifi:visible".into()]);
+        let meters=BTreeSet::new();
+        let mut visible=saved.clone();
+        prefs_filter(&mut visible,&sources,&meters);
+        assert_eq!(visible.groups[0].keys,vec!["wifi:visible"]);
+        assert!(visible.limits.is_empty());
+        // A hidden value may not be introduced (or forcibly re-submitted).
+        let mut forged=visible.clone();
+        forged.groups[0].keys.push("yandex:cloud".into());
+        assert!(matches!(prefs_save_visible(&c,&u,PersonalSave{revision:1,prefs:forged},&sources,&meters),Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert_eq!(prefs_row(&c,"alice").unwrap().1,1);
+        // Unrelated tariff save + explicit removal of a visible key and
+        // an entire group. Hidden still-authorized entries are preserved;
+        // revoked entries and removed groups are not.
+        visible.tariff.value=Some(5.);
+        visible.groups[0].keys.clear();
+        visible.groups.pop();
+        let Json(reply)=prefs_save_visible(&c,&u,PersonalSave{revision:1,prefs:visible.clone()},&sources,&meters).ok().unwrap();
+        assert_eq!(reply["prefs"],serde_json::to_value(&visible).unwrap());
+        assert_eq!(reply["revision"],2);
+        let (stored,rev)=prefs_row(&c,"alice").unwrap();
+        assert_eq!(rev,2);
+        assert_eq!(stored.groups.len(),1);
+        assert_eq!(stored.groups[0].keys,vec!["yandex:cloud"]);
+        assert_eq!(stored.limits,BTreeMap::from([("meter".into(),100.)]));
+        // Reappearance restores the hidden data to the normal projection.
+        let mut restored=stored.clone();
+        prefs_filter(&mut restored,&BTreeSet::from(["yandex:cloud".into()]),&BTreeSet::from(["meter".into()]));
+        assert_eq!(restored,stored);
+        // Stale writes and hidden limit injections remain rejected.
+        assert!(matches!(prefs_save_visible(&c,&u,PersonalSave{revision:1,prefs:visible.clone()},&sources,&meters),Err(ApiError(StatusCode::CONFLICT,_))));
+        let mut forged=visible;
+        forged.limits.insert("meter".into(),500.);
+        assert!(matches!(prefs_save_visible(&c,&u,PersonalSave{revision:2,prefs:forged},&sources,&meters),Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert_eq!(prefs_row(&c,"alice").unwrap(),(stored,2));
+    }
+
     #[test]fn personal_preferences_isolated_revision_and_acl(){
         let c=Connection::open_in_memory().unwrap();
         let mut p=PersonalPrefs::default();
