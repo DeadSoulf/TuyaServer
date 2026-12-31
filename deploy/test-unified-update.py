@@ -11,9 +11,9 @@ def exe(path,text):
     path.write_text(text);path.chmod(0o700)
 def component(version,core=False):
     return ('#!/bin/bash\ncase "$1" in\n--version) echo '+version+';;\n'+
-            ('verify-web-release) cat "$HOME/tuyaserver/data/web-update.request";;\ncheck|check-vault) :;;\nbackup) cp "$2" "$3";;\n' if core else '')+
+            ('verify-web-release) cat "$HOME/tuyaserver/data/web-update.request";;\ncheck|check-vault) if [[ $2 == */before-web-update.*/* && ${FAIL_KEEPER:-} == yes ]];then exit 1;fi;;\nbackup) cp "$2" "$3";;\n' if core else '')+
             '*) exit 2;;\nesac\n')
-def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False):
+def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False,keeper_failure=False):
     with tempfile.TemporaryDirectory(prefix='tuya-update-fixture-') as t:
         home=pathlib.Path(t); share=home/'.local/share'; root=share/'tuyaserver-rust-production'
         base=share/'tuyaserver-web-update';stage=base/'stage';noise=share/'tuyaserver-noise'
@@ -22,6 +22,16 @@ def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False):
         exe(root/'tuyaserver-core',component('1.1.49',True))
         exe(noise/'tuyaserver-noise',component('1.1.45'))
         (app/'index.html').write_text('old ui')
+        prior=root/'before-web-update.12345678';prior.mkdir()
+        (prior/'tuyaserver-core').write_text('older')
+        (prior/'index.html').write_text('older')
+        (prior/'tuyaserver.sqlite3').write_text('older')
+        unknown=root/'before-web-update.87654321';unknown.mkdir()
+        (unknown/'unrecognized').write_text('preserve')
+        outside=home/'protected';outside.mkdir()
+        (outside/'keep').write_text('keep')
+        link=root/'before-web-update.ABCDefgh';link.symlink_to(outside,target_is_directory=True)
+
         for f in ['server.key','server.pub','clients.txt']:(noise/f).write_text('fixture '+f)
         original={f:(noise/f).read_bytes() for f in ['server.key','server.pub','clients.txt']}
         (data/'tuyaserver.sqlite3').write_text('fixture database')
@@ -63,7 +73,7 @@ if [ "$1" = /proc/222/exe ];then printf '%s\n' "$HOME/.local/share/tuyaserver-no
 ''')
         exe(mock/'ss','#!/bin/sh\nprintf "LISTEN users:((noise,pid=222,fd=3))\\n"\n')
         worker=home/'worker.sh';exe(worker,source)
-        r=subprocess.run([str(worker)],env={**os.environ,'HOME':str(home),'FIXTURE_BIN':str(mock),'FAIL_NOISE':'yes' if fail else 'no','FAIL_CORE':'yes' if core_failure else 'no'},capture_output=True,text=True,timeout=15)
+        r=subprocess.run([str(worker)],env={**os.environ,'HOME':str(home),'FIXTURE_BIN':str(mock),'FAIL_NOISE':'yes' if fail else 'no','FAIL_CORE':'yes' if core_failure else 'no','FAIL_KEEPER':'yes' if keeper_failure else 'no'},capture_output=True,text=True,timeout=15)
         ok=gateway and not (fail or wrong or core_failure)
         assert (r.returncode==0)==ok,(name,r.returncode,r.stdout,r.stderr)
         v=subprocess.check_output([str(root/'tuyaserver-core'),'--version'],text=True).strip()
@@ -78,6 +88,14 @@ if [ "$1" = /proc/222/exe ];then printf '%s\n' "$HOME/.local/share/tuyaserver-no
         if ok:assert status.startswith('installed 1.1.50 ')
         elif fail or core_failure:assert status.strip()=='failed_previous_restored',status
         else:assert status.strip()=='failed_verification_manual_restart_required' and not (home/'events').exists()
+        if ok and not keeper_failure:
+            assert not prior.exists()
+            valid=[p for p in root.glob('before-web-update.*') if p.is_dir() and not p.is_symlink() and (p/'tuyaserver.sqlite3').is_file()]
+            assert len(valid)==1 and (valid[0]/'index.html').read_text()=='old ui',valid
+        if not ok or keeper_failure:assert prior.exists()
+        assert (unknown/'unrecognized').read_text()=='preserve'
+        assert link.is_symlink() and (outside/'keep').read_text()=='keep'
+
         if ok and active:assert (home/'events').read_text().splitlines()==['stop noise','stop core','start core','start noise']
         print('PASS',name)
 test('coordinated upgrade',True)
@@ -86,3 +104,5 @@ test('Core startup failure rolls back both',True,core_failure=True)
 test('missing gateway rejected before stopping',False)
 test('mismatched gateway version rejected before stopping',True,wrong=True)
 test('disabled Noise remains disabled',True,active=False)
+
+test('unverified rollback retained without undoing healthy update',True,keeper_failure=True)
