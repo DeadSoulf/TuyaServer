@@ -284,9 +284,29 @@
     "core_web_noise": "1.1.83",
     "base": "c4f71248c3d63e28e9f98fc55bbcf0ef9ebf257b",
     "web_smoke": "pass",
-    "ci": "pending",
+    "ci": "pass",
     "installed": false,
     "browser_acceptance": "pending",
-    "android_source_unchanged": true
+    "android_source_unchanged": true,
+    "native_run": 53017231025,
+    "release_commit": "326be37c93e55b93a40c045802131ca36ecb28f1",
+    "signature_verified": true,
+    "stage_sha256": "ec5bf28220f70be900d949c326913bf05f9ae872551b1910438987da30bc1fc6",
+    "cold_restore": "pass_47_files_core_noise_edge_mtls_9_devices",
+    "production_soak_samples": 280,
+    "production_soak_errors": 0
+  },
+  "android_mandatory_update": {
+    "version": "0.5.93",
+    "version_code": 100,
+    "ci": "pass",
+    "run": 53017942484,
+    "release_commit": "e28786619e40b4951388dd35f9218566a547c462",
+    "apk_sha256": "39db6b80ead3310acf20a1f34c2508958510856b1ebfa1fb3046cf2842e65abb",
+    "apk_bytes": 3318835,
+    "signature": "ci_verified_pinned_fingerprint",
+    "download_hash": "pass",
+    "zip_integrity": "pass",
+    "phone_acceptance": "pending"
   }
 }

@@ -1,5 +1,10 @@
 # Журнал изменений
 
+## 31.12.2026 · 18:37 UTC — выпуски 1.1.83 и Android 0.5.93 проверены
+
+- Native Linux CI 53017231025 success, immutable v1.1.83 (326be37c93e55b93a40c045802131ca36ecb28f1, 16 assets). Stage verified pinned: 1.1.83 326be37c93e55b93a40c045802131ca36ecb28f1 ec5bf28220f70be900d949c326913bf05f9ae872551b1910438987da30bc1fc6. Изолированный cold restore на копии реального 47-file snapshot: Core 1.1.83 health/vault/ACL/no physical control, Noise 1.1.83 listener, Edge 0.1.6 mTLS (1 регистрация, 9 записей, 1 read-only replay) PASS. Оригинал 47/47 PASS; install request не создан. Production 1.1.79: 280 замеров, 0 ошибок, 6/6 камер во всех; Core/Noise/Edge active, 0 рестартов. Установка после чистого суточного теста. Реальное перетаскивание пользователем пока не проверено.
+- Android CI 53017942484 build/publish success, immutable android-v0.5.93 (e28786619e40b4951388dd35f9218566a547c462), штатный signing fingerprint checked в build.sh, APK 3 318 835 bytes, SHA-256 39db6b80ead3310acf20a1f34c2508958510856b1ebfa1fb3046cf2842e65abb совпал с published digest при загрузке, ZIP integrity PASS. [Скачать подписанный APK](https://github.com/DeadSoulf/TuyaServer/releases/download/android-v0.5.93/TuyaServer.apk). Первую установку 0.5.93 необходимо подтвердить в Android; обязательная проверка начнёт действовать после неё. Телефон не изменён, приёмка пользователем ожидается.
+
 ## 31.12.2026 · кандидат Android 0.5.93 — обязательное обновление
 
 - При холодном запуске отдельный экран проверки до входа/PIN/биометрии, QR и основных polling-процессов.
