@@ -36,24 +36,32 @@ fn camera_rows(v:&Value)->Option<Vec<Value>>{
 // Only an allowlisted scalar projection from the existing loopback Frigate
 // go2rtc endpoint. Never forward producer URLs, SDP, credentials or errors.
 fn stream_info(v:Option<&Value>)->Value{
-    let Some(obj)=v.and_then(Value::as_object)else{return json!({"state":"not_configured","producers":0,"consumers":0,"codecs":[]})};
+    let Some(v)=v else{return json!({"state":"not_configured","producers":0,"consumers":0,"codecs":[]})};
+    let unknown=||json!({"state":"unknown","producers":null,"consumers":null,"codecs":[]});
+    let Some(obj)=v.as_object()else{return unknown()};
     let entries=|key:&str|match obj.get(key){Some(Value::Null)|None=>Some(&[][..]),Some(Value::Array(a)) if a.len()<=64=>Some(a.as_slice()),_=>None};
-    let (Some(producers),Some(consumers))=(entries("producers"),entries("consumers"))else{return json!({"state":"unknown","producers":null,"consumers":null,"codecs":[]})};
+    let (Some(producers),Some(consumers))=(entries("producers"),entries("consumers"))else{return unknown()};
+    // Malformed values are not evidence of configuration or negotiated tracks.
+    // Missing/null receiver lists are valid for an idle producer.
+    if producers.iter().any(|p|!p.is_object())||consumers.iter().any(|c|!c.is_object()){return unknown()}
     let mut codecs=std::collections::BTreeSet::new();
-    let mut negotiated=false;
+    let mut unrecognized=false;
     for p in producers{
-        let Some(receivers)=p.get("receivers").and_then(Value::as_array).filter(|a|a.len()<=64)else{continue};
-        negotiated|=!receivers.is_empty();
+        let receivers=match p.get("receivers"){
+            None|Some(Value::Null)=>continue,
+            Some(Value::Array(a)) if a.len()<=64=>a,
+            _=>return unknown()
+        };
         for r in receivers{
             if let Some(name)=r.pointer("/codec/codec_name").and_then(Value::as_str){
                 // Fixed tokens only; even malformed upstream data cannot project a URL.
                 if let Some(codec)=match name.to_ascii_lowercase().as_str(){
                     "h264"|"avc"=>Some("H264"),"h265"|"hevc"=>Some("H265"),"mjpeg"|"jpeg"=>Some("MJPEG"),"vp8"=>Some("VP8"),"vp9"=>Some("VP9"),"av1"=>Some("AV1"),"aac"=>Some("AAC"),"opus"=>Some("OPUS"),"pcma"=>Some("PCMA"),"pcmu"=>Some("PCMU"),"pcm_alaw"=>Some("PCMA"),"pcm_mulaw"=>Some("PCMU"),_=>None
-                }{codecs.insert(codec);}
-            }
+                }{codecs.insert(codec);}else{unrecognized=true}
+            }else{unrecognized=true}
         }
     }
-    let state=if negotiated{"negotiated"}else if !producers.is_empty(){"configured"}else{"no_producer"};
+    let state=if !codecs.is_empty(){"negotiated"}else if unrecognized{"unknown"}else if !producers.is_empty(){"configured"}else{"no_producer"};
     json!({"state":state,"producers":producers.len(),"consumers":consumers.len(),"codecs":codecs})
 }
 fn attach_go2rtc(result:&mut Value,raw:Option<&Value>){
@@ -70,7 +78,7 @@ fn attach_go2rtc(result:&mut Value,raw:Option<&Value>){
 }
 fn read(c:&reqwest::blocking::Client,port:u16,path:&str,max:usize)->anyhow::Result<Vec<u8>>{
     let r=c.get(format!("http://127.0.0.1:{port}/api/{path}")).send()?;
-    if !r.status().is_success(){anyhow::bail!("upstream status")}
+    if r.status()!=reqwest::StatusCode::OK||r.headers().contains_key(reqwest::header::CONTENT_RANGE){anyhow::bail!("upstream status")}
     let mut buf=Vec::new();r.take((max+1) as u64).read_to_end(&mut buf)?;
     if buf.len()>max{anyhow::bail!("upstream response too large")}
     Ok(buf)
@@ -114,6 +122,48 @@ pub(crate) fn probe(production:bool)->Value{
         assert_eq!(stream_info(None)["state"],"not_configured");assert_eq!(stream_info(Some(&json!({"producers":null,"consumers":null})))["state"],"no_producer");
         assert_eq!(stream_info(Some(&json!({"producers":vec![json!({});65]})))["state"],"unknown");
         let mut bad=result("available",None,vec![json!({"id":"front"})]);attach_go2rtc(&mut bad,Some(&json!([])));assert_eq!(bad["go2rtc"]["state"],"unavailable");assert!(bad["cameras"][0].get("go2rtc").is_none());
+    }
+    #[test]fn malformed_go2rtc_cannot_report_negotiated_or_unconfigured(){
+        for raw in [
+            json!(null),json!("private"),
+            json!({"producers":[null]}),json!({"consumers":[null]}),
+            json!({"producers":[{"receivers":"private"}]}),
+            json!({"producers":[{"receivers":vec![Value::Null;65]}]}),
+            json!({"producers":[{"receivers":[null]}]}),
+            json!({"producers":[{"receivers":[{}]}]}),
+            json!({"producers":[{"receivers":[{"codec":{"codec_name":"private"}}]}]})
+        ]{
+            let summary=stream_info(Some(&raw));assert_eq!(summary["state"],"unknown");assert_eq!(summary["codecs"],json!([]));
+            assert!(!summary.to_string().contains("private"));
+        }
+        for receiver_list in [Value::Null,json!([])]{
+            let summary=stream_info(Some(&json!({"producers":[{"receivers":receiver_list}]})));
+            assert_eq!(summary["state"],"configured");
+        }
+        assert_eq!(stream_info(None)["state"],"not_configured");
+        let v=json!({"producers":[{"receivers":[{},{"codec":{"codec_name":"aac"}}]}]});
+        let summary=stream_info(Some(&v));assert_eq!(summary["state"],"negotiated");assert_eq!(summary["codecs"],json!(["AAC"]));
+    }
+    #[test]fn only_complete_frigate_http_representations_are_used(){
+        use std::{io::{BufRead,BufReader,Write},net::TcpListener};
+        let _=rustls::crypto::ring::default_provider().install_default();
+        let client=reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        for (status,range,ok) in [
+            ("200 OK","",true),
+            ("206 Partial Content","Content-Range: bytes 0-1/8\r\n",false),
+            ("200 OK","Content-Range: bytes 0-1/8\r\n",false),
+        ]{
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();
+            let server=std::thread::spawn(move||{
+                let (mut sock,_)=listener.accept().unwrap();
+                sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader=BufReader::new(&mut sock);
+                loop{let mut line=String::new();if reader.read_line(&mut line).unwrap()==0||line=="\r\n"{break}}
+                drop(reader);
+                write!(sock,"HTTP/1.1 {status}\r\nContent-Length: 2\r\n{range}Connection: close\r\n\r\n{{}}").unwrap();
+            });
+            assert_eq!(read(&client,port,"stats",16).is_ok(),ok);server.join().unwrap();
+        }
     }
     #[test]fn frame_validation(){for s in ["","../x","a/b","a?x","%2f","a.b"]{assert!(!camera_id(s));}assert!(camera_id("front_01"));assert!(!jpeg(b"<html>"));assert!(jpeg(&[0xff,0xd8,0xff,0xd9]));assert!(matches!(frame(false,"front"),Err(FrameError::Disabled)));assert!(matches!(frame(true,"../x"),Err(FrameError::Invalid)));}
     #[test]fn version_safe(){assert_eq!(version(b"0.18.2-abcdef\n").as_deref(),Some("0.18.2-abcdef"));assert!(version(b"<html>").is_none());assert_eq!(probe(false)["state"],"preview_disabled");}

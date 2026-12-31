@@ -11,7 +11,7 @@ import struct
 import tarfile
 import tempfile
 
-TAG = "tuyaserver-edge:0.1.3"
+TAG = "tuyaserver-edge:0.1.4"
 PLATFORMS = {"amd64": (2, 62), "arm64": (2, 183), "armv5": (1, 40), "armv7": (1, 40)}
 
 

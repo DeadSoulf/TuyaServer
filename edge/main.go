@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.1.3"
+const version = "0.1.4"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {
@@ -134,7 +134,8 @@ func flush(ctx context.Context, cl *http.Client, endpoint string, s *State) erro
 
 // Reserve sequence numbers before use. A crash only skips unused numbers.
 // Seq on disk remains compatible with 0.1.0 and the diagnostic once command.
-// In normal service the last 60 samples are buffered in RAM, never on NAND.
+// The last 60 samples are buffered in RAM during service. A controlled stop
+// checkpoints only unsent samples; an abrupt power loss can still lose RAM.
 const reservationSize uint64 = 1440
 
 func (s *State) reserve(path string, high uint64) (uint64, error) {
@@ -152,7 +153,16 @@ func (s *State) reserve(path string, high uint64) (uint64, error) {
 	return end, nil
 }
 
-func run(ctx context.Context, dir string, once bool) error {
+// A controlled stop can retain the unsent suffix using the old on-disk
+// format. An empty queue needs no extra NAND write.
+func (s *State) checkpointPending(path string) error {
+	if len(s.Queue) == 0 {
+		return nil
+	}
+	return writeJSON(path, s)
+}
+
+func run(ctx context.Context, dir string, once bool) (retErr error) {
 	// Serialize both commands on the directory, since state.json is replaced.
 	lock, err := os.Open(dir)
 	if err != nil {
@@ -193,6 +203,18 @@ func run(ctx context.Context, dir string, once bool) error {
 	}
 	start := time.Now().Unix()
 	high := s.Seq
+	// Keep the existing state.json format: the saved Seq is the highest
+	// generated number, and the pending queue is its contiguous suffix.
+	// Only reclaim unused lease numbers after the last transport call has
+	// returned, while holding the same exclusive directory lock.
+	sampled := false
+	defer func() {
+		if !once && sampled && retErr == nil && ctx.Err() != nil {
+			if err := s.checkpointPending(path); err != nil {
+				retErr = fmt.Errorf("checkpoint pending telemetry: %w", err)
+			}
+		}
+	}()
 	var nextLog time.Time
 	for {
 		if ctx.Err() != nil {
@@ -212,6 +234,7 @@ func run(ctx context.Context, dir string, once bool) error {
 				return e
 			}
 			s.appendSample(start)
+			sampled = true
 		}
 		call, cancel := context.WithTimeout(ctx, 25*time.Second)
 		e = flush(call, cl, c.Endpoint, &s)

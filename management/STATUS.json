@@ -8,7 +8,7 @@
   "backup": {"format":2,"daily":"success","restore_rehearsal":"passed","files":47,"edge_saved_devices":9,"retained_verified_snapshots":1,"rollback_copies":1,"previous_core":"1.1.76","isolated_cold_start":"passed_actual_47_file_backup_core_noise_edge_mtls_9_devices","full_disaster_restore":"pending_new_host","external_encrypted_export":"synthetic_verified_destination_unset"},
   "schema_version": 1,
   "observed_date": "2026-12-31",
-  "candidate": {"core_web_noise":"1.1.78","edge":"0.1.3","ci":"pending","installed":false},
+  "candidate": {"core_web_noise":"1.1.79","edge":"0.1.4","ci":"pending","installed":false,"prior_edge_release":"0.1.3_signed_ci_pass","prior_core":"1.1.78_ci_pending"},
   "source_base": "b19deec51e2706be6506cfa339c626c3200aaf31",
   "edge": {"release":"edge-v0.1.2","scope":"telemetry_and_dhcp_arp_inventory","signed_manifest_verified":true,"routeros_acceptance":"recent_report_verified_boot_pending","deployment":"private_hub_relay","hub_version":"0.1.2","saved_inventory_verified":true},
   "production": {

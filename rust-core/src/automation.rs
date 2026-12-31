@@ -218,7 +218,7 @@ pub(crate) fn simulate_once(
     request_id: Option<&str>,
 ) -> Result<Value> {
     let Some(key) = request_id else {
-        return simulate(c, id, button, event, now);
+        return simulate_verified(c, id, button, event, now).map(|(result, _)| result);
     };
     if key.len() != 36
         || !key.bytes().enumerate().all(|(i, b)| {
@@ -247,12 +247,52 @@ pub(crate) fn simulate_once(
     {
         bail!("simulation request ledger full")
     }
-    let result = simulate(c, id, button, event, now)?;
-    c.execute(
+    let (result, audit_id) = simulate_verified(c, id, button, event, now)?;
+    let button = i64::try_from(button)?;
+    let serialized = result.to_string();
+    if c.execute(
         "INSERT INTO scenario_simulation_requests VALUES(?1,?2,?3,?4,?5)",
-        params![key, id, i64::try_from(button)?, event, result.to_string()],
+        params![key, id, button, event, serialized],
+    )? != 1 {
+        bail!("simulation request was not recorded");
+    }
+    let recorded: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_simulation_requests
+         WHERE request_id=?1 AND scenario_id=?2 AND button=?3 AND event=?4 AND result_json=?5)",
+        params![key, id, button, event, serialized],
+        |r| r.get(0),
     )?;
+    if !recorded || !simulation_audit_exists(c, audit_id, id, now, &serialized)? {
+        bail!("simulation request or audit did not persist");
+    }
     Ok(result)
+}
+
+/// The Web/mobile entry points already hold the immediate transaction.
+/// Do not return a successful simulation when an audit write was suppressed.
+fn simulate_verified(
+    c: &Connection,
+    id: i64,
+    button: u64,
+    event: &str,
+    now: i64,
+) -> Result<(Value, i64)> {
+    let previous: i64 = c.query_row("SELECT COALESCE(MAX(id),0) FROM scenario_tests", [], |r| r.get(0))?;
+    let result = simulate(c, id, button, event, now)?;
+    let audit_id = c.last_insert_rowid();
+    if audit_id <= previous || !simulation_audit_exists(c, audit_id, id, now, &result.to_string())? {
+        bail!("simulation audit was not recorded");
+    }
+    Ok((result, audit_id))
+}
+
+fn simulation_audit_exists(c: &Connection, audit_id: i64, id: i64, now: i64, result: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_tests
+         WHERE id=?1 AND scenario_id=?2 AND ts=?3 AND result_json=?4)",
+        params![audit_id, id, now, result],
+        |r| r.get(0),
+    )?)
 }
 pub(crate) fn timezone(c: &Connection) -> Result<String> {
     Ok(
@@ -1065,6 +1105,40 @@ mod tests {
             4
         );
     }
+    #[test]
+    fn simulation_requires_persisted_audit_and_idempotency_record() {
+        let mut c=Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("schema22.sql")).unwrap();
+        c.execute("INSERT INTO devices(id,name,protocol,category) VALUES('fixture','hub','3.5','wg2')",[]).unwrap();
+        c.execute("INSERT INTO zigbee_nodes(gateway_id,cid,name,category,product) VALUES('fixture','remote','remote','wxkg','tzvbimpq'),('fixture','relay','relay','kg','LnAjU2Xj3hTvIHQ1')",[]).unwrap();
+        let id=scenario_save(&c,serde_json::from_value(json!({"scenario_id":null,"name":"fixture","trigger":{"source":"fixture/remote","button":1,"event":"click"},"actions":[{"target":"fixture/relay","action":"on"}]})).unwrap()).unwrap()["id"].as_i64().unwrap();
+        let key="00000000-0000-4000-8000-000000000001";
+        let next="00000000-0000-4000-8000-000000000002";
+        let original=simulate_once(&c,id,1,"click",100,Some(key)).unwrap();
+        for trigger in [
+            "CREATE TRIGGER broken BEFORE INSERT ON scenario_tests BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TRIGGER broken BEFORE INSERT ON scenario_simulation_requests BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TRIGGER broken AFTER INSERT ON scenario_simulation_requests BEGIN UPDATE scenario_simulation_requests SET result_json='{}' WHERE request_id=NEW.request_id; END",
+            "CREATE TRIGGER broken AFTER INSERT ON scenario_simulation_requests BEGIN DELETE FROM scenario_tests WHERE id=(SELECT MAX(id) FROM scenario_tests); END"
+        ] {
+            c.execute_batch(trigger).unwrap();
+            {
+                let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+                assert!(simulate_once(&tx,id,1,"click",100,Some(next)).is_err());
+                tx.rollback().unwrap();
+            }
+            assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+            assert_eq!(c.query_row("SELECT count(*) FROM scenario_simulation_requests",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+            assert_eq!(simulate_once(&c,id,1,"click",101,Some(key)).unwrap(),original);
+            c.execute_batch("DROP TRIGGER broken").unwrap();
+        }
+        c.execute_batch("CREATE TRIGGER broken BEFORE INSERT ON scenario_tests BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        assert!(simulate_once(&c,id,1,"click",100,None).is_err());
+        c.execute_batch("DROP TRIGGER broken").unwrap();
+        assert_eq!(simulate_once(&c,id,1,"click",100,Some(next)).unwrap()["commands_sent"],0);
+        assert_eq!(c.query_row("SELECT count(*) FROM scenario_tests",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+    }
+
     #[test]
     fn compound_logic_hold_hysteresis_and_unknown() {
         let c = Connection::open_in_memory().unwrap();
