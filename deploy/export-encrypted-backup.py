@@ -35,6 +35,7 @@ def main():
     if a.backup.resolve() in a.output.parent.resolve().parents or a.backup.resolve() == a.output.parent.resolve():
         raise ValueError("Output must be outside backup directory")
     backup.verify_files(a.backup)
+    backup.check_edge(a.backup)
     manifest = json.loads((a.backup / "manifest.json").read_text())
     names = sorted([*manifest["files"], "manifest.json"])
     der = subprocess.check_output(["openssl","x509","-in",a.certificate,"-outform","DER"])

@@ -53,6 +53,7 @@ def catalogue(binary):
         Test("backup_control", ("bash", "deploy/test-backup.sh")),
         Test("backup_wal", (py, "deploy/test-backup-wal.py", core)),
         Test("backup_daily", (py, "deploy/test-daily-backup.py")),
+        Test("backup_edge", (py, "deploy/test-edge-backup.py"), 60),
         Test("backup_encrypted", (py, "deploy/test-encrypted-backup.py"), 120),
     ]
     return [Test("plan", (py, "management/check_plan.py")),

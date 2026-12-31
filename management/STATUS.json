@@ -1,29 +1,32 @@
 {
-  "quality":{"base": "5b6c403", "rust_passed": 232, "ignored_lan": 1, "web_passed": 17, "unwrap_before": 49, "unwrap_after": 21, "deployed": false},
+  "quality":{"base": "5b6c403", "rust_passed": 232, "ignored_lan": 1, "web_passed": 17, "unwrap_before": 49, "unwrap_after": 21, "deployed": true},
   "edge_list":{"core":"1.1.77","android":"0.5.92","chromium":"passed","hardware_acceptance":"pending"},
   "edge_identity":{"base":"5bb7b05","core_tests":"passed","chromium":"passed","phone_acceptance":"pending"},
-  "web_add":{"base":"7be51a0","chromium":"passed","api_parity":"passed","deployed":false},
+  "web_add":{"base":"7be51a0","chromium":"passed","api_parity":"passed","deployed":true},
   "plan_readings": {"base":"3825963","web":"passed","api_parity":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
   "plan_sync": {"base":"eedcd40","api_test":"passed","web_test":"passed","android_source_test":"passed","deployed":true,"core_web_noise":"1.1.75","android_release":"0.5.90","phone_acceptance":"pending"},
+  "backup": {"format":2,"daily":"success","restore_rehearsal":"passed","files":47,"edge_saved_devices":9,"retained_verified_snapshots":1,"rollback_copies":1,"previous_core":"1.1.76","full_disaster_restore":"pending","external_encrypted_export":"synthetic_verified_destination_unset"},
   "schema_version": 1,
-  "observed_date": "2026-12-30",
-  "source_base": "d8ec779a9e475cd96363a58d0e7a684729d36e8f",
-  "edge": {"release":"edge-v0.1.1-r1","scope":"telemetry","signed_manifest_verified":true,"routeros_acceptance":"telemetry_verified_boot_pending","deployment":"private_hub_relay"},
+  "observed_date": "2026-12-31",
+  "source_base": "b19deec51e2706be6506cfa339c626c3200aaf31",
+  "edge": {"release":"edge-v0.1.2","scope":"telemetry_and_dhcp_arp_inventory","signed_manifest_verified":true,"routeros_acceptance":"recent_report_verified_boot_pending","deployment":"private_hub_relay","hub_version":"0.1.2","saved_inventory_verified":true},
   "production": {
-    "core": "1.1.72",
-    "noise": "1.1.72",
+    "core": "1.1.77",
+    "web": "1.1.77",
+    "noise": "1.1.77",
     "web_port": 8080,
     "noise_port": 8181,
     "preview_port_8443": "not_listening",
     "health": "ok",
     "cameras_receiving": 6,
-    "soak": "27.12: 1.1.72, first sample PASS, SQLite OK, 6/6 receiving. Full 24h pending."
+    "soak": "31.12: Core/Noise/Edge active, SQLite/vault OK, six cameras positive FPS and archive entries. No full 24h claim."
   },
   "android": {
     "published": "0.5.92",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
-    "installed_version": "0.5.80 (owner report), 0.5.86 pending confirmation"
+    "installed_version": "exact build not re-confirmed",
+    "owner_acceptance": "31.12: Android checked by owner, no errors found so far; individual scenarios and exact APK not recorded"
   },
   "agent_runtime": {
     "profiles": "configured_in_repository",

@@ -6,6 +6,10 @@ The SQLite snapshot is online; other state is copied and checked for changes.
 For a coordinated snapshot of all state, run while both services are stopped.
 """
 import argparse
+import fcntl
+import ipaddress
+import re
+import time
 import base64
 import hmac
 import hashlib
@@ -21,6 +25,11 @@ HOME = Path.home()
 DATA = HOME / "tuyaserver/data"
 CORE = HOME / ".local/share/tuyaserver-rust-production"
 NOISE = HOME / ".local/share/tuyaserver-noise"
+EDGE = HOME / ".local/share/tuyaserver-edge"
+EDGE_BINARY = HOME / ".local/bin/tuyaserver-edge"
+EDGE_REQUIRED = {"edge/hub.json", "edge/issuer.json", "edge/tuyaserver-edge", "systemd/tuyaserver-edge.service"}
+EDGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}\Z")
+EDGE_MAC = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\Z")
 UPDATE = HOME / ".local/share/tuyaserver-web-update"
 UNITS = HOME / ".config/systemd/user"
 BINARY = CORE / "tuyaserver-core"
@@ -67,6 +76,7 @@ def copy_file(src, dest):
 
 def copy_tree(src, dst, skip=()):
     private_dir(src)
+    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
     for f in sorted(src.iterdir()):
         if f.name in skip:
             continue
@@ -82,7 +92,14 @@ def verify_files(root):
     manifest = root / "manifest.json"
     if not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > 1024 * 1024:
         raise ValueError("Invalid manifest")
-    files = json.loads(manifest.read_text())["files"]
+    doc = json.loads(manifest.read_text())
+    files = doc["files"]
+    if doc.get("format") not in (1, 2):
+        raise ValueError("Unsupported backup format")
+    if doc["format"] == 2:
+        enabled = "systemd/tuyaserver-edge.service" in files or any(n.startswith("edge/") for n in files)
+        if type(doc.get("edge")) is not bool or doc["edge"] != enabled or (enabled and not EDGE_REQUIRED.issubset(files)):
+            raise ValueError("Incomplete Edge backup")
     if not isinstance(files, dict) or not REQUIRED.issubset(files):
         raise ValueError("Incomplete backup")
     actual = {}
@@ -103,6 +120,135 @@ def verify_files(root):
     if any(n.startswith("noise/") for n in files) and not noise.issubset(files):
         raise ValueError("Incomplete Noise state")
     return len(files)
+
+def edge_files(directory, required=False):
+    if not directory.exists() and not directory.is_symlink():
+        if required:
+            raise ValueError("Missing Edge registry directory")
+        return {}
+    private_dir(directory)
+    rows = {}
+    for p in sorted(directory.iterdir()):
+        st = p.lstat()
+        if (p.suffix != ".json" or not EDGE_ID.fullmatch(p.stem) or
+                not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or
+                st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 300000):
+            raise ValueError("Unsafe Edge record")
+        rows[p.stem] = p
+    return rows
+
+def capture_edge(root):
+    private_dir(EDGE)
+    fd = os.open(EDGE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("Edge registry busy; retry backup")
+                time.sleep(0.05)
+        # The Hub and Core share this directory lock. Copy persistent state
+        # only; never restore expired or executable discovery requests/results.
+        dest = root / "edge"
+        dest.mkdir(mode=0o700)
+        for name in ("hub.json", "issuer.json"):
+            p = EDGE / name
+            st = p.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_size > 65536:
+                raise ValueError("Unsafe Edge identity")
+            copy_file(p, dest / name)
+        for folder in ("nodes", "registry", "inventory"):
+            (dest / folder).mkdir(mode=0o700)
+            for p in edge_files(EDGE / folder, required=folder != "inventory").values():
+                copy_file(p, dest / folder / p.name)
+        copy_file(EDGE_BINARY, dest / "tuyaserver-edge")
+    finally:
+        os.close(fd)
+
+def check_edge(root):
+    doc = json.loads((root / "manifest.json").read_text()) if (root / "manifest.json").is_file() else None
+    if doc is not None and doc["format"] == 1 and not (root / "edge").exists():
+        return None  # legacy snapshot: readable, but Edge was not included
+    edge = root / "edge"
+    if not edge.exists():
+        return None
+    private_dir(edge)
+    def read(p):
+        return json.loads(p.read_text())
+    def openssl(*args, data=None):
+        return subprocess.run(["openssl", *args], input=data, check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    hub = read(edge / "hub.json")
+    issuer = read(edge / "issuer.json")
+    def pem(value):
+        if not isinstance(value, str) or len(value) > 65536:
+            raise ValueError("Invalid Edge certificate data")
+        return value.encode("ascii")
+    def cert_der(value):
+        return openssl("x509", "-outform", "DER", data=pem(value))
+    def verify_pair(cert, key):
+        public = openssl("x509", "-pubkey", "-noout", data=pem(cert))
+        expected = openssl("pkey", "-pubin", "-outform", "DER", data=public)
+        actual = openssl("pkey", "-pubout", "-outform", "DER", data=pem(key))
+        if not hmac.compare_digest(expected, actual):
+            raise ValueError("Edge certificate and private key differ")
+        return cert_der(cert)
+    ca = verify_pair(hub["CA"], issuer)
+    verify_pair(hub["Cert"], hub["Key"])
+    host = ipaddress.ip_address(hub["Host"])
+    if not (host.is_private or host.is_loopback):
+        raise ValueError("Invalid Edge Hub host")
+    nodes = edge_files(edge / "nodes")
+    registry = edge_files(edge / "registry")
+    inventory = edge_files(edge / "inventory")
+    sites = {}
+    def valid_id(value):
+        return isinstance(value, str) and EDGE_ID.fullmatch(value) is not None
+    with tempfile.TemporaryDirectory(prefix=".edge-verify-", dir=root.parent) as tmp:
+        ca_path = Path(tmp) / "ca.pem"
+        cert_path = Path(tmp) / "cert.pem"
+        ca_path.write_bytes(pem(hub["CA"]))
+        def verify_chain(value, purpose, ip=None):
+            cert_path.write_bytes(pem(value))
+            args = ["verify", "-no_check_time", "-CAfile", str(ca_path), "-purpose", purpose]
+            if ip is not None:
+                args += ["-verify_ip", str(ip)]
+            openssl(*args, str(cert_path))
+        openssl("verify", "-no_check_time", "-CAfile", str(ca_path), str(ca_path))
+        verify_chain(hub["Cert"], "sslserver", host)
+        for name, path in nodes.items():
+            row = read(path)
+            if row["Node"] != name or not valid_id(row["Site"]) or cert_der(row["CA"]) != ca:
+                raise ValueError("Invalid Edge enrollment")
+            der = verify_pair(row["Cert"], row["Key"])
+            verify_chain(row["Cert"], "sslclient")
+            sites[name] = (row["Site"], hashlib.sha256(der).digest())
+        revoked = 0
+        for name, path in registry.items():
+            row = read(path)
+            if name not in sites or row["Node"] != name or row["Site"] != sites[name][0] or type(row["Revoked"]) is not bool:
+                raise ValueError("Invalid Edge registration")
+            pin = row["Fingerprint"]
+            if (not isinstance(pin, list) or len(pin) != 32 or
+                    any(type(x) is not int or not 0 <= x <= 255 for x in pin) or
+                    not hmac.compare_digest(bytes(pin), sites[name][1])):
+                raise ValueError("Edge registration fingerprint differs")
+            revoked += row["Revoked"]
+        devices = 0
+        for site, path in inventory.items():
+            rows = read(path)
+            if not isinstance(rows, dict) or len(rows) > 512:
+                raise ValueError("Invalid Edge inventory")
+            for mac, row in rows.items():
+                if (not EDGE_MAC.fullmatch(mac) or row.get("mac") != mac or
+                        row.get("site") != site or row.get("state") != "added" or
+                        not valid_id(row.get("node"))):
+                    raise ValueError("Invalid saved Edge device")
+                devices += 1
+    return len(registry), revoked, devices
 
 def check_database(root):
     for args in (["check", root / "data/tuyaserver.sqlite3"],
@@ -166,6 +312,10 @@ def capture(parent):
                 copy_file(f, root / "systemd" / folder.name / f.name)
         if NOISE.exists() or NOISE.is_symlink():
             copy_tree(NOISE, root / "noise")
+        edge_enabled = EDGE.exists() or EDGE.is_symlink() or (root / "systemd/tuyaserver-edge.service").exists()
+        if edge_enabled:
+            capture_edge(root)
+            check_edge(root)
         for f in ("github-trusted.key", "trusted.key", "web-update-user.sh", "github-update-fetch.py"):
             copy_file(UPDATE / f, root / "update" / f)
         automation = HOME / ".local/share/tuyaserver-backup-tools"
@@ -184,7 +334,7 @@ def capture(parent):
                 p.unlink()
         files = {f.relative_to(root).as_posix(): digest(f) for f in root.rglob("*") if f.is_file()}
         with (root / "manifest.json").open("x") as f:
-            json.dump({"format": 1, "files": files}, f, sort_keys=True)
+            json.dump({"format": 2, "edge": edge_enabled, "files": files}, f, sort_keys=True)
             f.flush()
             os.fsync(f.fileno())
         count = verify_files(root)
@@ -203,8 +353,13 @@ def rehearsal(root, parent):
         verify_files(target)
         check_database(target)
         check_credentials(target)
+        edge = check_edge(target)
         # No service activation, secrets stay on this host.
         print(f"Restore rehearsal PASS: {count} files, SQLite, vault, cloud authentication, TLS and Noise identity")
+        if edge is not None:
+            print(f"Edge restore rehearsal PASS: {edge[0]} registrations, {edge[1]} revoked, {edge[2]} saved devices")
+        elif "systemd/tuyaserver-edge.service" in json.loads((target / "manifest.json").read_text())["files"]:
+            print("Legacy backup: Edge data not included")
     finally:
         shutil.rmtree(target)
 
