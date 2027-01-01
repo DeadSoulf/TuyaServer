@@ -183,6 +183,44 @@ async function editorSmoke(){
  h.lostpointercapture({...upStart,type:'lostpointercapture'});assert.deepEqual(stored,beforeCancel);
  console.log('MAP RELOCATION PASS: quick editor link, drop existing, no duplicate, final pointer position, cancellation');
 
+ // Direct camera rotation uses the selected marker's separate handle, not translation.
+ const camera={...marker,id:'camera1',kind:'camera',name:'Камера тест',device:'camera:cam_'+'1'.repeat(32),angle:350,fov:75,range:120};
+ stored.objects.push(camera);stored.revision++;await poll();
+ const selectCamera=()=>$('siteList').children.find(n=>n.textContent==='Камера тест · Камера').onclick();
+ const handle=()=>$('siteWorld').children.find(n=>n.attrs['data-camera-rotate']==='1');
+ const rotateTarget={closest:q=>q==='[data-object]'?{dataset:{object:camera.id}}:q==='[data-camera-rotate]'?{}:null};
+ assert(!handle());selectCamera();assert(handle());
+ const eventAt=()=>{const g=handle(),circle=g.children.find(n=>n.tag==='circle'),m=$('siteWorld').attrs.transform.match(/translate\(([^ ]+) ([^)]+)\) scale\(([^)]+)\)/),ox=+m[1],oy=+m[2],scale=+m[3],cx=camera.x*scale+ox,cy=camera.y*scale+oy;
+  const start={pointerId:2,target:rotateTarget,button:0,clientX:circle.attrs.cx*scale+ox,clientY:circle.attrs.cy*scale+oy};
+  return {start,cx,cy,turn:deg=>{const a=deg*Math.PI/180,x=start.clientX-cx,y=start.clientY-cy;return {...start,clientX:cx+x*Math.cos(a)-y*Math.sin(a),clientY:cy+x*Math.sin(a)+y*Math.cos(a),type:'pointerup'}}}
+ };
+ const cameraStored=()=>stored.objects.find(o=>o.id===camera.id);
+ let r=eventAt(),prevWrites=writes,prevRev=stored.revision,prevCount=stored.objects.length;
+ h.pointerdown(r.start);await h.pointerup({...r.start,type:'pointerup'});assert.equal(writes,prevWrites);
+ h.pointerdown(r.start);await h.pointerup(r.turn(90));
+ assert.equal(writes,prevWrites+1);assert.equal(stored.revision,prevRev+1);assert.equal(stored.objects.length,prevCount);
+ assert.deepEqual(cameraStored(),{...camera,angle:80});
+ // Reload from server: same marker ID, preserved sector and icon direction.
+ await $('siteReload').onclick();selectCamera();assert(handle());
+ const cameraGroup=$('siteWorld').children.find(n=>n.attrs['data-object']===camera.id&&!n.attrs['data-camera-rotate']);
+ assert.equal(cameraGroup.children.find(n=>n.tag==='image').attrs.transform,'rotate(80 '+camera.x+' '+camera.y+')');
+ r=eventAt();h.pointerdown(r.start);h.pointermove(r.turn(-90));h.pointercancel({...r.turn(-90),type:'pointercancel'});
+ assert.equal(cameraStored().angle,80);assert.equal(writes,prevWrites+1);
+ assert.equal($('siteWorld').children.find(n=>n.attrs['data-object']===camera.id&&!n.attrs['data-camera-rotate']).children.find(n=>n.tag==='image').attrs.transform,'rotate(80 '+camera.x+' '+camera.y+')');
+ r=eventAt();h.pointerdown(r.start);await h.pointerup(r.turn(-90));assert.equal(cameraStored().angle,350);assert.equal(writes,prevWrites+2);
+ // Existing unsaved edits must not be auto-published by rotating the camera.
+ $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});selectCamera();r=eventAt();h.pointerdown(r.start);await h.pointerup(r.turn(45));
+ assert.equal(writes,prevWrites+2);assert.equal(cameraStored().angle,350);assert(!$('siteCommit').disabled);
+ await $('siteCommit').onclick();assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);
+ // A concurrent server revision refuses auto-save, keeping the local draft.
+ selectCamera();r=eventAt();stored.revision++;h.pointerdown(r.start);await h.pointerup(r.turn(90));
+ assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);assert(!$('siteCommit').disabled);assert($('sitePlanStatus').textContent.includes('Экспортируйте черновик'));
+ await $('siteReload').onclick();selectCamera();
+ assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert(!handle());
+ assert(site.mount('siteEditor'));await site.open();selectCamera();r=eventAt();
+ writable=false;await site.open();assert(!handle());h.pointerdown(r.start);await h.pointerup(r.turn(90));assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);
+ console.log('CAMERA ROTATION PASS: direct handle, 360° wrap, reload, cancel, clean/draft save, conflict, viewer/writable controls and no duplicate');
+
  console.log('WEB ADD PASS: partial inventory, drafts, room, autosave, duplicate and overlap');
  console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
  writable=false;await site.open();assert($('siteEdit').hidden&&$('siteEdit').disabled);const beforeDenied=writes;

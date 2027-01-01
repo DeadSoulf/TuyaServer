@@ -62,7 +62,7 @@ const site=(()=>{
  const snapshot=()=>JSON.stringify({name:planName,objects});
  function checkpoint(){const next=snapshot();if(baseline!==null&&next!==baseline){undo.push(baseline);if(undo.length>50)undo.shift();redo=[]}baseline=next}
  function restore(stack,other){if(!editorMode||busy||!stack.length)return;other.push(snapshot());const d=JSON.parse(stack.pop());objects=d.objects;planName=d.name;baseline=snapshot();dirty=true;selected=null;draw();panel();status()}
- function mode(v){editorMode=v;$('sitemap').classList.toggle('site-editor',v);$('siteTitle').textContent=v?'Графический редактор плана':'План дома';$('siteSubtitle').textContent=v?'Помещения, стены, окна, двери и устройства':'Текущие показания и управление устройствами';for(const e of $('sitemap').querySelectorAll('[data-site-editor]'))e.hidden=!v;if(!v){for(const k of Object.keys(names))layers.add(k);for(const c of $('obsMapLayers').querySelectorAll('input'))c.checked=true;selected=null}setEdit(v);selectPlan();draw();panel()}
+ function mode(v){editorMode=v;$('sitemap').classList.toggle('site-editor',v);$('siteTitle').textContent=v?'Графический редактор плана':'План дома';$('siteSubtitle').textContent=v?'Перемещение объектов; выберите камеру и потяните ручку ↻ для поворота направления':'Текущие показания и управление устройствами';for(const e of $('sitemap').querySelectorAll('[data-site-editor]'))e.hidden=!v;if(!v){for(const k of Object.keys(names))layers.add(k);for(const c of $('obsMapLayers').querySelectorAll('input'))c.checked=true;selected=null}setEdit(v);selectPlan();draw();panel()}
  function mount(id){
   const embedded=id==='overview'&&isAdmin(),visible=isAdmin()&&(embedded||id==='sitemap'||id==='siteEditor'),host=$(embedded?'overviewPlanMount':'sitePage'),map=$('sitemap');
   if(map.parentNode!==host)host.append(map);$('overviewPlanMount').hidden=!embedded;map.hidden=!visible;
@@ -146,7 +146,7 @@ const site=(()=>{
   let message='';
   try{const d=await api('site-plans/save',body);if(n!==seq||who!==activeUser)return;planId=d.id;revision=d.revision;dirty=false;const list=await api('site-plans');if(n!==seq||who!==activeUser)return;plans=list.plans;writable=list.writable===true;selectPlan();message='Сохранено: '+planName}
   catch(e){if(n===seq&&who===activeUser)message=!dirty?'План сохранён, список пока не обновлён':e.httpStatus===409?'План изменён на другом устройстве. Экспортируйте черновик и загрузите новую версию с сервера.':e.message+' · черновик можно экспортировать; не повторяйте без проверки'}
-  finally{if(n===seq&&who===activeUser){busy=false;setEdit(editorMode);status(message);panel()}}
+  finally{if(n===seq&&who===activeUser){busy=false;setEdit(editorMode);status(message);draw();panel()}}
  };
  $('siteDelete').onclick=async()=>{
   if(busy||!writable||!planId||dirty||!confirm('Удалить план «'+planName+'» с сервера? Устройства останутся в реестре.')){if(dirty)status('Сначала сохраните или отмените черновик');return}
@@ -206,7 +206,7 @@ const site=(()=>{
     const state=mapReadings.get(o.device);
     const online=kind==='camera'?d?.online:state?.online&&state.fresh&&performance.now()-mapReadAt<=45000;
     g.append(node('circle',{cx:o.x,cy:o.y,r:12,fill:online?'#166534':'#494348',stroke:active?stroke:'#e4bd78','stroke-width':active?3:1.5}));
-    g.append(node('image',{x:o.x-11,y:o.y-11,width:22,height:22,href:artworkURL(kind==='camera'?{kind:'camera'}:d||{}),'pointer-events':'none'}));
+    g.append(node('image',{x:o.x-11,y:o.y-11,width:22,height:22,href:artworkURL(kind==='camera'?{kind:'camera'}:d||{}),...(kind==='camera'?{transform:'rotate('+o.angle+' '+o.x+' '+o.y+')'}:{}),'pointer-events':'none'}));
    }
    if(edit||!['wall','door','window','furniture'].includes(kind))g.append(node('text',{x:o.x+(shape(o)?8:16),y:o.y+(shape(o)?20:4),fill:'#edf4ff','font-size':13,'pointer-events':edit&&!shape(o)?'visiblePainted':'none'},o.name));
    if(kind==='device'&&o.device){
@@ -221,6 +221,17 @@ const site=(()=>{
    const widest=Math.max(1,...rows.map(t=>measure?.measureText(t).width||t.length*26));
    const size=Math.min(44,44*r.w*.85/widest,r.h/(rows.length*1.5));
    rows.forEach((v,i)=>world.append(node('text',{x,y:y+(i-(rows.length-1)/2)*size*1.2,fill:'#edf4ff',opacity:.45,'font-size':size,'font-family':'sans-serif','font-weight':700,'text-anchor':'middle','dominant-baseline':'central','pointer-events':'none'},v)));
+  }
+  // The selected camera's handle sits above all markers, independent of plan zoom.
+  const camera=get();
+  if(edit&&writable&&!busy&&camera?.kind==='camera'){
+   const a=camera.angle*Math.PI/180,distance=12+27/scale,x=camera.x+distance*Math.cos(a),y=camera.y+distance*Math.sin(a);
+   const g=node('g',{'data-object':camera.id,'data-camera-rotate':'1',cursor:'grab'});
+   g.append(node('line',{x1:camera.x,y1:camera.y,x2:x,y2:y,stroke:'#e4bd78','stroke-width':2/scale,'stroke-dasharray':4/scale+' '+3/scale,'pointer-events':'none'}));
+   g.append(node('circle',{cx:x,cy:y,r:11/scale,fill:'#25231f',stroke:'#e4bd78','stroke-width':2/scale}));
+   g.append(node('text',{x,y,fill:'#e4bd78','font-size':15/scale,'font-weight':700,'text-anchor':'middle','dominant-baseline':'central','pointer-events':'none'},'↻'));
+   g.append(node('title',{},'Повернуть направление камеры на плане'));
+   world.append(g);
   }
   $('siteZoom').textContent=Math.round(scale*100)+'%';
  }
@@ -237,7 +248,7 @@ const site=(()=>{
   if(shape(o)){field('Ширина','w','number',20,1000);field('Высота','h','number',20,1000);field('Поворот, °','angle','number',0,359)}
   else{const l=el('label','Привязка к устройству'),s=el('select');energyOption(s,'','Без привязки');for(const [k,d] of list)if((d.type==='camera')===(o.kind==='camera'))energyOption(s,k,d.name+(d.location?' · '+d.location:''));if(o.device&&!list.has(o.device))energyOption(s,o.device,'Сохранённая привязка (нет в реестре)');s.value=o.device;s.onchange=()=>{o.device=s.value;const d=list.get(s.value);if(d){if(o.name===names[o.kind])o.name=d.name;o.room=siteRoomAt(objects,o.x,o.y)}save();draw();panel()};l.append(s);box.append(l)}
   if(['device','camera'].includes(o.kind)){const l=el('label','Помещение на плане'),s=el('select');energyOption(s,'','Без помещения');for(const r of objects.filter(x=>x.kind==='room'))energyOption(s,r.id,r.name);s.value=o.room||'';s.onchange=()=>{o.room=s.value;save();draw();panel()};l.append(s);box.append(l)}
-  if(o.kind==='camera'){field('Направление, ° (0 = вправо)','angle','number',0,359);field('Угол обзора, °','fov','number',10,180);field('Дальность, условные единицы','range','number',20,600)}
+  if(o.kind==='camera'){box.append(el('small','Перетащите круглую ручку ↻ возле камеры для поворота сектора. Это не PTZ.'));field('Направление, ° (0 = вправо)','angle','number',0,359);field('Угол обзора, °','fov','number',10,180);field('Дальность, условные единицы','range','number',20,600)}
   const del=el('button','Удалить объект','danger');del.onclick=()=>{if(!confirm('Удалить объект карты? Устройство из реестра не удаляется.'))return;objects=objects.filter(x=>x.id!==selected);for(const x of objects)if(x.room===selected)x.room='';selected=null;save();draw();panel()};box.append(del);
  }
  function point(e){const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse())}
@@ -248,7 +259,8 @@ const site=(()=>{
  svg.addEventListener('wheel',e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.12:1/1.12),point(e))},{passive:false});
  svg.addEventListener('pointerdown',e=>{
   if(e.button!==0||busy||drag)return;
-  const id=e.target.closest('[data-object]')?.dataset.object,p=point(e),resize=!!e.target.closest('[data-resize]');
+  const id=e.target.closest('[data-object]')?.dataset.object,p=point(e),resize=!!e.target.closest('[data-resize]'),rotate=!!e.target.closest('[data-camera-rotate]');
+  if(rotate&&(!edit||!writable||objects.find(x=>x.id===id)?.kind!=='camera'))return;
   if(id){
    selected=id;
    if(!edit){panel();draw();const o=get();if(o?.kind==='camera'&&o.device.startsWith('camera:')&&mapCameras.has(o.device))run(()=>openMapCamera(mapCameras.get(o.device).raw.id));return}
@@ -257,7 +269,7 @@ const site=(()=>{
   if(id&&!o)return;
   // Capture on the stable SVG before replacing the selected marker's DOM.
   try{svg.setPointerCapture(e.pointerId)}catch{return}
-  drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:o?.x,y:o?.y,w:o?.w,h:o?.h,resize,scale,changed:false};
+  drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:o?.x,y:o?.y,w:o?.w,h:o?.h,angle:o?.angle,resize,rotate,scale,changed:false};
   e.preventDefault?.();panel();draw()
  });
  function moveDrag(e){
@@ -268,7 +280,15 @@ const site=(()=>{
   if(drag.id){
    const o=objects.find(x=>x.id===drag.id);
    if(o&&edit&&writable&&!busy){
-    if(dx===0&&dy===0)Object.assign(o,{x:drag.x,y:drag.y,w:drag.w,h:drag.h});
+    if(dx===0&&dy===0)Object.assign(o,{x:drag.x,y:drag.y,w:drag.w,h:drag.h,angle:drag.angle});
+    else if(drag.rotate){
+     const cx=drag.x*drag.scale+drag.ox,cy=drag.y*drag.scale+drag.oy;
+     // Preserve the initial pointer offset; a touch near the pivot cannot define an angle.
+     if(Math.hypot(p.x-cx,p.y-cy)>3){
+      const delta=Math.atan2(p.y-cy,p.x-cx)-Math.atan2(drag.p.y-cy,drag.p.x-cx);
+      o.angle=((Math.round(drag.angle+delta*180/Math.PI)%360)+360)%360;
+     }
+    }
     else if(drag.resize){const a=o.angle*Math.PI/180;o.w=bound(snap(drag.w+(dx*Math.cos(a)+dy*Math.sin(a))/drag.scale),20,1000,20);o.h=bound(snap(drag.h+(-dx*Math.sin(a)+dy*Math.cos(a))/drag.scale),20,1000,20)}
     else{o.x=bound(snap(drag.x+dx/drag.scale),-4000,4000,0);o.y=bound(snap(drag.y+dy/drag.scale),-4000,4000,0)}
    }
@@ -282,10 +302,11 @@ const site=(()=>{
   const start=drag,o=objects.find(x=>x.id===start.id);drag=null;
   if(!o)return;
   if(e.type!=='pointerup'||!edit||!writable||busy){
-   Object.assign(o,{x:start.x,y:start.y,w:start.w,h:start.h});draw();panel();return
+   Object.assign(o,{x:start.x,y:start.y,w:start.w,h:start.h,angle:start.angle});draw();panel();return
   }
-  const moved=!start.resize&&(o.x!==start.x||o.y!==start.y);
-  const auto=moved&&planId&&!dirty&&['device','camera'].includes(o.kind);
+  const moved=!start.resize&&!start.rotate&&(o.x!==start.x||o.y!==start.y);
+  const rotated=start.rotate&&o.kind==='camera'&&o.angle!==start.angle;
+  const auto=(moved||rotated)&&planId&&!dirty&&['device','camera'].includes(o.kind);
   if(moved&&o.device)o.room=siteRoomAt(objects,o.x,o.y);
   if(snapshot()!==baseline)save();
   panel();

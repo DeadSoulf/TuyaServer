@@ -298,7 +298,7 @@
     "web_smoke": "pass",
     "ci": "pass",
     "installed": true,
-    "browser_acceptance": "pending",
+    "browser_acceptance": "owner_confirmed_working_2027-01-01",
     "android_source_unchanged": true,
     "native_run": 53017231025,
     "release_commit": "326be37c93e55b93a40c045802131ca36ecb28f1",
@@ -341,5 +341,17 @@
     "production_sqlite_baseline_rows": 1,
     "production_events": 0,
     "production_checked_at_fresh": true
+  },
+  "camera_rotation_candidate": {
+    "core_web_noise": "1.1.85",
+    "base": "9ce168f5a2c31b79e6114b751c61cfb6711a3106",
+    "web_smoke": "pass_16_files",
+    "build_reproducible": true,
+    "ui_scope": "camera_icon_and_sector_not_physical_ptz",
+    "server_schema_unchanged": true,
+    "android_source_unchanged": true,
+    "ci": "pending",
+    "installed": false,
+    "browser_acceptance": "pending_chromium_unavailable"
   }
 }
