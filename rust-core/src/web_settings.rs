@@ -86,10 +86,10 @@ fn is_admin(u: &PublicAccount) -> std::result::Result<(), ApiError> {
 }
 // Account/ACL changes must remain serialized with physical commands, but
 // should wait for an in-flight poll instead of failing on its first lock.
-fn metadata_write_guard(
-    app: &App,
+fn metadata_write_guard<'a>(
+    app: &'a App,
     busy_message: &'static str,
-) -> std::result::Result<Option<std::sync::MutexGuard<'_, ()>>, ApiError> {
+) -> std::result::Result<Option<std::sync::MutexGuard<'a, ()>>, ApiError> {
     if !app.writes_allowed() {
         return Err(denied());
     }
