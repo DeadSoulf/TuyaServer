@@ -1,5 +1,4 @@
 package org.tuyaserver.mobile;
-import java.net.*;
 import android.content.Context;
 import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
@@ -30,7 +29,7 @@ final class Api {
    if(data.length<4||(data[0]&255)!=255||(data[1]&255)!=216||(data[data.length-2]&255)!=255||(data[data.length-1]&255)!=217)throw new IOException("Image format");
    return data;
   }
-  HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1/frigate/cameras/"+id+"/frame").openConnection(Proxy.NO_PROXY);
+  HttpsURLConnection c=ServerTls.open(base+"/api/v1/frigate/cameras/"+id+"/frame");
   try{
    c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(8000);c.setUseCaches(false);
    c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","image/jpeg");
@@ -52,7 +51,7 @@ final class Api {
    if(!r.type.split(";")[0].trim().equalsIgnoreCase("video/mp4"))throw new IOException("Invalid video type");
    data=r.body;
   }else{
-   HttpsURLConnection c=(HttpsURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
+   HttpsURLConnection c=ServerTls.open(base+path);
    try{
     c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(20000);c.setUseCaches(false);
     c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","video/mp4");
@@ -92,7 +91,7 @@ final class Api {
    return new JSONObject(new String(r.body,StandardCharsets.UTF_8));
   }
   if(path.equals("/device-label"))android.util.Log.i("TuyaLabelDiag","SEND transport=https source="+(body==null?"":body.optString("source"))+" at="+System.currentTimeMillis());
-  HttpsURLConnection c=(HttpsURLConnection)new URL(base+"/api/v1"+path).openConnection(Proxy.NO_PROXY);
+  HttpsURLConnection c=ServerTls.open(base+"/api/v1"+path);
   try{
    
    c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(CameraSyncStatus.extendedMutationTimeout(path,body!=null)?60000:(path.equals("/devices/switch")||path.startsWith("/yandex/")||path.equals("/cameras/verify-streams")||path.equals("/cameras/ptz"))?45000:12000);c.setUseCaches(false);

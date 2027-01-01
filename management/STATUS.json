@@ -425,5 +425,19 @@
     "zip_integrity": "pass",
     "published": true,
     "github_immutable_flag": false
+  },
+  "android_direct_login_candidate": {
+    "version": "0.5.96",
+    "version_code": 103,
+    "base": "fb8e6e0dcff42c4091aee95d4264ae16fa62bfe1",
+    "scope": "address username password; platform CA or independently pinned self-signed SPKI, strict hostname validity EKU; legacy Noise supported",
+    "live_read_only": "local and external SPKI match, pinned health OK, unauthorized 401",
+    "java_suites": "pass_21",
+    "tls_fixture": "platform, original, renewal, wrong host, foreign, expired pass",
+    "source_regression": "pass",
+    "ci": "pending",
+    "installed": false,
+    "phone_acceptance": "pending",
+    "production_changed": false
   }
 }

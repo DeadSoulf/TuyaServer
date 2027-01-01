@@ -7,9 +7,7 @@ import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSpec;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.Proxy;
 import java.net.Socket;
-import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Fixed authenticated endpoint for Media3 progressive fMP4. No redirects,
@@ -34,7 +32,7 @@ final class LiveDataSource extends BaseDataSource {
     Socket s=new Socket();socket=s;if(cancelled){s.close();throw new IOException("Cancelled");}
     input=NoiseTransport.openLive(api.base,api.noise,path,token,s);
    }else{
-    HttpsURLConnection c=(HttpsURLConnection)new URL(api.base+path).openConnection(Proxy.NO_PROXY);https=c;
+    HttpsURLConnection c=ServerTls.open(api.base+path);https=c;
     if(cancelled){c.disconnect();throw new IOException("Cancelled");}
     c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(16000);c.setUseCaches(false);
     c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","video/mp4");
