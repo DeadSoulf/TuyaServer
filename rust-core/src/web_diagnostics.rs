@@ -100,7 +100,7 @@ async fn read(app:Shared,h:HeaderMap,did:String,cid:Option<String>,mode:Mode)->A
         let row:Option<(String,String,Vec<u8>,String,String,String)>=c.query_row("SELECT address,version,local_key,COALESCE(category,''),COALESCE(model,''),COALESCE(product,'') FROM devices WHERE id=?1 AND address IS NOT NULL AND local_key IS NOT NULL AND version IN ('3.4','3.5')",[&did],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(internal)?;
         let Some((address,version,encrypted,category,model,product))=row else{return Err(bad())};
         let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
-        if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
+        if !crate::edge_transport::allowed_device_address(&diag.networks,&did,addr){return Err(denied())}
         if (matches!(mode,Mode::Child))!=(category=="wg2"){return Err(bad())}
         let relay_dp=match(model.as_str(),product.as_str(),category.as_str()){
             ("TO-Q-SY1-JWT","jdj6ccklup7btq3a",_)=>Some("1"),
@@ -161,7 +161,7 @@ pub(in crate::http) fn refresh_gateway(app:&App,c:&Connection,did:&str,authorize
     let row:Option<(String,String,Vec<u8>,String,String)>=c.query_row("SELECT address,version,local_key,COALESCE(model,''),COALESCE(product,'') FROM devices WHERE id=?1 AND category='wg2' AND address IS NOT NULL AND local_key IS NOT NULL AND version IN ('3.4','3.5')",[did],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(internal)?;
     let Some((address,version,encrypted,model,product))=row else{return Err(bad())};
     let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
-    if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
+    if !crate::edge_transport::allowed_device_address(&diag.networks,&did,addr){return Err(denied())}
     let identity=Identity{did,address:&address,version:&version,encrypted:&encrypted,category:"wg2",model:&model,product:&product};
     let key=Vault::open(&diag.key).map_err(internal)?.local_key(&encrypted).map_err(|_|unavailable())?;
     let result=read_gateway(addr,&version,key);
@@ -230,7 +230,7 @@ async fn capture(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):a
         let row:Option<(String,String,Vec<u8>)>=c.query_row("SELECT address,version,local_key FROM devices WHERE id=?1 AND category='wg2' AND address IS NOT NULL AND version IN ('3.4','3.5') AND local_key IS NOT NULL",[&did],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(internal)?;
         let Some((address,version,encrypted))=row else{return Err(bad())};
         let addr:Ipv4Addr=address.parse().map_err(|_|bad())?;
-        if !diag.networks.iter().any(|n|n.contains(addr)){return Err(denied())}
+        if !crate::edge_transport::allowed_device_address(&diag.networks,&did,addr){return Err(denied())}
         let mut q=c.prepare(&format!("SELECT n.cid,n.category,n.product FROM zigbee_nodes n WHERE n.gateway_id=?1 AND {DIAGNOSTIC_PROFILES}")).map_err(internal)?;
         let inventory=q.query_map([&did],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
         let selected:std::collections::BTreeMap<_,_>=inventory.into_iter().filter(|(cid,cat,_)|b.cid.as_ref().map_or(cat=="wxkg",|chosen|cid==chosen)).map(|(cid,cat,prod)|(cid,(cat,prod))).collect();

@@ -80,7 +80,7 @@ pub(crate) fn authorize_in(tx:&rusqlite::Connection,user:&str,cfg:&Config,cmd:&C
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
     let Some((category,model,product,addr,version,true,cached))=row else{return Ok(Err(Failure::Denied))};
     let (Some(address),Some(version))=(addr.and_then(|s|s.parse::<Ipv4Addr>().ok()),version)else{return Ok(Err(Failure::Denied))};
-    if !matches!(version.as_str(),"3.4"|"3.5")||!cfg.networks.iter().any(|n|n.contains(address)){return Ok(Err(Failure::Denied))}
+    if !matches!(version.as_str(),"3.4"|"3.5")||!crate::edge_transport::allowed_device_address(&cfg.networks,did,address){return Ok(Err(Failure::Denied))}
     let profile=if let Some(cid)=child{
         if !cfg.zigbee_enabled||!cfg.zigbee_ids.contains(&format!("{did}/{cid}"))||category!="wg2"{return Ok(Err(Failure::Denied))}
         let permitted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes WHERE gateway_id=?1 AND cid=?2 AND category='kg' AND product='LnAjU2Xj3hTvIHQ1')",params![did,cid],|r|r.get(0))?;

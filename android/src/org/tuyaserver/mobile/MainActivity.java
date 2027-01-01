@@ -727,7 +727,7 @@ public final class MainActivity extends Activity {
   EditText[] fields={id,name,address,key};String[] hints={"ID устройства Tuya","Название устройства","IPv4-адрес","Локальный ключ (16 байт, необязательно)"};
   for(int i=0;i<fields.length;i++){EditText e=fields[i];e.setSingleLine(true);e.setSaveEnabled(false);e.setHint(hints[i]);form.addView(e);}
   key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-  if(candidate!=null){id.setText(candidate.optString("id"));name.setText(candidate.optString("id"));address.setText(candidate.optString("address"));}
+  if(candidate!=null){id.setText(candidate.optString("id"));name.setText(candidate.optString("name",candidate.optString("id")));address.setText(candidate.optString("address"));if(candidate.optBoolean("edge_route")){id.setEnabled(false);address.setEnabled(false);}}
   Spinner version=new Spinner(this);ArrayAdapter<String> versions=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"3.4","3.5"});version.setAdapter(versions);version.setSelection(candidate!=null&&candidate.optString("version").equals("3.5")?1:0);form.addView(version);
   TextView hint=text("Регистрация не подтверждает связь или профиль и не даёт разрешения на управление. Уже существующие ID и адреса не заменяются.",14,MUTED);form.addView(hint);
   ScrollView wrap=new ScrollView(this);wrap.addView(form);
@@ -746,12 +746,15 @@ public final class MainActivity extends Activity {
  }
  void renderDeviceList(){
   if(results==null||home.dragging())return;results.removeAllViews();ArrayList<JSONObject> visibleDevices=new ArrayList<>();String q=search.toLowerCase(Locale.ROOT).trim();
+  java.util.HashSet<String> edgeNative=new java.util.HashSet<>();java.util.HashMap<String,String> edgeSearchHints=new java.util.HashMap<>();
+  if(admin())for(int i=0;i<edgeSavedRows.length();i++){JSONObject r=edgeSavedRows.optJSONObject(i);if(r!=null&&r.optBoolean("route_approved")&&r.optString("native_device_id").matches("[A-Za-z0-9_-]{1,128}")){String source="wifi:"+r.optString("native_device_id");edgeNative.add(source);edgeSearchHints.put(source," Edge "+r.optString("ip")+" "+r.optString("mac")+" "+r.optString("site"));}}
+  java.util.HashSet<String> nativeIds=new java.util.HashSet<>();
   for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d==null)continue;
-   String id=d.optString("id"),name=d.optString("name"),room=d.optString("location"),transport=d.optString("transport");if(room.isEmpty())room="Без помещения";
+   String id=d.optString("id"),name=d.optString("name"),room=d.optString("location"),transport=d.optString("transport");nativeIds.add(id);if(room.isEmpty())room="Без помещения";
    boolean online=d.optBoolean("fresh")&&d.optBoolean("online");
    if(tab==FAVORITES&&!favorite(id))continue;
-   if(!q.isEmpty()&&!(name+" "+room+" "+transport).toLowerCase(Locale.ROOT).contains(q))continue;
-   if(!filter.isEmpty()&&!(filter.equals(transport)||filter.equals("room:"+room)||filter.equals(online?"online":"offline")||filter.startsWith("group:")&&editors.inGroup(filter.substring(6),id)))continue;
+   if(!q.isEmpty()&&!(name+" "+room+" "+transport+edgeSearchHints.getOrDefault(id,"")).toLowerCase(Locale.ROOT).contains(q))continue;
+   if(!filter.isEmpty()&&!(filter.equals(transport)||filter.equals("Edge")&&edgeNative.contains(id)||filter.equals("room:"+room)||filter.equals(online?"online":"offline")||filter.startsWith("group:")&&editors.inGroup(filter.substring(6),id)))continue;
    visibleDevices.add(d);
   }
   // Registry entries do not participate in the control, ordering or favorites paths.
@@ -766,15 +769,22 @@ public final class MainActivity extends Activity {
    String hint=info==null?"":info.optString("hint"),vendor=info==null?"":info.optString("network_vendor");
    String name=row.optString("name"),model=row.optString("model"),mac=row.optString("mac"),ip=row.optString("ip");
    String site=row.optString("site"),node=row.optString("node"),protocol=row.optString("protocol");
+   String did=row.optString("native_device_id");boolean approved=row.optBoolean("route_approved")&&did.matches("[A-Za-z0-9_-]{1,128}");
+   if(approved&&nativeIds.contains("wifi:"+did))continue;
    String title=!hint.isEmpty()?hint:!name.isEmpty()?name:!model.isEmpty()?model:mac;
    if(!q.isEmpty()&&!("Edge "+name+" "+model+" "+hint+" "+vendor+" "+mac+" "+ip+" "+site+" "+node+" "+protocol).toLowerCase(Locale.ROOT).contains(q))continue;
-   if(count++==0)caption(results,"Edge · сохранённые устройства · только просмотр");
+   if(count++==0)caption(results,"Edge · обнаруженные устройства");
    LinearLayout c=cardIn(results,title);
    caption(c,site+" · "+node+" · "+protocol.toUpperCase(Locale.ROOT));
    caption(c,ip+" · "+mac);
    if(!name.isEmpty()&&!title.equals(name))caption(c,"Имя в сети · "+name);
    if(!vendor.isEmpty())caption(c,"Сетевой модуль · "+vendor);
    if(!hint.isEmpty()&&!info.optString("source").isEmpty())caption(c,info.optString("source"));
+   if(approved){
+    caption(c,"Адресный маршрут Tuya разрешён. Требуется подтверждение ID, ключа и протокола.");
+    final int g=generation;
+    c.addView(button("Подключить Tuya Wi-Fi",()->{if(g!=generation||!admin()||token==null||busy)return;try{addDevice(new JSONObject().put("id",did).put("name",title).put("address",ip).put("edge_route",true));}catch(JSONException e){status.setText("Некорректная привязка");}}));
+   }else caption(c,"DHCP/ARP: протокол не подтверждён, управление пока недоступно.");
   }
   if(count==0&&visibleDevices.isEmpty())caption(results,"Нет устройств по выбранному фильтру.");
  }

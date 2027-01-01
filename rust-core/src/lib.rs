@@ -15,6 +15,7 @@ pub mod tuya_wire;
 
 pub mod vault;
 pub mod tuya_tcp;
+mod edge_transport;
 
 pub mod poll;
 pub mod probe;

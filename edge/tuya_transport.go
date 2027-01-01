@@ -273,15 +273,19 @@ func pollTuya(ctx context.Context,cl *http.Client,endpoint string)(tuyaClaim,err
  return c,nil
 }
 func runAgentTransport(ctx context.Context,cl *http.Client,c Config,bindings map[string]AgentBinding) {
+ delay:=time.Second
  for {
   call,cancel:=context.WithTimeout(ctx,5*time.Second);claim,err:=pollTuya(call,cl,c.Endpoint);cancel()
-  if err==nil && claim.ID!=""{
-   if b,ok:=bindings[claim.Binding];ok{
-    obs,reason:=readSnapshot("/inventory/devices.json")
-    if reason==""&&exactObservation(obs,b){_ = agentStream(ctx,cl,c,claim,b)}
+  if err!=nil{delay=min(delay*2,15*time.Second)}else{
+   delay=time.Second
+   if claim.ID!=""{
+    if b,ok:=bindings[claim.Binding];ok{
+     obs,reason:=readSnapshot("/inventory/devices.json")
+     if reason==""&&exactObservation(obs,b){_ = agentStream(ctx,cl,c,claim,b)}
+    }
    }
   }
-  select{case <-ctx.Done():return;case <-time.After(time.Second):}
+  select{case <-ctx.Done():return;case <-time.After(delay):}
  }
 }
 func agentStream(ctx context.Context,cl *http.Client,c Config,claim tuyaClaim,b AgentBinding)error{
@@ -301,7 +305,15 @@ func agentStreamWithDial(ctx context.Context,cl *http.Client,c Config,claim tuya
  deadline,_:=call.Deadline();_=local.SetDeadline(deadline);_=remote.SetDeadline(deadline)
  _,e=fmt.Fprintf(remote,"POST %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n%s: %s\r\nContent-Length: 0\r\n\r\n",tuyaStreamPath,u.Host,tuyaUpgrade,tuyaSessionHeader,claim.ID)
  if e!=nil{return e}
- rd:=bufio.NewReaderSize(remote,8192);reply,e:=http.ReadResponse(rd,&http.Request{Method:"POST"})
+ rd:=bufio.NewReaderSize(remote,8192)
+ var header bytes.Buffer
+ for {
+  line,err:=rd.ReadSlice('\n')
+  if err!=nil||header.Len()+len(line)>8192{return errors.New("invalid stream header")}
+  header.Write(line)
+  if bytes.Equal(line,[]byte("\r\n")){break}
+ }
+ reply,e:=http.ReadResponse(bufio.NewReader(bytes.NewReader(header.Bytes())),&http.Request{Method:"POST"})
  if e!=nil||reply.StatusCode!=101||!strings.EqualFold(reply.Header.Get("Upgrade"),tuyaUpgrade){return errors.New("session denied")}
  boundedDuplex(call,local,local,remote,rd);return nil
 }

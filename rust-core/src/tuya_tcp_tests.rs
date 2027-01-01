@@ -60,7 +60,7 @@
                 reply(&mut s,Version::V34,&KEY,77,16,br#"{"dps":{"1":true}}"#);
             });
             let tcp=TcpStream::connect(addr).unwrap();
-            let mut s=Session{tcp,version:Version::V34,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let mut s=Session{tcp:tcp.into(),version:Version::V34,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
             if diagnostic{assert!(s.single_probe(None).is_ok())}
             else{assert!(s.request(16,&query(None),false).is_err())}
             server.join().unwrap();
@@ -76,7 +76,7 @@
             reply(&mut s,Version::V35,&KEY,q.sequence+1,64,&data);
         });
         let tcp=TcpStream::connect(addr).unwrap();
-        let s=Session{tcp,version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+        let s=Session{tcp:tcp.into(),version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
         let f=s.single_read_request(64,&json!({"reqType":"subdev_online_stat_query","data":{"cids":[]}})).unwrap();
         assert_eq!(parse_gateway(strip_header(Version::V35,&f.payload).unwrap()).unwrap()["a"],true);
         server.join().unwrap();
@@ -92,7 +92,7 @@
                 reply(&mut s,v,&KEY,6,16,br#"{"cid":"relay","dps":{"1":true}}"#);
                 let mut next=[0;1];assert_eq!(s.read(&mut next).unwrap(),0);
             });
-            let tcp=TcpStream::connect(addr).unwrap();let s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let tcp=TcpStream::connect(addr).unwrap();let s=Session{tcp:tcp.into(),version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
             let known=std::collections::BTreeSet::from(["known".into()]);
             let (reply,reports)=s.read_with_reports(16,&query(Some("relay")),&known).unwrap();
             assert_eq!(parsed_dps(v,&reply.payload,Some("relay")).unwrap()["1"],true);
@@ -118,7 +118,7 @@
                 reply(&mut s,v,&KEY,7,8,br#"{"cid":"known","dps":{"10":25}}"#);
                 // Drop only this emulated connection; there is no physical command.
             });
-            let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp:tcp.into(),version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
             let known=std::collections::BTreeSet::from(["known".into()]);let mut reports=vec![];
             assert!(probe::listen_window(&mut s,"fixture",&known,Instant::now()+Duration::from_secs(2),Duration::from_millis(100),|c,v|reports.push((c,v))).is_err());
             assert_eq!(reports,vec![("known".into(),json!({"10":24})),("known".into(),json!({"10":25}))]);
@@ -134,7 +134,7 @@
             reply(&mut s,Version::V35,&KEY,4,8,br#"{"cid":"known","dps":{"10":24}}"#);
             let mut b=[0;1];assert_eq!(s.read(&mut b).unwrap(),0);
         });
-        let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp,version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+        let tcp=TcpStream::connect(addr).unwrap();let mut s=Session{tcp:tcp.into(),version:Version::V35,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
         let known=std::collections::BTreeSet::from(["known".into()]);let mut reports=vec![];
         let error=probe::listen_window(&mut s,"fixture",&known,Instant::now()+Duration::from_secs(2),Duration::from_millis(100),|c,v|reports.push((c,v))).unwrap_err();
         assert_eq!(error.to_string(),"heartbeat not acknowledged");assert_eq!(reports.len(),1);drop(s);server.join().unwrap();
@@ -186,7 +186,7 @@
                 let mut next=[0u8;1];assert_eq!(s.read(&mut next).unwrap(),0);
             });
             let tcp=TcpStream::connect(addr).unwrap();
-            let s=Session{tcp,version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
+            let s=Session{tcp:tcp.into(),version:v,key:Zeroizing::new(KEY),seq:3,last_peer:None,poisoned:false};
             s.single_control(&command(None,"1",true,123)).unwrap();
             server.join().unwrap();
         }

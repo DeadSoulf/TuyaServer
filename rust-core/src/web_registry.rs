@@ -20,7 +20,7 @@ pub(in crate::http) fn save_device(app:&App,c:&Connection,mut b:Device,new_only:
         let name=b.name.trim();
         if !id(&b.id)||name.is_empty()||name.chars().count()>100||name.chars().any(char::is_control)||!matches!(b.version.as_str(),"3.4"|"3.5")||!key.is_empty()&&key.len()!=16{return Err(bad())}
         let address:Ipv4Addr=b.address.parse().map_err(|_|bad())?;
-        if !networks().map_err(|_|bad())?.iter().any(|n|n.contains(address)){return Err(bad())}
+        if !crate::edge_transport::allowed_device_address(&networks().map_err(|_|bad())?,&b.id,address){return Err(bad())}
         let addr=address.to_string();
         if (new_only||b.new_only)&&c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",[&b.id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(conflict())}
 

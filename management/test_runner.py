@@ -54,6 +54,9 @@ def catalogue(binary):
         Test("backup_wal", (py, "deploy/test-backup-wal.py", core)),
         Test("backup_daily", (py, "deploy/test-daily-backup.py")),
         Test("backup_edge", (py, "deploy/test-edge-backup.py"), 60),
+        Test("edge_route_prepare", (py, "deploy/test-prepare-edge-tuya.py")),
+        Test("edge_route_backup", (py, "deploy/test-edge-transport-backup.py")),
+        Test("edge_relay_restore", (py, "deploy/test-edge-relay-address.py")),
         Test("backup_encrypted", (py, "deploy/test-encrypted-backup.py"), 120),
     ]
     return [Test("plan", (py, "management/check_plan.py")),

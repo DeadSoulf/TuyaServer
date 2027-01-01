@@ -127,7 +127,7 @@ fn inventory(db: &Storage, networks: &[Network]) -> Result<BTreeMap<String, Endp
         else {
             continue;
         };
-        if !valid(&did, false) || !networks.iter().any(|n| n.contains(addr)) {
+        if !valid(&did, false) || !crate::edge_transport::allowed_device_address(networks,&did,addr) {
             continue;
         }
         let version: String = r.get(5)?;

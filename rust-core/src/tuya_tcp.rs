@@ -2,6 +2,7 @@
 //! No retries of control writes. Only an authorized Target can construct the production adapter.
 use crate::{
     control::{Readback, Target, Transport},
+    edge_transport::DeviceSocket,
     storage::Storage,
     tuya_wire::{self as wire, Frame, Negotiation, Version},
     vault::Vault,
@@ -10,22 +11,23 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, SocketAddrV4, TcpStream},
+    net::{SocketAddr, SocketAddrV4},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+#[cfg(test)] use std::net::TcpStream;
 pub(crate) const TUYA_TCP_PORT: u16 = 6668;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const LIMIT: usize = 1440;
 struct Session {
-    tcp: TcpStream,
+    tcp: DeviceSocket,
     version: Version,
     key: Zeroizing<[u8; 16]>,
     seq: u32,
     last_peer: Option<u32>,
     poisoned: bool,
 }
-fn read_exact_deadline(s: &mut TcpStream, mut b: &mut [u8], deadline: Instant) -> Result<()> {
+fn read_exact_deadline(s: &mut DeviceSocket, mut b: &mut [u8], deadline: Instant) -> Result<()> {
     while !b.is_empty() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -40,11 +42,11 @@ fn read_exact_deadline(s: &mut TcpStream, mut b: &mut [u8], deadline: Instant) -
     }
     Ok(())
 }
-fn receive(s: &mut TcpStream, v: Version, key: &[u8; 16]) -> Result<Frame> {
+fn receive(s: &mut DeviceSocket, v: Version, key: &[u8; 16]) -> Result<Frame> {
     receive_until(s, v, key, Instant::now() + TIMEOUT)
 }
 fn receive_until(
-    s: &mut TcpStream,
+    s: &mut DeviceSocket,
     v: Version,
     key: &[u8; 16],
     deadline: Instant,
@@ -74,9 +76,8 @@ fn receive_until(
 }
 impl Session {
     fn connect(addr: SocketAddr, v: Version, key: Zeroizing<[u8; 16]>) -> Result<Self> {
-        let tcp = TcpStream::connect_timeout(&addr, TIMEOUT)?;
+        let tcp = DeviceSocket::connect(addr,TIMEOUT)?;
         tcp.set_write_timeout(Some(TIMEOUT))?;
-        tcp.set_nodelay(true)?;
         let mut this = Self {
             tcp,
             version: v,

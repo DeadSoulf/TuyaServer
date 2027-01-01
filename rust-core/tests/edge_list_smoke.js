@@ -4,7 +4,7 @@ const start=html.indexOf('let edgeList=[]'),end=html.indexOf('const metricNames=
 assert(start>0&&end>start);
 const d={site:'home',node:'node01',ip:'192.168.0.1',mac:'02:aa:bb:cc:dd:ee',protocol:'dhcp',identity:{hint:'Test device'}};
 let admin=true;
-const ctx={isAdmin:()=>admin,activeUser:{},deviceData:[],zigbeeData:{nodes:[]},yandexData:{devices:[]},savedOrder:{order:[]},orderKey:d=>d.raw.source_key};
+const ctx={state:()=>"Ожидание",gatewayFresh:()=>false,isAdmin:()=>admin,activeUser:{},deviceData:[],zigbeeData:{nodes:[]},yandexData:{devices:[]},savedOrder:{order:[]},orderKey:d=>d.raw.source_key};
 vm.runInNewContext(html.slice(start,end),ctx);
 (async()=>{
  ctx.api=async(path,q)=>{assert.equal(path,'edge/discovery');assert.equal(q.action,'all');return {state:'saved',devices:[d,{...d,node:'node02',mac:d.mac.toUpperCase()},{...d,site:'flat'}]}};
@@ -12,6 +12,13 @@ vm.runInNewContext(html.slice(start,end),ctx);
  const items=ctx.combinedInventory();
  assert.equal(items.length,2);assert.equal(items[0].name,'Test device');assert.notEqual(ctx.orderKey(items[0]),ctx.orderKey(items[1]));
  assert(items.every(d=>d.type==='edge'&&!d.online&&d.searchId.includes('192.168.0.1')));
+ ctx.deviceData=[{id:'native1',name:'Verified',source_key:'wifi:native1',profile:{fresh:true}}];
+ ctx.api=async()=>({state:'saved',devices:[{...d,route_approved:true,native_device_id:'native1'},{...d,site:'flat',route_approved:false,native_device_id:'native1'}]});
+ assert(await ctx.refreshEdgeList());const bound=ctx.combinedInventory();
+ assert.equal(bound.length,2);const native=bound.find(x=>x.type==='wifi');
+ assert.equal(native.edge,'home');assert(native.searchId.includes(d.ip));assert.equal(native.raw.source_key,'wifi:native1');
+ assert(bound.some(x=>x.type==='edge'&&x.raw.site==='flat'));
+ ctx.deviceData=[];ctx.api=async()=>({state:'saved',devices:[d,{...d,site:'flat'}]});await ctx.refreshEdgeList();
  ctx.api=()=>Promise.reject(Error('Unavailable'));
  assert.equal(await ctx.refreshEdgeList(),false);assert.equal(ctx.combinedInventory().length,2);
  let finish;ctx.api=()=>new Promise(resolve=>finish=resolve);

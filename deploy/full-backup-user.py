@@ -197,6 +197,19 @@ def capture_edge(root):
             if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_size > 65536:
                 raise ValueError("Unsafe Edge identity")
             copy_file(p, dest / name)
+        # Optional explicit route policies belong to persistent Edge state,
+        # never copy the runtime Unix socket or pending sessions.
+        optional = ("transport-hub.json", "transport-core.json")
+        present = [(EDGE / n).exists() or (EDGE / n).is_symlink() for n in optional]
+        if any(present) and not all(present):
+            raise ValueError("Incomplete Edge transport configuration")
+        if all(present):
+            for name in optional:
+                path=EDGE/name
+                st=path.lstat()
+                if not stat.S_ISREG(st.st_mode) or st.st_mode&0o077 or st.st_size>32768:
+                    raise ValueError("Unsafe Edge transport configuration")
+                copy_file(path,dest/name)
         for folder in ("nodes", "registry", "inventory"):
             (dest / folder).mkdir(mode=0o700)
             for p in edge_files(EDGE / folder, required=folder != "inventory").values():
@@ -204,6 +217,45 @@ def capture_edge(root):
         copy_file(EDGE_BINARY, dest / "tuyaserver-edge")
     finally:
         os.close(fd)
+
+def check_edge_transport(edge, sites):
+    paths=[edge/"transport-hub.json",edge/"transport-core.json"]
+    present=[p.exists() or p.is_symlink() for p in paths]
+    if not any(present):
+        return
+    if not all(present):
+        raise ValueError("Incomplete Edge transport configuration")
+    docs=[]
+    for p in paths:
+        st=p.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_mode&0o077 or st.st_size>32768:
+            raise ValueError("Unsafe transport configuration")
+        docs.append(json.loads(p.read_text()))
+    if not isinstance(docs[0],dict) or set(docs[0])!={"bindings"} or not isinstance(docs[1],dict) or set(docs[1])!={"routes"}:
+        raise ValueError("Unknown transport configuration fields")
+    hub,core=docs[0]["bindings"],docs[1]["routes"]
+    if not isinstance(hub,list) or not isinstance(core,list) or not 1<=len(hub)==len(core)<=128:
+        raise ValueError("Invalid transport configuration size")
+    bindings={}
+    for row in hub:
+        if not isinstance(row,dict) or set(row)!={"id","node","site","mac","ip"}:
+            raise ValueError("Invalid Hub transport binding")
+        binding,node,site,mac,ip=(row[k] for k in ("id","node","site","mac","ip"))
+        if not all(isinstance(v,str) for v in (binding,node,site,mac,ip)) or not all(EDGE_ID.fullmatch(v) for v in (binding,node,site)) or not EDGE_MAC.fullmatch(mac) or node not in sites or sites[node][0]!=site or binding in bindings:
+            raise ValueError("Invalid Hub transport identity")
+        addr=ipaddress.IPv4Address(ip)
+        if not any(addr in ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")) or str(addr)!=ip:
+            raise ValueError("Invalid private transport address")
+        bindings[binding]=(node,site,mac,ip)
+    seen=set();ids=set();ips=set()
+    for row in core:
+        if not isinstance(row,dict) or set(row)!={"device_id","binding_id","node","site","mac","address"}:
+            raise ValueError("Invalid native transport route")
+        did,bid=row["device_id"],row["binding_id"]
+        if not isinstance(did,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}",did) or not isinstance(bid,str) or bid not in bindings or bid in seen or did in ids or row["address"] in ips or bindings[bid]!=(row["node"],row["site"],row["mac"],row["address"]):
+            raise ValueError("Mismatched native transport route")
+        seen.add(bid);ids.add(did);ips.add(row["address"])
+
 
 def check_edge(root):
     doc = json.loads((root / "manifest.json").read_text()) if (root / "manifest.json").is_file() else None
@@ -285,6 +337,7 @@ def check_edge(root):
                         not valid_id(row.get("node"))):
                     raise ValueError("Invalid saved Edge device")
                 devices += 1
+    check_edge_transport(edge,sites)
     return len(registry), revoked, devices
 
 def check_database(root):

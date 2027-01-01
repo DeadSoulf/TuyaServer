@@ -140,6 +140,10 @@ fn saved_view(site: &str, mac: &str, row: &Value) -> Option<Value> {
         view[key] = json!(row[key].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(96).collect::<String>());
     }
     identity::annotate(&mut view);
+    if let Some(did)=crate::edge_transport::registration_hint(site,row["node"].as_str()?,mac,ip){
+        view["native_device_id"]=json!(did);
+        view["route_approved"]=json!(true);
+    }
     Some(view)
 }
 // The catalogue belongs to the site. A second reachable node must not

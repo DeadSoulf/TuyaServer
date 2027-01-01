@@ -45,7 +45,7 @@ fn endpoints(db:&Storage,vault:&Vault,networks:&[Network])->Result<BTreeMap<Stri
         let gateway=category.as_deref()==Some("wg2");
         if !valid_id(&did,false){continue}
         let Some(address)=r.get::<_,Option<String>>(4)?.and_then(|s|s.parse::<Ipv4Addr>().ok())else{continue};
-        if !networks.iter().any(|n|n.contains(address)){continue}
+        if !crate::edge_transport::allowed_device_address(networks,&did,address){continue}
         let group=if gateway{"gateway".to_owned()}else{version.clone()};
         if !selected.insert(group){continue}
         let encrypted:Vec<u8>=r.get(5)?;let key=vault.local_key(&encrypted)?;

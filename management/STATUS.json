@@ -459,5 +459,20 @@
     "zip_integrity": "pass",
     "published": true,
     "github_immutable_flag": false
+  },
+  "edge_tuya_control_candidate": {
+    "transport_commit": "89d9b22af850b712fc77ad2d43088d2e187875fa",
+    "edge_ci": 53196218285,
+    "edge_ci_result": "pass",
+    "core_ci": "pending",
+    "android_ci": "pending",
+    "scope": "Tuya 3.4/3.5 Wi-Fi/Zigbee native polling/switch; local keys stay in Core, explicit route config, per-binding TCP 6668; no raw other port",
+    "hardware_acceptance": "pending_confirmed_devices_and_routeros_access",
+    "production_changed": false,
+    "router_rules_owner_approved": "targeted only after tests, no physical actuation",
+    "saved_dhcp": 9,
+    "native_matches": 0,
+    "backup_optional_config": "fixture_pass",
+    "prepare_staging": "fixture_pass"
   }
 }
