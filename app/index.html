@@ -885,7 +885,7 @@ function renderDP(ds){
 }
 let deviceData=[],deviceView='cards',loadingDevices=false,showAllMetrics=false;let favorites=new Set(),favoritesReady=false,favoriteOnly=false,favoriteBusy=false,favoriteEpoch=0;let cardPrefs={},cardPrefsReady=false,cardPrefEditing=null,cardPrefBusy=false;let savedOrder={order:[],revision:0},orderReady=false,orderBusy=false,orderDraft=[],orderItems=new Map(),orderDrag=null,orderDefault=false,orderBaseRevision=0;let yandexData={devices:[],checked_at:null},visibilityBusy=false,yandexLoading=false,yandexRevision=0;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
-function driverStatus(driver){if(!driver)return '';const states={active:'активен',candidate_read_only:'предварительный профиль, только чтение',credentials_required:'нужен локальный ключ',awaiting_read:'ожидает подтверждённого чтения',event_mapping_required:'требуется привязка событий кнопок',diagnostic_only:'только диагностика',unknown:'не определён'};return (driver.title||'Драйвер')+' · '+(states[driver.state]||'состояние не определено')}
+function driverStatus(driver){if(!driver)return '';const states={active:'активен',candidate_read_only:'предварительный профиль, только чтение',credentials_required:'нужен локальный ключ',awaiting_read:'ожидает подтверждённого чтения',awaiting_capabilities:'нет подтверждённых функций',event_mapping_required:'требуется привязка событий кнопок',diagnostic_only:'только диагностика',unknown:'не определён'};return (driver.title||'Драйвер')+' · '+(states[driver.state]||'состояние не определено')}
 function switchReason(reason){return ({view_only:'Для вашей учётной записи разрешён только просмотр. Обратитесь к администратору.',credentials_required:'Не задан ключ устройства или шлюза.',awaiting_read:'Нет подтверждённого текущего состояния. Обновите показания.',disabled:'Управление отключено в настройках сервера.',policy_or_allowlist:'Управление не разрешено политикой или списком устройств.',unsupported_profile:'Управление не предусмотрено подтверждённым профилем.',available:'Ручное управление доступно.'})[reason]||'Управление недоступно.'}
 function statusTag(d){const fresh=d.profile?.fresh||(d.profile?.kind==='gateway'&&gatewayFresh(d.gateway_status));return el('span',(fresh?'● ':'○ ')+state(d),'status '+(fresh?'online':'offline'))}
 function openDetail(id){$('directTechnical').open=false;meterTab='home';meterRequest++;$('meterMessage').textContent='';selected=id;$('detailMessage').textContent='';$('pilotResult').textContent='';$('dpDetails').open=false;renderDetail();if(!$('detailDialog').open)$('detailDialog').showModal()}
@@ -924,7 +924,7 @@ function renderMeterDetail(d,force=false){
  area.dataset.device=id;area.dataset.tab=meterTab;area.replaceChildren();const req=++meterRequest,valid=()=>req===meterRequest&&selected===id&&area.dataset.tab===meterTab;
  if(meterTab==='home'){
   const phaseAge=obsPhaseAge(d);const values=new Map((p.metrics||[]).filter(m=>!m.dp.startsWith('6.')||Number.isFinite(phaseAge)&&m.source_ts===p.phase_ts).map(m=>[m.dp,m.value]));
-  area.append(el('p',state(d)+(p.fresh?'':' · последние данные'),'meter-detail-status subtle'));
+  area.append(el('p',state(d)+(p.fresh?'':' · последние данные'),'meter-detail-status subtle'));if(p.driver)area.append(el('small',driverStatus(p.driver),'subtle'));
   const grid=el('div',undefined,'meter-detail-grid');
   for(const [dp,label,unit] of [['6.voltage','Напряжение','В'],['6.current','Ток','А'],['131','Температура процессора','°C'],['6.power','Мощность','Вт']])grid.append(meterTile(label,values.get(dp),unit));
   area.append(grid);
@@ -932,7 +932,7 @@ function renderMeterDetail(d,force=false){
   const power=el('button','⏻',v===true?'is-on':'');power.type='button';power.disabled=!allowed||relayBusy;power.setAttribute('aria-label',v===true?'Выключить питание':'Включить питание');
   power.onclick=async()=>{if(relayBusy||!allowed)return;relayBusy=true;liveEpoch++;power.disabled=true;$('meterMessage').textContent='Отправляем команду…';try{await api('devices/'+encodeURIComponent(id)+'/switch',{dp,value:!v,expected:v});$('meterMessage').textContent='Команда подтверждена.'}catch(e){$('meterMessage').textContent=e.message}finally{relayBusy=false;try{await loadDevices()}catch(e){$('meterMessage').textContent='Не удалось обновить состояние. Проверьте устройство.'}if(power.isConnected)power.disabled=!allowed}};
   controls.append(power,el('strong',v===true?'Включено':v===false?'Выключено':'Состояние неизвестно'));
-  if(!allowed)controls.append(el('small',d.pilot?.permitted?'Нет подтверждённого состояния':'Управление не разрешено','subtle'));
+  if(!allowed)controls.append(el('small',d.pilot?.permitted?'Нет подтверждённого состояния':switchReason(d.pilot?.reason),'subtle'));
   area.append(controls);
   const totals=el('div',undefined,'meter-detail-grid'),today=meterTile('За сегодня',null,'кВт·ч');totals.append(today,meterTile('Всего энергии',values.get('1'),'кВт·ч'));area.append(totals);
   const coverage=el('small','Загружаем расход за сегодня…','subtle');area.append(coverage);

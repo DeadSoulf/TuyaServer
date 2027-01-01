@@ -29,7 +29,7 @@ final class HomePanel{
  String driverStatus(JSONObject driver){
   switch(driver.optString("state")){
    case "active":return "активен";case "candidate_read_only":return "предварительный профиль, только чтение";
-   case "credentials_required":return "нужен локальный ключ";case "awaiting_read":return "ожидает чтения";
+   case "credentials_required":return "нужен локальный ключ";case "awaiting_read":return "ожидает чтения";case "awaiting_capabilities":return "нет подтверждённых функций";
    case "event_mapping_required":return "требуется привязка событий кнопок";case "diagnostic_only":return "только диагностика";
    default:return "не определён";
   }

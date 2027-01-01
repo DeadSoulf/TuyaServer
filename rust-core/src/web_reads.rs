@@ -112,8 +112,9 @@ pub(in crate::http) fn live_wifi(app:&App,c:&Connection,p:&Policy,user:&str)->st
             }
         }
         let has_key=d["has_key"]==true;
-        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key);
         let state=d["profile"]["relay"].as_bool();
+        let confirmed=d["profile"]["kind"]=="gateway"||state.is_some()||d["profile"]["metrics"].as_array().is_some_and(|v|!v.is_empty());
+        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key,confirmed);
         let source=d["source_key"].as_str().unwrap_or("");
         let granted=p.control_granted(source);
         let permitted=if let (Some(pilot),Some(state))=(&app.pilot,state){
@@ -131,8 +132,9 @@ pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->
         d["profile"]["fresh"]=json!(fresh);
         if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
         let has_key=d["gateway_has_key"]==true;
-        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key);
         let state=d["dps"]["1"].as_bool();
+        let confirmed=state.is_some()||d["profile"]["metrics"].as_array().is_some_and(|v|!v.is_empty());
+        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key,confirmed);
         let source=d["source_key"].as_str().unwrap_or("");
         let granted=p.control_granted(source);
         let permitted=if let (Some(pilot),Some(state))=(&app.pilot,state){

@@ -52,12 +52,13 @@ pub(crate) fn descriptor(driver:Option<&Driver>,candidate:bool)->Value{
             "match":"unknown","features":[],"state":"unknown","control_eligible":false})
     }
 }
-pub(crate) fn live(driver:&mut Value,fresh:bool,has_key:bool){
+pub(crate) fn live(driver:&mut Value,fresh:bool,has_key:bool,confirmed:bool){
     if driver["match"]=="unknown"{driver["state"]=json!(if has_key{"unknown"}else{"credentials_required"});return}
     driver["state"]=json!(if !has_key{"credentials_required"}else if !fresh{"awaiting_read"}
-        else if driver["match"]=="product_hint"{"candidate_read_only"}
         else if matches!(driver["kind"].as_str(),Some("scene2"|"scene3")){"event_mapping_required"}
         else if matches!(driver["kind"].as_str(),Some("smoke"|"water"|"gate_candidate")){"diagnostic_only"}
+        else if !confirmed{"awaiting_capabilities"}
+        else if driver["match"]=="product_hint"{"candidate_read_only"}
         else{"active"});
 }
 /// A diagnostic only. Never substitutes for command authorization.
@@ -83,7 +84,7 @@ mod tests{
         assert_eq!(wifi_relay("wrong","TO-Q-SYS-JWT","npz3qtdolailwnw3"),None);
         assert_eq!(wifi_relay("dlq","","jdj6ccklup7btq3a"),None);
         assert_eq!(wifi_relay("dlq","other","jdj6ccklup7btq3a"),None);
-        let mut d=descriptor(wifi_candidate("dlq","","jdj6ccklup7btq3a"),true);live(&mut d,true,true);
+        let mut d=descriptor(wifi_candidate("dlq","","jdj6ccklup7btq3a"),true);live(&mut d,true,true,true);
         assert_eq!(d["state"],"candidate_read_only");assert_eq!(d["control_eligible"],false);
         assert!(wifi_candidate("dlq","different","jdj6ccklup7btq3a").is_none());
         assert!(wifi_relay("ckmkzq","CKM-T","mm4hdd42e4kd6oh3").is_none());
@@ -96,12 +97,13 @@ mod tests{
         assert_eq!(switch_reason(true,true,true,true,true,true,true),"available");
     }
     #[test]fn scene_is_input_and_never_relay(){
-        let mut d=descriptor(zigbee("wxkg","tzvbimpq"),false);live(&mut d,true,true);
+        let mut d=descriptor(zigbee("wxkg","tzvbimpq"),false);live(&mut d,true,true,true);
         assert_eq!(d["state"],"event_mapping_required");assert_eq!(d["control_eligible"],false);
         assert_eq!(zigbee("kg","LnAjU2Xj3hTvIHQ1").unwrap().relay_dp,Some("1"));
         let mut d=descriptor(wifi("dlq","TO-Q-SY1-JWT","jdj6ccklup7btq3a"),false);
-        live(&mut d,false,true);assert_eq!(d["state"],"awaiting_read");
-        live(&mut d,true,false);assert_eq!(d["state"],"credentials_required");
-        live(&mut d,true,true);assert_eq!(d["state"],"active");
+        live(&mut d,false,true,false);assert_eq!(d["state"],"awaiting_read");
+        live(&mut d,true,false,false);assert_eq!(d["state"],"credentials_required");
+        live(&mut d,true,true,false);assert_eq!(d["state"],"awaiting_capabilities");
+        live(&mut d,true,true,true);assert_eq!(d["state"],"active");
     }
 }

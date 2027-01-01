@@ -508,7 +508,15 @@
       "family_control_grants": 0,
       "physical_commands_sent": 0
     },
-    "remote": "9 DHCP rows, 0 exact native matches; credentials and agent update needed"
+    "remote": "9 DHCP rows, 0 exact native matches; credentials and agent update needed",
+    "core_candidate": "1.1.88",
+    "android_candidate": "0.5.98",
+    "android_code": 105,
+    "integration_commit": "da0cddabad6deb6f7693dac0b165acd3ec6285a2",
+    "android_integration_ci": 53200174830,
+    "android_integration_result": "pass",
+    "native_integration_ci": 53200174781,
+    "confirmed_features_required": true
   },
   "staging_retention_candidate": {
     "found_standard": 67,
@@ -516,6 +524,14 @@
     "total_mib": 411.3,
     "fixture_tests": "2_pass",
     "keep": "one previous staging package distinct from installed rollback and daily snapshot",
-    "installed": false
+    "installed": true,
+    "removed": 72,
+    "skipped": 0,
+    "retained": 1,
+    "previous_stage_version": "1.1.86",
+    "both_signature_digest": "pass",
+    "fetch_service_result": "success",
+    "refreshed_backup": "47/47",
+    "source_commit": "cc599c5887fb5b3970fa1aef75e63dccdd967b3a"
   }
 }
