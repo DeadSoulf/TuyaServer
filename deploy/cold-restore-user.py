@@ -15,6 +15,9 @@ import socket
 import sqlite3
 import hashlib
 import secrets
+import struct
+import zlib
+import threading
 import subprocess
 import sys
 import tempfile
@@ -108,7 +111,85 @@ def check_driver_projection(url, ca, fixture):
           f"{denied} view-only reasons ({checked} expected grants checked); zero switching", flush=True)
 
 
-def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False):
+def check_driver_registration(url, ca, db, fixture):
+    """Synthetic UDP and registration only inside the private loopback namespace."""
+    password = fixture[0]
+    a, b = "192.0.2.4", "192.0.2.5"
+    first, second = "fixture-" + secrets.token_hex(8), "fixture-" + secrets.token_hex(8)
+    with sqlite3.connect(db / "tuyaserver.sqlite3") as c:
+        require(c.execute("SELECT count(*) FROM devices WHERE id IN (?,?) OR address IN (?,?)",
+                          (first, second, a, b)).fetchone()[0] == 0, "Fixture identity collision")
+    c.close()
+    login = curl(url + "/api/v1/auth/login", ca, "-H", "Content-Type: application/json",
+                 "-H", "X-Tuya-Request: 1", "--data-binary",
+                 json.dumps({"username": "admin", "password": password}))
+    token = json.loads(login.stdout).get("access_token")
+    require(login.returncode == 0 and isinstance(token, str) and bool(token), "Fixture login failed")
+    def api(path, body=None):
+        cmd = ["curl", "--noproxy", "*", "--silent", "--show-error", "--fail",
+               "--max-time", "20", "--cacert", str(ca), "-H", "Authorization: Bearer " + token]
+        if body is not None:
+            cmd += ["-H", "Content-Type: application/json", "-H", "X-Tuya-Request: 1",
+                    "--data-binary", json.dumps(body)]
+        r = subprocess.run(cmd + [url + path], capture_output=True, timeout=23)
+        require(r.returncode == 0, "Fixture API rejected " + path)
+        return json.loads(r.stdout)
+    payload = json.dumps({"gwId": first, "ip": a, "version": "3.5",
+                          "productKey": "jdj6ccklup7btq3a"}).encode()
+    # Valid plaintext 55aa discovery framing. Synthetic identity has no key.
+    prefix = struct.pack("!IIIII", 0x55aa, 1, 19, len(payload)+12, 0) + payload
+    packet = prefix + struct.pack("!II", zlib.crc32(prefix), 0xaa55)
+    stopped = threading.Event()
+    failures = []
+    def announce():
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind((a, 0))
+                for _ in range(25):
+                    if stopped.wait(0.25):
+                        return
+                    sock.sendto(packet, ("127.0.0.1", 6666))
+        except OSError as e:
+            failures.append(type(e).__name__)
+    thread = threading.Thread(target=announce, daemon=True)
+    thread.start()
+    try:
+        result = api("/api/v1/devices/scan", {})
+    finally:
+        stopped.set()
+        thread.join(timeout=2)
+    require(not failures and not thread.is_alive(), "Synthetic advertisement sender failed")
+    found = [d for d in result.get("devices", []) if d.get("id") == first]
+    require(len(found)==1 and found[0].get("verified") is False
+            and found[0].get("driver_hint", {}).get("match") == "product_hint"
+            and found[0]["driver_hint"]["control_eligible"] is False, "Scan did not return safe candidate")
+    for ident, address in ((first,a),(second,b)):
+        require(api("/api/v1/devices/add", {"id":ident,"name":"Isolated fixture",
+                   "address":address,"version":"3.5","local_key":""}).get("ok") is True,
+                "Fixture registration failed")
+    rows = api("/api/v1/devices")["devices"]
+    hints = {d.get("id"): d for d in rows}
+    candidate, unknown = hints.get("wifi:"+first,{}),hints.get("wifi:"+second,{})
+    require(candidate.get("driver",{}).get("identity_source")=="passive_udp_hint"
+            and candidate["driver"]["match"]=="product_hint"
+            and candidate["driver"]["state"]=="credentials_required"
+            and not candidate["driver"]["control_eligible"]
+            and not candidate.get("actions",{}).get("switch",False),
+            "Discovery hint lost after add or incorrectly trusted")
+    require(unknown.get("driver",{}).get("match")=="unknown"
+            and not unknown.get("actions",{}).get("switch",False), "Unobserved identity gained a hint")
+    with sqlite3.connect(db / "tuyaserver.sqlite3") as c:
+        identity = c.execute("SELECT product,model,local_key FROM devices WHERE id=?", (first,)).fetchone()
+        require(identity == (None,None,None), "Synthetic registration changed native identity")
+        saved = c.execute("SELECT address,version,product FROM device_driver_hints WHERE device_id=?", (first,)).fetchone()
+        require(saved == (a,"3.5","jdj6ccklup7btq3a"), "Separate persisted hint missing")
+        require(c.execute("SELECT count(*) FROM device_driver_hints WHERE device_id=?", (second,)).fetchone()[0]==0,
+                "Unobserved device got persisted hint")
+    c.close()
+    print("Discovery-to-registration PASS: exact observed hint retained, unobserved device unknown, no key or write grant",flush=True)
+
+
+def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False, registration=False):
     require(os.getuid() == 0 and os.getpid() == 1, "Expected private mapped root/PID 1")
     require(all(namespace(kind) != old for kind, old in
                 (("net", host_net), ("pid", host_pid), ("mnt", host_mnt))),
@@ -144,7 +225,12 @@ def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False):
            "TUYA_NOISE_DIR": str(noise), "TUYA_NOISE_BACKEND_PORT": "8080",
            "TUYA_NOISE_LOCAL_CERT": str(core / "cert.pem")}
     binary = core / "tuyaserver-core"
-    fixture = prepare_driver_projection(db) if projection else None
+    if registration:
+        run("ip", "addr", "add", "192.0.2.4/32", "dev", "lo")
+        env["TUYA_NETWORKS"] = "192.0.2.0/24"
+        env["TUYA_PREVIEW_ADMIN_WRITE"] = "1"
+        env["TUYA_RUST_COMBINED_WRITE"] = "1"
+    fixture = prepare_driver_projection(db) if projection or registration else None
     for args in (("check", db / "tuyaserver.sqlite3"),
                  ("check-vault", db / "tuyaserver.sqlite3", db / "master.key")):
         run(str(binary), *(str(x) for x in args), env=env, stdout=subprocess.DEVNULL)
@@ -193,6 +279,8 @@ def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False):
         print(f"Core {versions[0]} health, vault, no physical control, unauthenticated API PASS", flush=True)
         if fixture is not None:
             check_driver_projection(url, core / "cert.pem", fixture)
+        if registration:
+            check_driver_registration(url, core / "cert.pem", db, fixture)
 
         noise_p = start("noise", noise / "tuyaserver-noise", "serve", "8181")
         def noise_ready():
@@ -251,7 +339,7 @@ def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False):
                 p.wait(timeout=3)
 
 
-def outer(backup, projection=False):
+def outer(backup, projection=False, registration=False):
     require(os.getuid() != 0, "Use original unprivileged service account")
     host_home = Path.home().resolve()
     require(host_home.is_dir() and host_home != Path("/"), "Invalid service home")
@@ -272,7 +360,9 @@ def outer(backup, projection=False):
         command = ["unshare", "--user", "--map-root-user", "--mount", "--net", "--pid",
                    "--fork", "--kill-child", "--mount-proc", sys.executable, str(script),
                    "--inside", str(stage), str(host_home), namespace("net"), namespace("pid"), namespace("mnt")]
-        if projection:
+        if registration:
+            command.append("--driver-registration")
+        elif projection:
             command.append("--driver-projection")
         subprocess.run(command, check=True, timeout=90)
     print("Isolated cold-start PASS; temporary restored files removed. No off-host restore proven.")
@@ -281,11 +371,12 @@ def outer(backup, projection=False):
 if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) in (7, 8) and sys.argv[1] == "--inside":
-        require(len(sys.argv) == 7 or sys.argv[7] == "--driver-projection", "Invalid inner option")
-        inner(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:7], projection=len(sys.argv) == 8)
+        require(len(sys.argv) == 7 or sys.argv[7] in ("--driver-projection","--driver-registration"), "Invalid inner option")
+        inner(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:7], projection=len(sys.argv) == 8, registration=len(sys.argv) == 8 and sys.argv[7]=="--driver-registration")
     else:
         p = argparse.ArgumentParser(description=__doc__)
         p.add_argument("backup", type=Path)
         p.add_argument("--driver-projection", action="store_true", help="Read-only driver and account tests with synthetic credentials on a private copy (Core >=1.1.88)")
+        p.add_argument("--driver-registration", action="store_true", help="Synthetic discovery and registration on a private backup copy, no real network/device writes (Core >=1.1.89)")
         args = p.parse_args()
-        outer(args.backup, args.driver_projection)
+        outer(args.backup, args.driver_projection, args.driver_registration)
