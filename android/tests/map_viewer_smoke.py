@@ -31,6 +31,20 @@ assert "additionalSections()" in main
 assert "mapView.updateDevices(mapSources())" in main
 assert "view.fit()" in main and "showDevice(d)" in main
 assert "openCameraVideo(source.substring(7)" in main
+camera_tap=main.split(" void openMapCameraMarker(",1)[1].split(" boolean mapPopupVisible",1)[0]
+assert 'tab!=MAP||!admin()||token==null||!visible' in camera_tap
+assert 'source.equals(row.optString("id"))&&row.optBoolean("enabled")' in camera_tap
+assert 'openCameraVideo(source.substring(7),row.optString("name","Камера"),true,false)' in camera_tap
+assert 'JSONArray rows=videoRows();' in camera_tap and 'openCameraVideo(id,name,true,false)' in camera_tap
+assert 'cameraDialog!=dialog||g!=generation||tab!=MAP||planId!=plan' in camera_tap
+assert '!auth.equals(token)||!canViewVideo(id)' in camera_tap
+assert 'dialog.dismiss()' in camera_tap and 'Для постоянной привязки используйте редактор плана в Web.' in camera_tap
+assert '/site-plans/' not in camera_tap and 'client.post' not in camera_tap
+assert 'this::openMapCameraMarker' in main and 'cameraAction.open(marker)' in canvas
+assert 'if(tap)openTap(e.getX(),e.getY(),true)' in canvas and 'if(tap)openTap(e.getX(),e.getY(),false)' in canvas
+assert 'getScaledTouchSlop()' in canvas and 'Math.hypot(e.getX()-downX,e.getY()-downY)<=touchSlop' in canvas
+assert 'MapTapTarget.nearest' in canvas and '· без привязки' in canvas
+print("ANDROID MAP CAMERA PASS: direct authorized live stream, explicit unbound choice, no link guessing/writes, gesture isolation")
 assert "if(tab!=MAP||!admin())return false;" in main and "!canViewVideo(id)" in main
 assert "boolean cameraPage(){return tab==CAMERAS||tab==INTEGRATIONS;}" in main
 archive=(src/"CameraVideo.java").read_text()

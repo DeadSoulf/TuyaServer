@@ -382,5 +382,17 @@
     "cold_restore": "pass_47_files_core_noise_edge",
     "production_web": "conflict_and_rotation_code_present",
     "production_plan_compare": "two revisions 7/6, 12 objects each, exact digest unchanged"
+  },
+  "android_map_camera_candidate": {
+    "version": "0.5.94",
+    "version_code": 101,
+    "base": "eb4bab2b5b8d22379026920e55dd2b5802c40d05",
+    "scope": "map direct live tap; authorized selection for unbound marker; Web-only persistent binding",
+    "live_marker_check": "5 unbound / 6 enabled registry, no unique name matches, no writes",
+    "java_suites": "pass_21",
+    "source_regression": "pass",
+    "ci": "pending",
+    "installed": false,
+    "phone_acceptance": "pending"
   }
 }

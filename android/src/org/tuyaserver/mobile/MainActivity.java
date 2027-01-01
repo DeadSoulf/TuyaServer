@@ -958,11 +958,7 @@ public final class MainActivity extends Activity {
   addSpacedButton(map,"← Квартира / Участок",()->{if(!busy)chooseMapPopup(arr(extra,"plans"));});
   addSpacedButton(map,"Выбрать постройку / этаж",()->chooseMapObject(arr(extra,"plans"),mapSpace));
   if(mapData==null){caption(map,"Загрузка плана…");return;}
-  MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->{String source=d.optString("id");if(source.matches("camera:cam_[0-9a-f]{32}")){
-   if(!admin())return;
-   if(d.optBoolean("enabled"))openCameraVideo(source.substring(7),d.optString("name","Камера"),true,false);
-   else status.setText("Камера отключена или ожидает применения настроек");
-  }else showDevice(d);});
+  MapCanvas view=new MapCanvas(this,arr(mapData,"objects"),mapSources(),d->showDevice(d),this::openMapCameraMarker);
   mapView=view;
   caption(map,mapData.optString("name"));
   if(canMoveMarker()){
@@ -976,6 +972,41 @@ public final class MainActivity extends Activity {
   int height=Math.max(320,Math.min(580,getResources().getConfiguration().screenHeightDp-250));
   map.addView(view,new LinearLayout.LayoutParams(-1,dp(height)));
   map.addView(button("Вписать",()->view.post(()->{view.fit();view.invalidate();})));
+ }
+ // A plan camera is map metadata. A tap never guesses a physical camera from its label.
+ void openMapCameraMarker(JSONObject marker){
+  if(tab!=MAP||!admin()||token==null||!visible||mapView==null||!mapView.isAttachedToWindow()||!"camera".equals(marker.optString("kind")))return;
+  String source=marker.optString("device");
+  if(!source.isEmpty()){
+   if(source.matches("camera:cam_[0-9a-f]{32}")){
+    for(int i=0;i<mapCameras.length();i++){
+     JSONObject row=mapCameras.optJSONObject(i);
+     if(row!=null&&source.equals(row.optString("id"))&&row.optBoolean("enabled")){
+      openCameraVideo(source.substring(7),row.optString("name","Камера"),true,false);return;
+     }
+    }
+   }
+   Toast.makeText(this,"Привязанная камера недоступна. Проверьте её в разделе «Камеры» и обновите план.",Toast.LENGTH_LONG).show();
+   return;
+  }
+  JSONArray rows=videoRows();
+  if(rows.length()==0){Toast.makeText(this,"Метка не привязана. Нет доступных камер для просмотра.",Toast.LENGTH_LONG).show();return;}
+  // Temporary choice opens an authorized stream; persistent bindings are still edited in Web.
+  final int g=generation;final String auth=token;final long plan=planId;
+  LinearLayout choices=vertical();choices.setPadding(dp(16),dp(8),dp(16),dp(8));
+  caption(choices,"Значок не привязан к камере. Выберите трансляцию для просмотра. Для постоянной привязки используйте редактор плана в Web.");
+  ScrollView list=new ScrollView(this);list.addView(choices);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Выбор камеры").setView(list).setNegativeButton("Закрыть",null).create();
+  closeCameraDialog();cameraDialog=dialog;
+  for(int i=0;i<rows.length();i++){
+   JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+   final String id=row.optString("id"),name=row.optString("name","Камера");
+   addSpacedButton(choices,name+" · Онлайн",()->{
+    if(cameraDialog!=dialog||g!=generation||tab!=MAP||planId!=plan||!visible||!admin()||!auth.equals(token)||!canViewVideo(id))return;
+    dialog.dismiss();openCameraVideo(id,name,true,false);
+   });
+  }
+  dialog.setOnDismissListener(ignored->{if(cameraDialog==dialog)cameraDialog=null;});dialog.show();
  }
  boolean mapPopupVisible=false;
  void chooseMapPopup(JSONArray plans){
