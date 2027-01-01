@@ -646,6 +646,7 @@ mod tests {
             diagnostics: None,
             live_since: None,
             smartlife: std::sync::Mutex::new(crate::smartlife::SmartLife::default()),
+            discovery_hints: Default::default(),
             admin_write: true,
             preference_lock: None,
             web: None,

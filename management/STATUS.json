@@ -555,5 +555,12 @@
     "fetch_service_result": "success",
     "refreshed_backup": "47/47",
     "source_commit": "cc599c5887fb5b3970fa1aef75e63dccdd967b3a"
+  },
+  "registered_driver_hint_candidate": {
+    "scope": "bounded 10 minute server scan cache, explicit registration, separate SQLite hint, read-only and exact IP/version, no native metadata/write grants",
+    "sql_fixture": "pass",
+    "source_commit": "5c1ed3c5f0867ad46e5fb13890eab4e7cfc50120",
+    "ci": "pending",
+    "installed": false
   }
 }
