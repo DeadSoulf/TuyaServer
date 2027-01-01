@@ -191,7 +191,7 @@ pub(in crate::http) fn site_delete(c:&Connection,b:SiteDelete)->ApiResult{
         Ok(Json(json!({"ok":true})))
 }
 pub(super) async fn site_save(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteSave>)->ApiResult{
-    mutate(app,h,true,move|app,c,u|site_write(app,c,u,b)).await
+    mutate_plan(app,h,move|app,c,u|site_write(app,c,u,b)).await
 }
 pub(super) async fn site_remove(State(app):State<Shared>,h:HeaderMap,Json(b):Json<SiteDelete>)->ApiResult{
     mutate(app,h,true,move|_,c,_|site_delete(c,b)).await

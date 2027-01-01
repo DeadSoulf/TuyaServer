@@ -362,5 +362,16 @@
     "signed": true,
     "cold_restore": "pass_47_files_core_noise_edge",
     "production_http_handle": "present"
+  },
+  "plan_conflict_candidate": {
+    "core_web_noise": "1.1.86",
+    "base": "c4cc2cf7202f242459a6462d73467ff9782a92d1",
+    "scope": "bounded metadata lock; single clean existing marker safe CAS rebase; no physical control",
+    "web_smoke": "pass_16_files",
+    "rust_regression": "pending_ci",
+    "ci": "pending",
+    "installed": false,
+    "live_plan_compare": "two plans matched backup revisions and objects; actual cause unknown",
+    "browser_acceptance": "pending"
   }
 }

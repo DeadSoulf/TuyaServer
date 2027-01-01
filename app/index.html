@@ -2013,8 +2013,8 @@ const site=(()=>{
    // A drop from the registry moves an existing marker rather than duplicating it.
    const nx=bound(snap(x),-4000,4000,existing.x),ny=bound(snap(y),-4000,4000,existing.y);
    if(nx===existing.x&&ny===existing.y){draw();panel();return}
-   const auto=planId&&!dirty;existing.x=nx;existing.y=ny;existing.room=siteRoomAt(objects,nx,ny);
-   save();draw();panel();if(auto)return commitPlan();return
+   const auto=planId&&!dirty,before=auto?structuredClone(existing):null;existing.x=nx;existing.y=ny;existing.room=siteRoomAt(objects,nx,ny);
+   save();draw();panel();if(auto)return commitPlan({before,type:'move'});return
   }
   if(objects.length>=300){status('На плане уже 300 объектов');return}
   const auto=source&&planId&&!dirty;
@@ -2073,13 +2073,40 @@ const site=(()=>{
  $('siteNew').onclick=async()=>{if(busy||!writable||!discard())return;const name=prompt('Название этажа или территории','Новый план')?.trim().slice(0,100);if(!name)return;planId=null;revision=0;objects=[];planName=name;dirty=true;selectPlan();resetView();status()};
  $('siteRename').onclick=()=>{if(busy||!writable)return;const name=prompt('Название плана',planName)?.trim().slice(0,100);if(name&&name!==planName){planName=name;save();status('Название: '+planName)}};
  $('siteCommit').onclick=commitPlan;
- async function commitPlan(){
+ async function commitPlan(change=null){
   if(busy||!dirty||!writable||!loaded)return;
-  const n=++seq,who=activeUser,body={id:planId,revision,name:planName,objects:structuredClone(objects)};busy=true;setEdit(false);status();
-  let message='';
-  try{const d=await api('site-plans/save',body);if(n!==seq||who!==activeUser)return;planId=d.id;revision=d.revision;dirty=false;const list=await api('site-plans');if(n!==seq||who!==activeUser)return;plans=list.plans;writable=list.writable===true;selectPlan();message='Сохранено: '+planName}
-  catch(e){if(n===seq&&who===activeUser)message=!dirty?'План сохранён, список пока не обновлён':e.httpStatus===409?'План изменён на другом устройстве. Экспортируйте черновик и загрузите новую версию с сервера.':e.message+' · черновик можно экспортировать; не повторяйте без проверки'}
-  finally{if(n===seq&&who===activeUser){busy=false;setEdit(editorMode);status(message);draw();panel()}}
+  const n=++seq,who=activeUser,body={id:planId,revision,name:planName,objects:structuredClone(objects)};
+  const current=()=>n===seq&&who===activeUser&&who===account&&isAdmin()&&planId===body.id;
+  const busyConflict=e=>e.httpStatus===409&&e.message.startsWith('Контроллер занят');
+  busy=true;setEdit(false);status();let message='',rebased=false;
+  try{
+   let d;
+   try{d=await api('site-plans/save',body)}
+   catch(e){
+    if(!current())return;
+    // Only a single clean marker gesture can be retried on a newer revision.
+    // A busy controller is not a conflicting revision; keep the draft for retry.
+    if(e.httpStatus!==409||busyConflict(e)||!body.id||!change?.before||!['move','rotate'].includes(change.type))throw e;
+    const fresh=await api('site-plans/'+body.id);if(!current())return;
+    if(fresh.id!==body.id||!Number.isSafeInteger(fresh.revision)||fresh.revision<=body.revision)throw e;
+    const merged=normalize(fresh.objects),before=change.before;
+    const marker=merged.find(o=>o.id===before.id),after=body.objects.find(o=>o.id===before.id);
+    if(!marker||!after||!['device','camera'].includes(marker.kind)||JSON.stringify(marker)!==JSON.stringify(before))throw e;
+    // Preserve every latest server object and field except the selected gesture.
+    if(change.type==='rotate'){if(marker.kind!=='camera')throw e;marker.angle=after.angle}
+    else{marker.x=after.x;marker.y=after.y;if(marker.device)marker.room=siteRoomAt(merged,marker.x,marker.y)}
+    // Exactly one retry; the server still performs CAS on fresh.revision.
+    d=await api('site-plans/save',{id:body.id,revision:fresh.revision,name:fresh.name,objects:merged});
+    if(!current())return;
+    objects=merged;planName=fresh.name;undo=[];redo=[];baseline=snapshot();rebased=true;
+   }
+   if(!current())return;planId=d.id;revision=d.revision;dirty=false;
+   const list=await api('site-plans');if(n!==seq||who!==activeUser)return;
+   plans=list.plans;writable=list.writable===true;selectPlan();
+   message=rebased?'Изменение объединено с актуальным планом и сохранено: '+planName:'Сохранено: '+planName
+  }catch(e){
+   if(n===seq&&who===activeUser)message=!dirty?'План сохранён, список пока не обновлён':busyConflict(e)?'Контроллер занят. Изменение осталось в черновике; повторите «Сохранить на сервере».':e.httpStatus===409?'Не удалось объединить изменения плана. Экспортируйте черновик и загрузите новую версию с сервера.':e.message+' · черновик можно экспортировать; не повторяйте без проверки'
+  }finally{if(n===seq&&who===activeUser){busy=false;setEdit(editorMode);status(message);draw();panel()}}
  };
  $('siteDelete').onclick=async()=>{
   if(busy||!writable||!planId||dirty||!confirm('Удалить план «'+planName+'» с сервера? Устройства останутся в реестре.')){if(dirty)status('Сначала сохраните или отмените черновик');return}
@@ -2202,7 +2229,7 @@ const site=(()=>{
   if(id&&!o)return;
   // Capture on the stable SVG before replacing the selected marker's DOM.
   try{svg.setPointerCapture(e.pointerId)}catch{return}
-  drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:o?.x,y:o?.y,w:o?.w,h:o?.h,angle:o?.angle,resize,rotate,scale,changed:false};
+  drag={pointerId:e.pointerId,id:id||null,p,ox,oy,x:o?.x,y:o?.y,w:o?.w,h:o?.h,angle:o?.angle,before:o&&['device','camera'].includes(o.kind)?structuredClone(o):null,resize,rotate,scale,changed:false};
   e.preventDefault?.();panel();draw()
  });
  function moveDrag(e){
@@ -2243,7 +2270,7 @@ const site=(()=>{
   if(moved&&o.device)o.room=siteRoomAt(objects,o.x,o.y);
   if(snapshot()!==baseline)save();
   panel();
-  if(auto)return commitPlan()
+  if(auto)return commitPlan({before:start.before,type:rotated?'rotate':'move'})
  }
  for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,finish);
  $('siteAdd').onclick=e=>{const k=e.target.closest('[data-site-add]')?.dataset.siteAdd;add(k,(380-ox)/scale,(280-oy)/scale)};

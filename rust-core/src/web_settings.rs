@@ -86,8 +86,9 @@ fn is_admin(u: &PublicAccount) -> std::result::Result<(), ApiError> {
 }
 // Account/ACL changes must remain serialized with physical commands, but
 // should wait for an in-flight poll instead of failing on its first lock.
-fn account_write_guard(
+fn metadata_write_guard(
     app: &App,
+    busy_message: &'static str,
 ) -> std::result::Result<Option<std::sync::MutexGuard<'_, ()>>, ApiError> {
     if !app.writes_allowed() {
         return Err(denied());
@@ -98,14 +99,25 @@ fn account_write_guard(
             lock.metadata(std::time::Duration::from_secs(8))
                 .ok_or(ApiError(
                     StatusCode::CONFLICT,
-                    "Контроллер занят; изменения аккаунта не сохранены. Повторите позже",
+                    busy_message,
                 ))
         })
         .transpose()
 }
+fn account_write_guard(
+    app: &App,
+) -> std::result::Result<Option<std::sync::MutexGuard<'_, ()>>, ApiError> {
+    metadata_write_guard(app, "Контроллер занят; изменения аккаунта не сохранены. Повторите позже")
+}
+fn plan_write_guard(
+    app: &App,
+) -> std::result::Result<Option<std::sync::MutexGuard<'_, ()>>, ApiError> {
+    metadata_write_guard(app, "Контроллер занят; план не сохранён. Повторите позже")
+}
 enum WriteKind {
     Immediate,
     Account,
+    Plan,
 }
 pub(super) async fn mutate(
     app: Shared,
@@ -114,6 +126,13 @@ pub(super) async fn mutate(
     f: impl FnOnce(&App, &Connection, &PublicAccount) -> ApiResult + Send + 'static,
 ) -> ApiResult {
     mutate_with_guard(app, h, false, admin_only, WriteKind::Immediate, f).await
+}
+pub(super) async fn mutate_plan(
+    app: Shared,
+    h: HeaderMap,
+    f: impl FnOnce(&App, &Connection, &PublicAccount) -> ApiResult + Send + 'static,
+) -> ApiResult {
+    mutate_with_guard(app, h, false, true, WriteKind::Plan, f).await
 }
 pub(super) async fn mutate_preferences(
     app: Shared,
@@ -147,6 +166,7 @@ async fn mutate_with_guard(
         }
         let _serial = match kind {
             WriteKind::Account => account_write_guard(app)?,
+            WriteKind::Plan => plan_write_guard(app)?,
             WriteKind::Immediate => app.write_guard()?,
         };
         let mut cache = crate::cache::Cache::open(&app.db).map_err(internal)?;
@@ -657,12 +677,35 @@ mod tests {
                 .unwrap());
             waiter.join().unwrap();
         });
+        let poll = controller.try_lock().unwrap();
+        std::thread::scope(|scope| {
+            let (started, ready) = std::sync::mpsc::channel();
+            let (done, result) = std::sync::mpsc::channel();
+            let app_ref = &app;
+            let waiter = scope.spawn(move || {
+                started.send(()).unwrap();
+                let guard = plan_write_guard(app_ref);
+                done.send(matches!(guard, Ok(Some(_)))).unwrap();
+            });
+            ready.recv().unwrap();
+            assert!(matches!(
+                result.recv_timeout(std::time::Duration::from_millis(50)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            drop(poll);
+            assert!(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+            waiter.join().unwrap();
+        });
         let command = controller.command(std::time::Duration::ZERO).unwrap();
         controller.freeze(&command);
         drop(command);
         assert!(matches!(
             account_write_guard(&app),
             Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert!(matches!(
+            plan_write_guard(&app),
+            Err(ApiError(StatusCode::CONFLICT, "Контроллер занят; план не сохранён. Повторите позже"))
         ));
     }
     #[test]

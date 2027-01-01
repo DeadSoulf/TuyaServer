@@ -76,12 +76,12 @@ async function editorSmoke(){
  const apartment={id:2,name:'Квартира',revision:1,objects:[image]};
  let stored={id:1,name:'Дом',revision:1,objects:[room,marker]},writes=0;
  const clone=x=>JSON.parse(JSON.stringify(x)),raw={source_key:'zigbee:g/d',profile:{...p,fresh:true}},device={type:'zigbee',name:'Термометр',raw,online:true,status:'В сети'};
- let poll,refresh,hold,offline=false,detailReads=0,targetPage=null,writable=true;
+ let poll,refresh,hold,offline=false,detailReads=0,targetPage=null,writable=true,busyOnce=false,saveAttempts=0,conflictOnAttempt=0;
  const api=async(path,body)=>{
   if(path==='site-plans')return {plans:[{id:1,name:stored.name,revision:stored.revision},{id:2,name:apartment.name,revision:1}],writable};
-  if(path==='site-plans/1'){detailReads++;const data=clone(stored);if(hold)await hold;return data}
+  if(path==='site-plans/1'){detailReads++;const data=clone(stored);if(hold){const pending=hold;hold=null;await pending}return data}
   if(path==='site-plans/2')return clone(apartment);
-  if(path==='site-plans/save'){if(body.revision!==stored.revision)throw Object.assign(Error('Conflict'),{httpStatus:409});writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
+  if(path==='site-plans/save'){saveAttempts++;if(busyOnce){busyOnce=false;throw Object.assign(Error('Контроллер занят; план не сохранён. Повторите позже'),{httpStatus:409})}if(conflictOnAttempt===saveAttempts)stored.revision++;if(body.revision!==stored.revision)throw Object.assign(Error('Conflict'),{httpStatus:409});writes++;stored={...clone(body),id:1,revision:stored.revision+1};return {id:1,revision:stored.revision}}
   if(path==='cameras'||path==='frigate/status')return {cameras:[]};
   if(path==='site-plans/readings'&&offline)throw Error('offline');
   if(path==='site-plans/readings')return {devices:[{...p,id:marker.device}]};
@@ -137,7 +137,7 @@ async function editorSmoke(){
  assert.equal(writes,1);assert($('siteCommit').disabled);
  h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
  assert.equal(writes,2);assert(stored.objects[1].x>320);assert.equal(stored.revision,4);
- stored.revision++;let resume;hold=new Promise(done=>resume=done);
+ stored.revision++;stored.objects[1].name='Термометр (другая правка)';let resume;hold=new Promise(done=>resume=done);
  const pending=poll();await Promise.resolve();await Promise.resolve();
  h.pointerdown(start);h.pointermove(move);await h.pointerup({...move,type:'pointerup'});
  resume();await pending;hold=null;
@@ -212,14 +212,43 @@ async function editorSmoke(){
  $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});selectCamera();r=eventAt();h.pointerdown(r.start);await h.pointerup(r.turn(45));
  assert.equal(writes,prevWrites+2);assert.equal(cameraStored().angle,350);assert(!$('siteCommit').disabled);
  await $('siteCommit').onclick();assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);
- // A concurrent server revision refuses auto-save, keeping the local draft.
- selectCamera();r=eventAt();stored.revision++;h.pointerdown(r.start);await h.pointerup(r.turn(90));
- assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);assert(!$('siteCommit').disabled);assert($('sitePlanStatus').textContent.includes('Экспортируйте черновик'));
+ // A different server edit can merge a single clean camera gesture, preserving remote objects.
+ selectCamera();r=eventAt();stored.revision++;stored.objects[0].name='Кухня (новая подпись)';
+ h.pointerdown(r.start);await h.pointerup(r.turn(90));
+ assert.equal(writes,prevWrites+4);assert.equal(cameraStored().angle,125);assert.equal(stored.objects[0].name,'Кухня (новая подпись)');
+ assert($('sitePlanStatus').textContent.includes('объединено'));
+ // Busy is not another-device conflict; no retry or write and a manual save preserves the draft.
+ selectCamera();r=eventAt();busyOnce=true;let tries=saveAttempts;h.pointerdown(r.start);await h.pointerup(r.turn(45));
+ assert.equal(saveAttempts,tries+1);assert.equal(writes,prevWrites+4);assert.equal(cameraStored().angle,125);
+ assert(!$('siteCommit').disabled);assert($('sitePlanStatus').textContent.includes('Контроллер занят'));
+ await $('siteCommit').onclick();assert.equal(writes,prevWrites+5);assert.equal(cameraStored().angle,170);
+ // A concurrent edit to this exact marker refuses auto-save and keeps local draft.
+ selectCamera();r=eventAt();stored.revision++;cameraStored().angle=40;
+ h.pointerdown(r.start);await h.pointerup(r.turn(90));
+ assert.equal(writes,prevWrites+5);assert.equal(cameraStored().angle,40);assert(!$('siteCommit').disabled);assert($('sitePlanStatus').textContent.includes('Экспортируйте черновик'));
  await $('siteReload').onclick();selectCamera();
+ // A second revision race never loops, and retains the local draft.
+ r=eventAt();stored.revision++;stored.objects[0].name='Кухня (третья подпись)';tries=saveAttempts;conflictOnAttempt=tries+2;
+ h.pointerdown(r.start);await h.pointerup(r.turn(30));
+ assert.equal(saveAttempts,tries+2);assert.equal(writes,prevWrites+5);assert.equal(cameraStored().angle,40);assert(!$('siteCommit').disabled);
+ await $('siteReload').onclick();selectCamera();
+ // A draft containing more than the one gesture must not auto-merge.
+ $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});selectCamera();r=eventAt();stored.revision++;
+ h.pointerdown(r.start);await h.pointerup(r.turn(60));tries=saveAttempts;await $('siteCommit').onclick();
+ assert.equal(saveAttempts,tries+1);assert.equal(writes,prevWrites+5);assert(!$('siteCommit').disabled);
+ await $('siteReload').onclick();selectCamera();
+ // An existing registry marker drop also rebases without duplicating or reverting other edits.
+ const beforeMove=clone(stored.objects.find(o=>o.device===key));const beforeMoveCount=stored.objects.length;
+ stored.revision++;stored.objects[0].name='Кухня (четвёртая подпись)';
+ await h.drop({dataTransfer:{getData:()=>key},clientX:120,clientY:300,preventDefault(){}});
+ assert.equal(writes,prevWrites+6);assert.equal(stored.objects.length,beforeMoveCount);assert.equal(stored.objects[0].name,'Кухня (четвёртая подпись)');
+ const afterMove=stored.objects.find(o=>o.device===key);assert.equal(afterMove.id,beforeMove.id);assert(afterMove.x!==beforeMove.x||afterMove.y!==beforeMove.y);
+ assert.equal(afterMove.room,roomAt(stored.objects,afterMove.x,afterMove.y));
  assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert(!handle());
  assert(site.mount('siteEditor'));await site.open();selectCamera();r=eventAt();
- writable=false;await site.open();assert(!handle());h.pointerdown(r.start);await h.pointerup(r.turn(90));assert.equal(writes,prevWrites+3);assert.equal(cameraStored().angle,35);
+ writable=false;await site.open();assert(!handle());h.pointerdown(r.start);await h.pointerup(r.turn(90));assert.equal(writes,prevWrites+6);assert.equal(cameraStored().angle,40);
  console.log('CAMERA ROTATION PASS: direct handle, 360° wrap, reload, cancel, clean/draft save, conflict, viewer/writable controls and no duplicate');
+ console.log('PLAN CONFLICT PASS: independent merge, busy message/manual retry, same marker conflict, bounded second race, preserve multi-edit draft');
 
  console.log('WEB ADD PASS: partial inventory, drafts, room, autosave, duplicate and overlap');
  console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
