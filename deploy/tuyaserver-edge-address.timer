@@ -1,0 +1,11 @@
+[Unit]
+Description=Recheck the approved TuyaServer Edge relay address
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=tuyaserver-edge-address.service
+
+[Install]
+WantedBy=timers.target

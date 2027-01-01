@@ -138,7 +138,7 @@
     "release": "edge-v0.1.6",
     "scope": "telemetry_and_dhcp_arp_inventory",
     "signed_manifest_verified": true,
-    "routeros_acceptance": "pending_remote_report_stale",
+    "routeros_acceptance": "telemetry_recovered_control_not_implemented",
     "deployment": "private_hub_relay",
     "hub_version": "0.1.6",
     "agent_version": "0.1.2",
@@ -146,10 +146,21 @@
     "registered_nodes": 1,
     "saved_inventory_verified": true,
     "report_after_update": "2027-01-01T06:25:00Z",
-    "last_report_at": "2027-01-01T11:05:21Z",
-    "remote_report_status": "stale_before_core_update",
+    "last_report_at": "2027-01-01T20:27:22Z",
+    "remote_report_status": "recent_after_vm108_relay_address_restore",
     "hub_local_socket": "reachable",
-    "hub_certificate_status": "valid"
+    "hub_certificate_status": "valid",
+    "relay_recovery": {
+      "cause": "assigned IPv4 missing on ZeroTier interface after reboot with managed routes disabled",
+      "relay_active": true,
+      "restarts_after_recovery": 0,
+      "helper_tests": 8,
+      "helper_timer": "installed_and_second_run_pass",
+      "reboot_acceptance": "pending",
+      "previous_routes_preserved": true,
+      "routeros_changed": false,
+      "agent_seq": 18777
+    }
   },
   "production": {
     "core": "1.1.86",
