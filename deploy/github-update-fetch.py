@@ -120,6 +120,41 @@ def safe_public(path, uid):
         raise ValueError('unsafe GitHub public key')
 
 
+def prune_previous_stages(base, keep, uid):
+    """Under the updater lock, prune only recognized private staging caches.
+    Never touch installed rollback directories, databases, keys or snapshots.
+    Unknown layouts and symlinks are preserved for explicit inspection.
+    """
+    removed = skipped = 0
+    def safe(path, kind):
+        m = path.lstat()
+        return kind(m.st_mode) and m.st_uid == uid and not m.st_mode & 0o022
+    for folder in sorted(base.glob('github-previous.*')):
+        if folder == keep or not re.fullmatch(r'github-previous\.[a-zA-Z0-9_]{8}', folder.name):
+            continue
+        try:
+            if not safe(folder,stat.S_ISDIR):
+                skipped += 1
+                continue
+            children = list(folder.iterdir())
+            if children:
+                stage_dir = folder/'stage'
+                expected = {'ready.json','ready.sig','package.tar.gz'}
+                if (children != [stage_dir] or not safe(stage_dir,stat.S_ISDIR)
+                        or {f.name for f in stage_dir.iterdir()} != expected
+                        or not all(safe(stage_dir/f,stat.S_ISREG) for f in expected)):
+                    skipped += 1
+                    continue
+                for f in expected:
+                    (stage_dir/f).unlink()
+                stage_dir.rmdir()
+            folder.rmdir()
+            removed += 1
+        except OSError:
+            skipped += 1
+    return removed, skipped
+
+
 def stage(mode, fetch=download):
     uid = os.geteuid()
     if mode == 'system' and uid == 0:
@@ -226,7 +261,14 @@ def stage(mode, fetch=download):
                 if moved:
                     os.rename(backup/'stage',old)
                 raise
-            # Retain prior stage and installed binary; no request written.
+            # Keep one previous stage; only after the new package is committed.
+            # The installed rollback and the daily snapshot are separate.
+            if moved:
+                removed, skipped = prune_previous_stages(base, backup, uid)
+                if skipped:
+                    print('Previous stage cleanup skipped:', skipped, file=sys.stderr)
+            else:
+                backup.rmdir()
             return 'ready ' + m['version']
 
 

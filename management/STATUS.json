@@ -509,5 +509,13 @@
       "physical_commands_sent": 0
     },
     "remote": "9 DHCP rows, 0 exact native matches; credentials and agent update needed"
+  },
+  "staging_retention_candidate": {
+    "found_standard": 67,
+    "found_empty": 6,
+    "total_mib": 411.3,
+    "fixture_tests": "2_pass",
+    "keep": "one previous staging package distinct from installed rollback and daily snapshot",
+    "installed": false
   }
 }
