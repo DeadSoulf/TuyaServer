@@ -1,6 +1,6 @@
 # Android TLS — public certificate migration
 
-## Android 0.5.96 (candidate) — automatic deployment identity
+## Android 0.5.96 — automatic deployment identity
 
 Ordinary login accepts address, username and password only. It keeps platform CA validation; for the pre-approved self-signed deployment, a public SPKI SHA-256 digest in the signed application permits exactly that key, never a network-learned key. The certificate must be self-signed, currently valid, serverAuth, and pass normal X509 and hostname checks. The private key and certificate are never bundled; the fingerprint is not a secret. This applies exclusively to TuyaServer API and media connections, not release downloads. Renewing the certificate with the same verified key needs no handset changes; changing the key requires a new signed client or a publicly trusted cert. Old Noise profiles remain compatible. Public CA with automated DNS renewal remains the general deployment option.
 
