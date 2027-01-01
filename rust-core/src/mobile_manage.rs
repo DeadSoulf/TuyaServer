@@ -224,6 +224,7 @@ async fn scan(
             return Err(denied());
         }
         let rows = web::registry::annotate_local(db.connection(), rows, false).map_err(internal)?;
+        web::registry::remember_scan(app,&rows)?;
         Ok(Json(json!({"devices":rows,"verified":false})))
     })
     .await

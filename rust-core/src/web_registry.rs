@@ -33,6 +33,11 @@ pub(in crate::http) fn save_device(app:&App,c:&Connection,mut b:Device,new_only:
         // Only Wi-Fi registry identity is changed; no profile or control grant is assigned.
         if c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND protocol!='wifi')",[&b.id],|r|r.get::<_,bool>(0)).map_err(internal)?{return Err(bad())}
         c.execute("INSERT INTO devices(id,name,protocol,address,version,local_key) VALUES(?1,?2,'wifi',?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,address=excluded.address,version=excluded.version,local_key=COALESCE(excluded.local_key,devices.local_key),dps=NULL,connection=NULL,checked_at=NULL,switches=NULL,last_seen=NULL",params![b.id,name,addr,b.version,encrypted]).map_err(internal)?;
+        // A server-observed, exact and short-lived discovery candidate is kept
+        // separately from native identity; it can never authorize a write.
+        if let Some(h)=app.discovery_hints.lock().map_err(|_|internal("discovery hints lock"))?.find(&b.id,&addr,&b.version){
+            crate::driver_hints::remember(c,&h).map_err(internal)?;
+        }
         // A gateway registry edit invalidates the old child observations.
         c.execute("UPDATE zigbee_nodes SET online=NULL,read_result=NULL,read_at=NULL WHERE gateway_id=?1",[&b.id]).map_err(internal)?;
         c.execute("DELETE FROM zigbee_gateways WHERE gateway_id=?1",[&b.id]).map_err(internal)?;
@@ -48,6 +53,7 @@ async fn remove(State(app):State<Shared>,h:HeaderMap,axum::extract::Path(did):ax
         let used:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM zigbee_nodes WHERE gateway_id=?1) OR EXISTS(SELECT 1 FROM device_links WHERE target_id=?1 OR gateway_id=?1) OR EXISTS(SELECT 1 FROM energy_topology WHERE root_id=?1 OR EXISTS(SELECT 1 FROM json_each(parents) WHERE key=?1 OR value=?1)) OR EXISTS(SELECT 1 FROM alert_rules WHERE source=?2) OR EXISTS(SELECT 1 FROM family_access WHERE source=?2) OR EXISTS(SELECT 1 FROM outdoor_readings WHERE root_id=?1) OR EXISTS(SELECT 1 FROM device_favorites WHERE source=?2) OR EXISTS(SELECT 1 FROM user_favorites WHERE source=?2) OR EXISTS(SELECT 1 FROM device_labels WHERE source=?2) OR EXISTS(SELECT 1 FROM card_preferences WHERE source=?2) OR EXISTS(SELECT 1 FROM device_order WHERE EXISTS(SELECT 1 FROM json_each(keys_json) WHERE value=?2))",params![did,source],|r|r.get(0)).map_err(internal)?;
         if used{return Err(conflict())}
         if c.execute("DELETE FROM devices WHERE id=?1",[&did]).map_err(internal)?!=1{return Err(ApiError(StatusCode::NOT_FOUND,"Устройство не найдено"))}
+        crate::driver_hints::forget(c,&did).map_err(internal)?;
         c.execute("INSERT INTO events(message) VALUES(?1)",[format!("Rust pilot: удалено устройство {did}")]).map_err(internal)?;
         c.execute("DELETE FROM events WHERE id<(SELECT MAX(id)-1000 FROM events)",[]).map_err(internal)?;
         Ok(Json(json!({"ok":true})))
@@ -95,10 +101,15 @@ async fn scan(State(app):State<Shared>,h:HeaderMap,Json(_):Json<Empty>)->ApiResu
         let u=scan_access(&app,db.connection(),&h)?;
         let data=crate::discovery::scan(&scan_networks()?).map_err(|_|ApiError(StatusCode::CONFLICT,"UDP-поиск занят или недоступен"))?;
         if principal(&app,db.connection(),&h)?.as_ref()!=Some(&u){return Err(denied())}
-        Ok(Json(json!(annotate_local(db.connection(),data,false).map_err(internal)?)))
+        let rows=annotate_local(db.connection(),data,false).map_err(internal)?;
+        remember_scan(&app,&rows)?;
+        Ok(Json(json!(rows)))
     }).await
 }
-/// Discovery hints are not proof of ownership. Never update a device from an advertisement.
+pub(in crate::http) fn remember_scan(app:&App,rows:&[Value])->std::result::Result<(),ApiError>{
+    app.discovery_hints.lock().map_err(|_|internal("discovery hints lock"))?.replace(rows);Ok(())
+}
+/// Discovery hints are not proof of ownership. Never update native identity from an advertisement.
 pub(in crate::http) fn annotate_local(c:&Connection,mut rows:Vec<Value>,esp:bool)->Result<Vec<Value>>{
     use rusqlite::OptionalExtension;
     let available=!esp||crate::esphome_store::exists(c)?;
@@ -129,7 +140,7 @@ pub(in crate::http) fn annotate_local(c:&Connection,mut rows:Vec<Value>,esp:bool
         row["registry"]=reg;
         if !esp{
             // The advertisement is NOT trusted identity. Show a possible driver
-            // in the selection list without persisting or enabling it.
+            // in the selection list. Only explicit registry addition may persist it separately.
             let product=row["product"].as_str().filter(|v|id(v)).unwrap_or("");
             let candidate=crate::device_drivers::wifi_candidate("", "",product);
             row["driver_hint"]=crate::device_drivers::descriptor(candidate,true);
@@ -162,7 +173,9 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
         let Some(address)=row["address"].as_str().and_then(|s|s.parse::<Ipv4Addr>().ok()).filter(|a|nets.iter().any(|n|n.contains(*a)))else{continue};
         let Some(version)=row["version"].as_str().filter(|v|matches!(*v,"3.4"|"3.5"))else{continue};
         // Do not adopt untrusted profile metadata or modify any existing identity.
-        added+=c.execute("INSERT INTO devices(id,name,protocol,address,version) SELECT ?1,?1,'wifi',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM devices WHERE id=?1 OR address=?2)",params![did,address.to_string(),version])?;
+        let inserted=c.execute("INSERT INTO devices(id,name,protocol,address,version) SELECT ?1,?1,'wifi',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM devices WHERE id=?1 OR address=?2)",params![did,address.to_string(),version])?;
+        added+=inserted;
+        if inserted==1{if let Some(h)=crate::driver_hints::Hint::from_row(row){crate::driver_hints::remember(c,&h)?;}}
     }Ok(added)
 }
 #[cfg(test)]mod tests{
@@ -193,7 +206,7 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
         assert_eq!(nodes[1]["registry"]["state"],"address_conflict");
         assert_eq!(nodes[2]["registry"]["state"],"unknown");
     }
-    #[test]fn discovery_driver_hint_is_untrusted_and_not_persisted(){
+    #[test]fn discovery_driver_hint_persists_separately_from_native_identity(){
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT);").unwrap();
         let rows=vec![json!({"id":"x","address":"192.0.2.4","version":"3.5","product":"jdj6ccklup7btq3a"})];
@@ -202,6 +215,7 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
         assert_eq!(tagged[0]["driver_hint"]["control_eligible"],false);
         assert_eq!(merge_new(&c,&rows,&[Network::parse("192.0.2.0/24").unwrap()]).unwrap(),1);
         assert_eq!(c.query_row("SELECT product FROM devices WHERE id='x'",[],|r|r.get::<_,Option<String>>(0)).unwrap(),None);
+        assert_eq!(c.query_row("SELECT product FROM device_driver_hints WHERE device_id='x'",[],|r|r.get::<_,String>(0)).unwrap(),"jdj6ccklup7btq3a");
     }
     #[test]fn merge_never_overwrites_or_assigns_keys(){
         let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT); INSERT INTO devices VALUES('known','known','wifi','192.0.2.2','3.4',X'01','existing');").unwrap();

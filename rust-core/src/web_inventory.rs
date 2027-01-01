@@ -110,8 +110,22 @@ pub(super) fn wifi_profile(
     let profile = json!({"matched":!spec.is_empty(),"kind":kind,"fresh":false,"metrics":metrics,"summary_metrics":summary_metrics,"relay":relay_state,"source":null,"labels":labels,"note":"Снимок базы. Не является текущим состоянием оборудования.","control_profile":control.is_some(),"provisional":kind=="gate_candidate","details":[], "reference_sources":[],"driver":crate::device_drivers::descriptor(exact.or(candidate),candidate.is_some())});
     (profile, public, control)
 }
+fn wifi_profile_with_hint(category:&str,model:&str,product:&str,hint:Option<&str>,dp:&Value)->(Value,Value,Option<&'static str>){
+    // Never override authoritative or conflicting identity. No hint is ever
+    // passed to authorization; the incomplete model forces read-only mapping.
+    if category.is_empty()&&model.is_empty()&&product.is_empty(){
+        if let Some(h)=hint.filter(|h|crate::device_drivers::wifi_candidate("","",h).is_some()){
+            let(mut profile,public,_)=wifi_profile("","",h,dp);
+            profile["driver"]["identity_source"]=json!("passive_udp_hint");
+            return (profile,public,None)
+        }
+    }
+    wifi_profile(category,model,product,dp)
+}
 pub(in crate::http) fn wifi(c: &Connection, p: &Policy) -> Result<Value> {
-    let mut q=c.prepare("SELECT d.id,d.name,d.version,d.last_seen,d.category,d.product,d.model,d.cloud_synced,d.dps,d.connection,d.checked_at,d.local_key IS NOT NULL,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id ORDER BY d.name").map_err(internal)?;
+    let hint=if crate::driver_hints::exists(c).map_err(internal)?{"(SELECT h.product FROM device_driver_hints h WHERE h.device_id=d.id AND h.address=d.address AND h.version=d.version)"}else{"NULL"};
+    let sql=format!("SELECT d.id,d.name,d.version,d.last_seen,d.category,d.product,d.model,d.cloud_synced,d.dps,d.connection,d.checked_at,d.local_key IS NOT NULL,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,''),{hint} FROM devices d LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='wifi:'||d.id ORDER BY d.name");
+    let mut q=c.prepare(&sql).map_err(internal)?;
     let mut rows = q.query([]).map_err(internal)?;
     let mut out = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
@@ -125,10 +139,12 @@ pub(in crate::http) fn wifi(c: &Connection, p: &Policy) -> Result<Value> {
         let product: Option<String> = r.get(5).map_err(internal)?;
         let model: Option<String> = r.get(6).map_err(internal)?;
         let raw = object(r.get(8).map_err(internal)?);
-        let (profile, dp, control) = wifi_profile(
+        let hint:Option<String>=r.get(16).map_err(internal)?;
+        let (profile, dp, control) = wifi_profile_with_hint(
             cat.as_deref().unwrap_or(""),
             model.as_deref().unwrap_or(""),
             product.as_deref().unwrap_or(""),
+            hint.as_deref(),
             &raw,
         );
         let gateway = if cat.as_deref() == Some("wg2") {
@@ -325,6 +341,19 @@ mod installed_profile_tests {
         assert_eq!(p["metrics"][0]["value"],1.0);
         assert!(public["1"]==true&&public.get("999").is_none());
         assert_eq!(write,None);
+    }
+    #[test]
+    fn registered_udp_hint_stays_read_only_and_never_replaces_metadata(){
+        let raw=json!({"1":true,"18":1000,"999":"private"});
+        let (p,v,write)=wifi_profile_with_hint("","","",Some("jdj6ccklup7btq3a"),&raw);
+        assert_eq!(p["driver"]["identity_source"],"passive_udp_hint");
+        assert_eq!(p["driver"]["control_eligible"],false);
+        assert_eq!(p["driver"]["match"],"product_hint");
+        assert_eq!(write,None);assert!(v.get("999").is_none());
+        let(p,_,w)=wifi_profile_with_hint("dlq","TO-Q-SYS-JWT","npz3qtdolailwnw3",Some("jdj6ccklup7btq3a"),&raw);
+        assert_eq!(p["driver"]["id"],"tuya.sys");assert_eq!(w,Some("16"));
+        let(p,_,w)=wifi_profile_with_hint("dlq","","other",Some("jdj6ccklup7btq3a"),&raw);
+        assert_eq!(p["driver"]["match"],"unknown");assert_eq!(w,None);
     }
     #[test]
     fn known_installation_models_keep_control_and_unknown_dp_bounded() {

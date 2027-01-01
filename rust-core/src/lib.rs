@@ -17,6 +17,7 @@ pub mod vault;
 pub mod tuya_tcp;
 mod edge_transport;
 mod device_drivers;
+mod driver_hints;
 
 pub mod poll;
 pub mod probe;
