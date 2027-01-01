@@ -561,6 +561,10 @@
     "sql_fixture": "pass",
     "source_commit": "5c1ed3c5f0867ad46e5fb13890eab4e7cfc50120",
     "ci": "pending",
-    "installed": false
+    "installed": false,
+    "integration_ci": 53206482248,
+    "integration_result": "pass_both_architectures",
+    "core_candidate": "1.1.89",
+    "android_compatible": "0.5.98"
   }
 }
