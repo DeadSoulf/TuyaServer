@@ -60,7 +60,7 @@
     "isolated_cold_start": "pass_47_actual_snapshot_copy_core_noise_1.1.89_edge_hub_0.1.7_no_external_network",
     "full_disaster_restore": "pending_new_host",
     "external_encrypted_export": "synthetic_verified_destination_unset",
-    "integrity_recheck": "47 hashes after release",
+    "integrity_recheck": "47 hashes before and after ordinary isolated restore 02:31 UTC+3",
     "verifier_blob": "fd235fa4f498623701373f4a5804b61c53ef5b3b",
     "verifier_previous_copies": 1
   },
@@ -572,6 +572,7 @@
     "isolated_registration_test": "pass_exact_observed_hint_retained_unobserved_unknown_no_key_or_write_grant",
     "physical_commands": 0,
     "helper_blob": "665e79977939453c50a89fcbcd5822d48e268061",
-    "hardware_acceptance": "pending"
+    "hardware_acceptance": "pending",
+    "ordinary_restore_regression": "pass_installed_helper_no_optional_flags"
   }
 }
