@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -387,7 +388,11 @@ func serve(dir, addr string) error {
 	if !pool.AppendCertsFromPEM([]byte(hub.CA)) {
 		return errors.New("invalid CA certificate")
 	}
-	s := http.Server{Addr: addr, Handler: hubReportHandler(dir), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+	handler:=http.Handler(hubReportHandler(dir))
+ broker, err:=newTuyaBroker(dir)
+ if err!=nil{log.Print("Tuya transport disabled: invalid private hub configuration");broker=nil}
+ if broker!=nil{defer broker.close();handler=broker.handler(handler)}
+ s := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, Certificates: []tls.Certificate{pair}}}
 	if relay != nil {

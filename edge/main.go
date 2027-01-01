@@ -1,4 +1,4 @@
-// TuyaServer Edge Lite. No device or router control endpoints.
+// TuyaServer Edge Lite: optional locally approved Tuya session transport.
 package main
 
 import (
@@ -283,6 +283,15 @@ func run(ctx context.Context, dir string, once bool) (retErr error) {
 			}
 		}
 	}()
+	if !once {
+	  bindings, err:=loadAgentTransport(dir)
+	  if err!=nil {log.Print("Tuya transport disabled: invalid local allowlist")} else if len(bindings)>0 {
+	    transportCtx, stop:=context.WithCancel(ctx)
+	    finished:=make(chan struct{})
+	    go func(){defer close(finished);runAgentTransport(transportCtx,cl,c,bindings)}()
+	    defer func(){stop();<-finished}()
+	  }
+	}
 	var nextLog time.Time
 	for {
 		if ctx.Err() != nil {
