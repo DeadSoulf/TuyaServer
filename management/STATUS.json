@@ -170,7 +170,7 @@
     "untrusted_host": 403
   },
   "android": {
-    "published": "0.5.92",
+    "published": "0.5.94",
     "biometric": "owner_confirmed_working",
     "tile_reorder": "awaiting_physical_acceptance",
     "installed_version": "exact build not re-confirmed",
@@ -391,8 +391,16 @@
     "live_marker_check": "5 unbound / 6 enabled registry, no unique name matches, no writes",
     "java_suites": "pass_21",
     "source_regression": "pass",
-    "ci": "pending",
+    "ci": "pass",
     "installed": false,
-    "phone_acceptance": "pending"
+    "phone_acceptance": "pending",
+    "run": 53175756762,
+    "release_commit": "c9433d87ec808a41e6018f8d236836d3cea8188b",
+    "apk_sha256": "00b4b340c371efc17fca0c2c440c594c79fc16e33e62dfc7fdc846d3df73a023",
+    "apk_bytes": 3322931,
+    "signature": "ci_verified_pinned_fingerprint",
+    "download_hash": "pass",
+    "zip_integrity": "pass",
+    "published": true
   }
 }
