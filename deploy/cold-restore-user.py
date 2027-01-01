@@ -12,6 +12,9 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
+import hashlib
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -46,7 +49,66 @@ def curl(url, ca, *args):
          "--cacert", str(ca), *args, url], capture_output=True, timeout=4)
 
 
-def inner(stage, host_home, host_net, host_pid, host_mnt):
+def prepare_driver_projection(db):
+    """Use synthetic credentials exclusively on the already isolated copy."""
+    password = secrets.token_urlsafe(24)
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=3,
+                            dklen=64, maxmem=128*1024*1024)
+    stored = "scrypt-v2:" + salt.hex() + ":" + digest.hex()
+    with sqlite3.connect(db / "tuyaserver.sqlite3") as c:
+        require(c.execute("UPDATE admin SET password=? WHERE id=1", (stored,)).rowcount == 1,
+                "Fixture owner missing")
+        grants = {}
+        for (account,) in c.execute("SELECT username FROM users WHERE enabled=1 AND role IN ('operator','viewer') ORDER BY username").fetchall():
+            c.execute("UPDATE users SET password=? WHERE username=?", (stored, account))
+            grants[account] = {r[0] for r in c.execute("SELECT source FROM family_access WHERE username=? AND level='view'", (account,))}
+        relays = c.execute("SELECT count(*) FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id WHERE d.category='wg2' AND n.category='kg' AND n.product='LnAjU2Xj3hTvIHQ1'").fetchone()[0]
+        scenes = c.execute("SELECT count(*) FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id WHERE d.category='wg2' AND n.category='wxkg' AND n.product IN ('tzvbimpq','sj7jbgks')").fetchone()[0]
+    c.close()
+    return password, grants, relays, scenes
+
+
+def check_driver_projection(url, ca, fixture):
+    """Read-only authenticated API projection, no physical writes or traffic."""
+    password, grants, expected_relays, expected_scenes = fixture
+    def read_devices(account):
+        login = curl(url + "/api/v1/auth/login", ca, "-H", "Content-Type: application/json",
+                     "-H", "X-Tuya-Request: 1", "--data-binary",
+                     json.dumps({"username": account, "password": password}))
+        require(login.returncode == 0, "Fixture login transport")
+        token = json.loads(login.stdout).get("access_token")
+        require(isinstance(token, str) and bool(token), "Fixture login denied")
+        result = curl(url + "/api/v1/devices", ca, "-H", "Authorization: Bearer " + token)
+        require(result.returncode == 0, "Fixture devices transport")
+        data = json.loads(result.stdout).get("devices")
+        require(isinstance(data, list), "Fixture devices response")
+        require(all(not d.get("actions", {}).get("switch", False) for d in data),
+                "Control active in network-isolated test")
+        return data
+    rows = read_devices("admin")
+    relays = [d for d in rows if d.get("transport") == "zigbee" and d.get("kind") == "relay"]
+    scenes = [d for d in rows if d.get("transport") == "zigbee" and d.get("kind") in ("scene2", "scene3")]
+    require(len(relays) == expected_relays and len(scenes) == expected_scenes,
+            "Fixture installed device inventory mismatch")
+    require(all(d.get("driver", {}).get("source") == "signed_builtin"
+                and d["driver"]["control_eligible"] is True for d in relays), "Relay driver missing")
+    require(all(d.get("driver", {}).get("control_eligible") is False for d in scenes),
+            "Scene incorrectly write-capable")
+    denied = 0
+    checked = 0
+    for account, views in grants.items():
+        for d in read_devices(account):
+            if d.get("id") in views and d.get("driver", {}).get("control_eligible") is True:
+                require(d.get("actions", {}).get("switch_reason") == "view_only",
+                        "View-only reason missing from actual snapshot")
+                checked += 1
+            denied += d.get("actions", {}).get("switch_reason") == "view_only"
+    print(f"Actual snapshot mobile projection PASS: {len(relays)} relay drivers, {len(scenes)} scene inputs, "
+          f"{denied} view-only reasons ({checked} expected grants checked); zero switching", flush=True)
+
+
+def inner(stage, host_home, host_net, host_pid, host_mnt, projection=False):
     require(os.getuid() == 0 and os.getpid() == 1, "Expected private mapped root/PID 1")
     require(all(namespace(kind) != old for kind, old in
                 (("net", host_net), ("pid", host_pid), ("mnt", host_mnt))),
@@ -82,6 +144,7 @@ def inner(stage, host_home, host_net, host_pid, host_mnt):
            "TUYA_NOISE_DIR": str(noise), "TUYA_NOISE_BACKEND_PORT": "8080",
            "TUYA_NOISE_LOCAL_CERT": str(core / "cert.pem")}
     binary = core / "tuyaserver-core"
+    fixture = prepare_driver_projection(db) if projection else None
     for args in (("check", db / "tuyaserver.sqlite3"),
                  ("check-vault", db / "tuyaserver.sqlite3", db / "master.key")):
         run(str(binary), *(str(x) for x in args), env=env, stdout=subprocess.DEVNULL)
@@ -128,6 +191,8 @@ def inner(stage, host_home, host_net, host_pid, host_mnt):
             res = curl(url + path, core / "cert.pem", "-o", "/dev/null", "-w", "%{http_code}")
             require(res.returncode == 0 and res.stdout == b"401", "API authorization failure")
         print(f"Core {versions[0]} health, vault, no physical control, unauthenticated API PASS", flush=True)
+        if fixture is not None:
+            check_driver_projection(url, core / "cert.pem", fixture)
 
         noise_p = start("noise", noise / "tuyaserver-noise", "serve", "8181")
         def noise_ready():
@@ -186,7 +251,7 @@ def inner(stage, host_home, host_net, host_pid, host_mnt):
                 p.wait(timeout=3)
 
 
-def outer(backup):
+def outer(backup, projection=False):
     require(os.getuid() != 0, "Use original unprivileged service account")
     host_home = Path.home().resolve()
     require(host_home.is_dir() and host_home != Path("/"), "Invalid service home")
@@ -207,15 +272,20 @@ def outer(backup):
         command = ["unshare", "--user", "--map-root-user", "--mount", "--net", "--pid",
                    "--fork", "--kill-child", "--mount-proc", sys.executable, str(script),
                    "--inside", str(stage), str(host_home), namespace("net"), namespace("pid"), namespace("mnt")]
+        if projection:
+            command.append("--driver-projection")
         subprocess.run(command, check=True, timeout=90)
     print("Isolated cold-start PASS; temporary restored files removed. No off-host restore proven.")
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if len(sys.argv) == 7 and sys.argv[1] == "--inside":
-        inner(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+    if len(sys.argv) in (7, 8) and sys.argv[1] == "--inside":
+        require(len(sys.argv) == 7 or sys.argv[7] == "--driver-projection", "Invalid inner option")
+        inner(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:7], projection=len(sys.argv) == 8)
     else:
         p = argparse.ArgumentParser(description=__doc__)
         p.add_argument("backup", type=Path)
-        outer(p.parse_args().backup)
+        p.add_argument("--driver-projection", action="store_true", help="Read-only driver and account tests with synthetic credentials on a private copy (Core >=1.1.88)")
+        args = p.parse_args()
+        outer(args.backup, args.driver_projection)
