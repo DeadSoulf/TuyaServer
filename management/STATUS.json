@@ -526,7 +526,19 @@
     "apk_zip": "pass",
     "phone_acceptance": "pending",
     "hardware_acceptance": "pending",
-    "cold_restore": "pass_47_files"
+    "cold_restore": "pass_47_files",
+    "snapshot_projection": {
+      "source_commit": "e323bf16685da151dee6a134f67234f05920b1fd",
+      "relay_drivers": 6,
+      "scene_inputs": 4,
+      "view_only_reasons": 12,
+      "expected_grants_checked": 12,
+      "physical_commands": 0,
+      "isolated": true,
+      "ordinary_restore_regression": "pass",
+      "backup": "47/47",
+      "result": "pass"
+    }
   },
   "staging_retention_candidate": {
     "found_standard": 67,
