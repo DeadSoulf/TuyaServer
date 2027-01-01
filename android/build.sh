@@ -5,6 +5,7 @@ echo '=== Android regression checks ==='
 bash tests/gradle_retry_test.sh
 python3 tests/map_viewer_smoke.py
 python3 tests/camera_sync_smoke.py
+python3 tests/noise_login_smoke.py
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 bt="$sdk/build-tools/35.0.0"
 jar="$sdk/platforms/android-35/android.jar"

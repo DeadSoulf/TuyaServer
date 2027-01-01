@@ -702,6 +702,15 @@
       "status": "awaiting_acceptance",
       "depends_on": [],
       "evidence": "31.12: Android 0.5.93 code100 проверяет релиз до PIN/QR/login; persistent required version, без Позже/отмены/перезапуска и offline обхода известной версии; unknown offline допускает локальный вход с предупреждением. SHA-256/package/version/signature preserved. 19 Java suites/source lifecycle PASS; CI 53017942484 success, published signed APK 3318835 bytes digest 39db6b80ead3310acf20a1f34c2508958510856b1ebfa1fb3046cf2842e65abb downloaded hash/ZIP PASS. Установка и реальный процесс обновления на телефоне ожидаются."
+    },
+    {
+      "id": "TS-50",
+      "title": "Вход Android без TLS-сертификата по умолчанию",
+      "owner": "android",
+      "priority": "high",
+      "status": "implemented",
+      "depends_on": [],
+      "evidence": "01.01.2027 · Android 0.5.95 (versionCode 102), исправление первого входа: сервер на 8080 отдаёт самоподписанный TLS, стандартная проверка нового телефона закономерно отклоняет его; Noise 8181 доступен с сервера. При вводе имени/IP без схемы приложение выбирает Noise (по умолчанию 8181; старый 8080 переносится на 8181, сохраняется порт сопряжённого узла). До ввода/отправки учётных данных новый узел требует подтверждения ключа из доверенного QR; введённый адрес сверяется с содержимым QR. Регистрация публичного ключа телефона владельцем остаётся обязательной; его можно повторно скопировать на экране входа; повтор того же подтверждённого сопряжения сохраняет ключ телефона. Уже сопряжённые Noise и сохранённые проверяемые HTTPS сеансы не меняются, явный https:// остаётся совместимым режимом со штатной проверкой цепочки/имени. Пароли, ACL, APK-подпись, updater, серверный Web TLS, внутренняя защита Noise, порты и production без изменений; нет сетевого доверия без ключа. 21 Java suite PASS, проверки source map/camera/Noise login, Gradle retry 7/7, PlatformTlsTest trusted/untrusted PASS, bash -n PASS. Android SDK CI, подписанная публикация и физическая проверка нового телефона ожидаются."
     }
   ],
   "closed_tasks": [

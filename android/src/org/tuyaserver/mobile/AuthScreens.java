@@ -72,20 +72,41 @@ final class AuthScreens{
   if(a.vault.hasPattern())link("Графический ключ",()->{if(!a.busy){entered.setLength(0);paint.run();a.unlockMethods.patternUnlock();}});
   link("Другой аккаунт / забыли PIN",()->{if(!a.busy)new AlertDialog.Builder(a).setTitle("Удалить сохранённый вход?").setMessage("Потребуется логин и пароль. Данные на сервере сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{a.vault.clear();a.loginScreen("");}).show();});
   if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
+  else link("Подключить сервер без сертификата",()->{if(!a.busy)a.showNoisePairingEntry();});
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
   if(message.isEmpty()&&a.vault.hasBio()){autoBio=true;if(a.visible)onResume();}
  }
  void login(String message){
   screen("Вход","Ваш умный дом",message);
-  EditText address=field("Имя сервера или IP",a.noiseStore.pairedAddress()!=null?a.noiseStore.pairedAddress():a.shortAddress(a.getPreferences(0).getString("address","")),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  EditText address=field("Имя сервера или IP · Noise",a.noiseStore.pairedAddress()!=null?a.noiseStore.pairedAddress():a.getPreferences(0).getString("address",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
   EditText name=field("Логин","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_NORMAL);
   EditText password=field("Пароль","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
   CheckBox remember=new CheckBox(a);remember.setText("Настроить быстрый вход после авторизации");remember.setTextColor(TEXT);remember.setChecked(true);add(remember);
-  add(button("Войти",true,()->{if(a.busy)return;try{Api candidate=new Api(address.getText().toString(),a);String login=name.getText().toString().trim(),pass=password.getText().toString();if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}password.setText("");JSONObject data=new JSONObject().put("username",login).put("password",pass);a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);}catch(IllegalArgumentException e){a.status.setText(e.getMessage());}catch(Exception e){a.status.setText("Не удалось подготовить соединение: "+e.getMessage());}}));
+  add(button("Войти",true,()->{
+   if(a.busy)return;
+   try{
+    String paired=a.noiseStore.pairedAddress();
+    String target=ServerAddress.loginAddress(address.getText().toString(),paired);
+    if(target.startsWith("noise://")&&!target.equals(paired)){
+     a.status.setText("Первое подключение: подтвердите ключ сервера. Сертификат не нужен.");
+     a.showNoisePairingEntry(target);return;
+    }
+    String login=name.getText().toString().trim(),pass=password.getText().toString();
+    if(login.isEmpty()||pass.isEmpty()){a.status.setText("Введите логин и пароль");return;}
+    Api candidate=new Api(target,a);
+    password.setText("");
+    JSONObject data=new JSONObject().put("username",login).put("password",pass);
+    a.busy=true;a.signIn(candidate,data,login,remember.isChecked(),false);
+   }catch(IllegalArgumentException e){a.status.setText(e.getMessage());}
+   catch(Exception e){a.status.setText("Не удалось подготовить соединение: "+e.getMessage());}
+  }));
   add(button("Вход по отпечатку пальца",false,()->new AlertDialog.Builder(a).setTitle("Быстрый вход").setMessage("Первый вход требует логин и пароль. Оставьте включённым быстрый вход, создайте PIN и подтвердите отпечаток Android.").setPositiveButton("Понятно",null).show()));
   add(button("Сопрячь сервер по QR · без сертификата",false,()->a.showNoisePairingEntry()));
-  center(a.noiseStore.pairedAddress()!=null?"Noise XK · сквозное шифрование":"HTTPS · или защищённое сопряжение Noise",13,MUTED);
-  if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
+  center("Noise XK · шифрование без сертификата. HTTPS — только явный адрес https://",13,MUTED);
+  if(a.noiseStore.pairedAddress()!=null){
+   link("Публичный ключ телефона · регистрация",()->{if(!a.busy)a.showCurrentNoiseEnrollment();});
+   link("Настройки подключения",()->connectionSettings());
+  }
   link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
  }
  void setupPin(JSONObject saved,boolean replace){

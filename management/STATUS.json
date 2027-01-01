@@ -402,5 +402,19 @@
     "download_hash": "pass",
     "zip_integrity": "pass",
     "published": true
+  },
+  "android_noise_login_candidate": {
+    "version": "0.5.95",
+    "version_code": 102,
+    "base": "472655f12230c573f039341620628360a397c39d",
+    "scope": "bare host/IP routes to Noise; trusted QR + owner enrollment preserved, explicit HTTPS compatibility",
+    "live_read_only": "8080 self-signed certificate; 8181 TCP reachable from server",
+    "java_suites": "pass_21",
+    "source_noise_login": "pass",
+    "platform_tls": "trusted_untrusted_pass",
+    "ci": "pending",
+    "installed": false,
+    "phone_acceptance": "pending",
+    "production_changed": false
   }
 }

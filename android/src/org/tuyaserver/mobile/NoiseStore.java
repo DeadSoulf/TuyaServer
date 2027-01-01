@@ -149,6 +149,15 @@ final class NoiseStore {
  }
  synchronized String pair(String qr)throws Exception{
   Pairing data=parseQr(qr);
+  if(data.address.equals(pairedAddress())){
+   Profile previous=null;
+   try{
+    previous=getFor(data.address);
+    if(java.security.MessageDigest.isEqual(previous.serverPublic,unhex(data.serverKeyHex)))return hex(previous.clientPublic);
+   }catch(Exception invalidProfile){
+    // Explicitly confirmed QR pairing can recover a corrupt local profile.
+   }finally{if(previous!=null)previous.clearSecret();}
+  }
   NoisePairing.Identity identity=NoisePairing.generate();
   try {
    byte[] pub=unhex(data.serverKeyHex);

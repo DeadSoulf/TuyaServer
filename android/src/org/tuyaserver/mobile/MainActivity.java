@@ -148,20 +148,27 @@ public final class MainActivity extends Activity {
   if(intent==null||intent.getData()==null||!"tuya-noise".equals(intent.getData().getScheme()))return;
   showNoisePairingConfirm(intent.getDataString());
  }
- void showNoisePairingEntry(){
+ void showNoisePairingEntry(){showNoisePairingEntry(null);}
+ void showNoisePairingEntry(String expectedAddress){
   EditText code=new EditText(this);
   code.setSingleLine(false);code.setMaxLines(4);code.setTextSize(13);
   code.setHint("tuya-noise://pair?host=...&port=8181&key=...");
   code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
   code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
   new AlertDialog.Builder(this).setTitle("Подключение без сертификата")
-    .setMessage("Сканируйте QR-код доверенного TuyaServer и откройте его в приложении. Или вставьте сюда текст из QR. Ключ сервера нужно сверить с экраном собственного сервера.")
+    .setMessage((expectedAddress==null?"":"Сервер: "+expectedAddress+"\n\n")+"Сканируйте QR-код доверенного TuyaServer и откройте его в приложении. Или вставьте сюда текст из QR. Ключ сервера нужно сверить с экраном собственного сервера.")
     .setView(code).setNegativeButton("Отмена",null)
-    .setPositiveButton("Проверить", (dialog,which)->showNoisePairingConfirm(code.getText().toString())).show();
+    .setPositiveButton("Проверить", (dialog,which)->showNoisePairingConfirm(code.getText().toString(),expectedAddress)).show();
  }
- void showNoisePairingConfirm(String qr){
+ void showNoisePairingConfirm(String qr){showNoisePairingConfirm(qr,null);}
+ void showNoisePairingConfirm(String qr,String expectedAddress){
   try{
    NoiseStore.Pairing p=NoiseStore.parseQr(qr);
+   if(expectedAddress!=null&&!expectedAddress.equals(p.address)){
+    new AlertDialog.Builder(this).setTitle("Другой сервер")
+     .setMessage("Адрес в QR не совпадает с введённым адресом. Проверьте имя и порт сервера.").setPositiveButton("ОК",null).show();
+    return;
+   }
    new AlertDialog.Builder(this).setTitle("Проверка ключа TuyaServer")
     .setMessage("Сервер: "+p.address+"\n\nПубличный ключ сервера:\n"+p.serverKeyHex+
       "\n\nСравните этот ключ с ключом на доверенной консоли сервера. " +
@@ -174,14 +181,7 @@ public final class MainActivity extends Activity {
        getPreferences(0).edit().putString("address",address).apply();
        vault.clear();
        loginScreen("Защищённый канал настроен. Зарегистрируйте публичный ключ телефона на сервере.");
-       new AlertDialog.Builder(this).setTitle("Зарегистрируйте телефон на сервере")
-        .setMessage("На консоли TuyaServer выполните:\n" +
-          "tuyaserver-noise enroll "+publicKey+
-          "\n\nКлюч телефона публичный, но его регистрация разрешает подключение. После регистрации введите логин и пароль.")
-        .setNeutralButton("Копировать ключ",(di,w)->{
-          android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-          cb.setPrimaryClip(android.content.ClipData.newPlainText("Noise client public key",publicKey));
-        }).setPositiveButton("Понятно",null).show();
+       showNoiseEnrollment(publicKey);
       }catch(Exception e){
        new AlertDialog.Builder(this).setTitle("Сопряжение не удалось").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
       }
@@ -189,6 +189,24 @@ public final class MainActivity extends Activity {
   }catch(Exception e){
    new AlertDialog.Builder(this).setTitle("Некорректный QR-код").setMessage(e.getMessage()).setPositiveButton("ОК",null).show();
   }
+ }
+ void showCurrentNoiseEnrollment(){
+  try{
+   String address=noiseStore.pairedAddress();
+   if(address==null)throw new SecurityException("Сервер не сопряжён");
+   NoiseStore.Profile profile=noiseStore.getFor(address);
+   try{showNoiseEnrollment(NoiseStore.hex(profile.clientPublic));}
+   finally{profile.clearSecret();}
+  }catch(Exception ex){status.setText("Не удалось получить публичный ключ телефона.");}
+ }
+ void showNoiseEnrollment(String publicKey){
+  new AlertDialog.Builder(this).setTitle("Зарегистрируйте телефон на сервере")
+   .setMessage("Публичный ключ телефона:\n"+publicKey+
+     "\n\nПередайте его владельцу сервера для регистрации. После регистрации введите логин и пароль.")
+   .setNeutralButton("Копировать ключ",(di,w)->{
+    android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+    cb.setPrimaryClip(android.content.ClipData.newPlainText("Noise client public key",publicKey));
+   }).setPositiveButton("Понятно",null).show();
  }
  // Refresh starts only in the app's bottom navigation, never in the
  // scrolling content, interactive map, or video. Child taps are canceled
@@ -350,7 +368,7 @@ public final class MainActivity extends Activity {
  String error(Exception e){
   if(e instanceof SecurityException)return "Не удалось подтвердить ключ зашифрованного подключения.";
   if(e instanceof Api.Failure)return e.getMessage();
-  if(e instanceof javax.net.ssl.SSLException)return "Ошибка HTTPS: проверьте адрес сервера, срок действия и доверие к сертификату.";
+  if(e instanceof javax.net.ssl.SSLException)return "HTTPS недоступен. Для входа без сертификата подключите сервер через Noise.";
   if(e instanceof java.net.UnknownHostException)return "Имя сервера не найдено (DNS). Проверьте адрес.";
   if(e instanceof java.net.ConnectException)return "Порт сервера недоступен. Проверьте адрес и сеть.";
   if(e instanceof java.net.NoRouteToHostException)return "Нет маршрута к серверу.";
