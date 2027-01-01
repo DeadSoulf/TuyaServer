@@ -76,7 +76,9 @@ fn receive_until(
 }
 impl Session {
     fn connect(addr: SocketAddr, v: Version, key: Zeroizing<[u8; 16]>) -> Result<Self> {
-        let tcp = DeviceSocket::connect(addr,TIMEOUT)?;
+        Self::connect_stream(DeviceSocket::connect(addr,TIMEOUT)?,v,key)
+    }
+    fn connect_stream(tcp:DeviceSocket,v:Version,key:Zeroizing<[u8;16]>)->Result<Self>{
         tcp.set_write_timeout(Some(TIMEOUT))?;
         let mut this = Self {
             tcp,

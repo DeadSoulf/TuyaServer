@@ -2,22 +2,28 @@
     use std::{net::TcpListener,thread};
     use ring::hmac;
     const KEY:[u8;16]=*b"0123456789abcdef";
-    fn receive_request(s:&mut TcpStream,v:Version,key:&[u8;16])->Frame{
+    fn receive_request(s:&mut impl Read,v:Version,key:&[u8;16])->Frame{
         let n=if v==Version::V34{16}else{18};let mut buf=vec![0;n];s.read_exact(&mut buf).unwrap();let len=u32::from_be_bytes(buf[n-4..].try_into().unwrap()) as usize;
         buf.resize(n+len+if v==Version::V35{4}else{0},0);s.read_exact(&mut buf[n..]).unwrap();
         let mut f=wire::decode(v,key,&buf,false).unwrap();
         if v==Version::V34{f.payload=wire::decrypt34(key,&f.payload).unwrap()}f
     }
-    fn reply(s:&mut TcpStream,v:Version,key:&[u8;16],seq:u32,cmd:u32,payload:&[u8]){
+    fn reply(s:&mut impl Write,v:Version,key:&[u8;16],seq:u32,cmd:u32,payload:&[u8]){
         let payload=if v==Version::V34{wire::encrypt34(key,payload).unwrap()}else{payload.to_vec()};
         let bytes=wire::encode(v,key,&Frame{sequence:seq,command:cmd,retcode:Some(0),payload}).unwrap();
         for c in bytes.chunks(7){s.write_all(c).unwrap()}
     }
     #[test]fn loopback_handshake_read_write_read(){
-        for v in [Version::V34,Version::V35]{
-            let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+        for v in [Version::V34,Version::V35]{for edge in [false,true]{
+            let (socket,server_socket)=if edge {
+                let (a,b)=std::os::unix::net::UnixStream::pair().unwrap();
+                (DeviceSocket::Edge{stream:a,prefetched:None},DeviceSocket::Edge{stream:b,prefetched:None})
+            }else{
+                let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+                let c=DeviceSocket::connect(addr,TIMEOUT).unwrap();let (s,_)=listener.accept().unwrap();(c,s.into())
+            };
             let server=thread::spawn(move||{
-                let(mut s,_)=listener.accept().unwrap();s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let mut s=server_socket;s.set_read_timeout(Some(TIMEOUT)).unwrap();
                 let start=receive_request(&mut s,v,&KEY);assert_eq!(start.command,3);assert_eq!(start.payload.len(),16);
                 let remote=[9u8;16];let mac=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,&KEY),&start.payload);
                 let mut payload=remote.to_vec();payload.extend(mac.as_ref());
@@ -42,12 +48,12 @@
                 let q=receive_request(&mut s,v,&session);assert_eq!(q.command,16);
                 reply(&mut s,v,&session,q.sequence,16,br#"{"cid":"child","dps":{"1":true}}"#);
             });
-            let mut client=Session::connect(addr,v,Zeroizing::new(KEY)).unwrap();
+            let mut client=Session::connect_stream(socket,v,Zeroizing::new(KEY)).unwrap();
             let r=client.request(16,&query(Some("child")),false).unwrap();assert_eq!(parsed_dps(v,&r.payload,Some("child")).unwrap()["1"],false);
             client.request(13,&command(Some("child"),"1",true,123),true).unwrap();
             let r=client.request(16,&query(Some("child")),false).unwrap();assert_eq!(parsed_dps(v,&r.payload,Some("child")).unwrap()["1"],true);
             server.join().unwrap();
-        }
+        }}
     }
     #[test]fn independent_sequence_only_in_single_read_probe(){
         for diagnostic in [true,false]{

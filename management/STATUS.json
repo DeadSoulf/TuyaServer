@@ -473,6 +473,14 @@
     "saved_dhcp": 9,
     "native_matches": 0,
     "backup_optional_config": "fixture_pass",
-    "prepare_staging": "fixture_pass"
+    "prepare_staging": "fixture_pass",
+    "core_candidate": "1.1.87",
+    "edge_candidate": "0.1.7",
+    "android_candidate": "0.5.97",
+    "edge_integration_ci": 53197366204,
+    "edge_integration_ci_result": "pass",
+    "android_integration_ci": 53197366193,
+    "android_integration_ci_result": "pass",
+    "native_candidate_ci": 53197366205
   }
 }

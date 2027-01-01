@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="103" android:versionName="0.5.96">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="104" android:versionName="0.5.97">
  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>

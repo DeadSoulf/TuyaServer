@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.1.6"
+const version = "0.1.7"
 
 type Config struct{ Node, Site, Endpoint, CA, Cert, Key string }
 type Report struct {

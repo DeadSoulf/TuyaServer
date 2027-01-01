@@ -98,4 +98,6 @@ func TestTuyaTransportMutualTLSAndNoReplay(t *testing.T){
  var row hubRegistration
  if e=readHubRegistration(dir,"node01",&row);e!=nil{t.Fatal(e)}
  if broker.take(claim.ID,"node01",row.Fingerprint)!=nil{t.Fatal("replayed transport nonce")}
+ if e=revoke(dir,"node01");e!=nil{t.Fatal(e)}
+ if _,e=pollTuya(ctx,cl,c.Endpoint);e==nil{t.Fatal("revoked agent could poll transport")}
 }
