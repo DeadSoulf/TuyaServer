@@ -31,7 +31,7 @@ pub(crate) fn status(c:&Connection,since:Option<i64>,now:i64)->Result<Value>{
     Ok(json!({"live":since.is_some(),"wifi":{"registered":wifi,"confirmed_connection":wifi_fresh},"zigbee":{"registered":zigbee,"confirmed_gateway_status":zigbee_fresh,"alarm_semantics_verified":false},"esphome":{"registered":esp,"confirmed_connection":esp_fresh}}))
 }
 pub(crate) fn catalog(admin:bool)->Value{
-    json!({"contract_version":1,"external_plugins":false,"modules":MODULES.iter().filter(|m|admin||!m.admin_only).collect::<Vec<_>>()})
+    json!({"contract_version":1,"external_plugins":false,"driver_catalog":if admin{crate::device_drivers::catalog()}else{Value::Null},"modules":MODULES.iter().filter(|m|admin||!m.admin_only).collect::<Vec<_>>()})
 }
 /// Explicit projection, not the registry's raw IP/firmware/key fields.
 pub(crate) fn esphome_nodes(c:&Connection,admin:bool,live_since:Option<i64>,now:i64)->Result<Vec<Value>>{

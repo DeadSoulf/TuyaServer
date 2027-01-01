@@ -29,8 +29,12 @@ pub(super) fn wifi_profile(
     product: &str,
     dp: &Value,
 ) -> (Value, Value, Option<&'static str>) {
+    let exact=crate::device_drivers::wifi(category,model,product);
+    let candidate=if exact.is_none(){crate::device_drivers::wifi_candidate(category,model,product)}else{None};
+    let profile_model=candidate.map(|d|d.model).unwrap_or(model);
+    let profile_category=candidate.filter(|d|category.is_empty()).map(|d|d.category).unwrap_or(category);
     let (kind, spec, relay, summary): (&str, &[(&str, &str, &str, f64)], Option<&str>, &[&str]) =
-        match (category, model, product) {
+        match (profile_category, profile_model, product) {
             (_, "TO-Q-SY1-JWT", "jdj6ccklup7btq3a") => (
                 "metering_breaker",
                 &[
@@ -97,17 +101,13 @@ pub(super) fn wifi_profile(
     if let (Some(k), Some(v)) = (relay, relay_state) {
         public[k] = json!(v)
     }
-    let control = match kind {
-        "metering_breaker" => Some("1"),
-        "smart_meter" if category == "dlq" => Some("16"),
-        _ => None,
-    };
+    let control = crate::device_drivers::wifi_relay(category,model,product);
     let summary_metrics: Vec<_> = metrics
         .iter()
         .filter(|m| m["dp"].as_str().is_some_and(|k| summary.contains(&k)))
         .cloned()
         .collect();
-    let profile = json!({"matched":!spec.is_empty(),"kind":kind,"fresh":false,"metrics":metrics,"summary_metrics":summary_metrics,"relay":relay_state,"source":null,"labels":labels,"note":"Снимок базы. Не является текущим состоянием оборудования.","control_profile":control.is_some(),"provisional":kind=="gate_candidate","details":[],"reference_sources":[]});
+    let profile = json!({"matched":!spec.is_empty(),"kind":kind,"fresh":false,"metrics":metrics,"summary_metrics":summary_metrics,"relay":relay_state,"source":null,"labels":labels,"note":"Снимок базы. Не является текущим состоянием оборудования.","control_profile":control.is_some(),"provisional":kind=="gate_candidate","details":[], "reference_sources":[],"driver":crate::device_drivers::descriptor(exact.or(candidate),candidate.is_some())});
     (profile, public, control)
 }
 pub(in crate::http) fn wifi(c: &Connection, p: &Policy) -> Result<Value> {
@@ -150,15 +150,8 @@ pub(in crate::http) fn wifi(c: &Connection, p: &Policy) -> Result<Value> {
     Ok(json!(out))
 }
 pub(super) fn zig_profile(category: &str, product: &str, dp: &Value) -> (Value, Value, bool) {
-    let (kind, title) = match (category, product) {
-        ("kg", "LnAjU2Xj3hTvIHQ1") => ("relay", "Одноканальное реле"),
-        ("wsdcg", "vtA4pDd6PLUZzXgZ") => ("climate", "Термометр и гигрометр"),
-        ("sj", "rzeSU2h9uoklxEwq") => ("water", "Датчик протечки"),
-        ("ywbj", "up3pngle") => ("smoke", "Датчик дыма"),
-        ("wxkg", "tzvbimpq") => ("scene2", "Двухкнопочный пульт"),
-        ("wxkg", "sj7jbgks") => ("scene3", "Трёхкнопочный пульт"),
-        _ => ("unknown", "Неизвестный профиль"),
-    };
+    let driver=crate::device_drivers::zigbee(category,product);
+    let (kind,title)=driver.map(|d|(d.kind,d.title)).unwrap_or(("unknown","Неизвестный профиль"));
     let mut metrics = vec![];
     let mut public = json!({});
     if kind == "relay" {
@@ -184,7 +177,7 @@ pub(super) fn zig_profile(category: &str, product: &str, dp: &Value) -> (Value, 
         }
     }
     (
-        json!({"kind":kind,"title":title,"metrics":metrics,"unmapped":[],"expected":[],"fresh":false,"note":"Снимок базы; состояние тревог не подтверждено","source":"","control":false,"details":[],"labels":{}}),
+        json!({"kind":kind,"title":title,"metrics":metrics,"unmapped":[],"expected":[],"fresh":false,"note":"Снимок базы; состояние тревог не подтверждено","source":"","control":false,"details":[],"labels":{},"driver":crate::device_drivers::descriptor(driver,false)}),
         public,
         kind == "relay",
     )
@@ -211,7 +204,7 @@ pub(in crate::http) fn zigbee(c: &Connection, p: &Policy) -> Result<Value> {
         );
         gateways.push(v);
     }
-    let mut q=c.prepare("SELECT n.gateway_id,n.cid,n.name,n.model,n.category,n.product,n.online,n.seen_at,n.dps,n.read_at,n.read_result,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,'') FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='zigbee:'||n.gateway_id||'/'||n.cid WHERE d.category='wg2' ORDER BY COALESCE(n.name,n.cid)").map_err(internal)?;
+    let mut q=c.prepare("SELECT n.gateway_id,n.cid,n.name,n.model,n.category,n.product,n.online,n.seen_at,n.dps,n.read_at,n.read_result,g.checked_at,g.result,COALESCE(l.alias,''),COALESCE(l.location,''),COALESCE(length(d.local_key),0)>0 FROM zigbee_nodes n JOIN devices d ON d.id=n.gateway_id LEFT JOIN zigbee_gateways g ON g.gateway_id=d.id LEFT JOIN device_labels l ON l.source='zigbee:'||n.gateway_id||'/'||n.cid WHERE d.category='wg2' ORDER BY COALESCE(n.name,n.cid)").map_err(internal)?;
     let mut rows = q.query([]).map_err(internal)?;
     while let Some(r) = rows.next().map_err(internal)? {
         let gw: String = r.get(0).map_err(internal)?;
@@ -228,7 +221,7 @@ pub(in crate::http) fn zigbee(c: &Connection, p: &Policy) -> Result<Value> {
             product.as_deref().unwrap_or(""),
             &object(r.get(8).map_err(internal)?),
         );
-        let mut v = json!({"gateway_id":gw,"cid":cid,"name":name,"model":r.get::<_,Option<String>>(3).map_err(internal)?,"category":cat,"product":product,"online":r.get::<_,Option<i64>>(6).map_err(internal)?,"seen_at":r.get::<_,Option<String>>(7).map_err(internal)?,"dps":dp,"read_at":r.get::<_,Option<String>>(9).map_err(internal)?,"read_result":r.get::<_,Option<String>>(10).map_err(internal)?,"gateway_status":{"checked_at":r.get::<_,Option<String>>(11).map_err(internal)?,"result":r.get::<_,Option<String>>(12).map_err(internal)?},"profile":profile,"relay_control":{"eligible":relay,"permitted":false,"dp":if relay{Some("1")}else{None}}});
+        let mut v = json!({"gateway_id":gw,"cid":cid,"name":name,"model":r.get::<_,Option<String>>(3).map_err(internal)?,"category":cat,"product":product,"online":r.get::<_,Option<i64>>(6).map_err(internal)?,"seen_at":r.get::<_,Option<String>>(7).map_err(internal)?,"dps":dp,"read_at":r.get::<_,Option<String>>(9).map_err(internal)?,"read_result":r.get::<_,Option<String>>(10).map_err(internal)?,"gateway_status":{"checked_at":r.get::<_,Option<String>>(11).map_err(internal)?,"result":r.get::<_,Option<String>>(12).map_err(internal)?},"profile":profile,"gateway_has_key":r.get::<_,bool>(15).map_err(internal)?,"relay_control":{"eligible":relay,"permitted":false,"dp":if relay{Some("1")}else{None}}});
         let default = name
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Узел {cid}"));
@@ -324,6 +317,15 @@ pub(in crate::http) fn climate(c: &Connection, p: &Policy) -> Result<Value> {
 #[cfg(test)]
 mod installed_profile_tests {
     use super::*;
+    #[test]
+    fn incomplete_model_selects_read_only_candidate() {
+        let (p,public,write)=wifi_profile("dlq","","jdj6ccklup7btq3a",&json!({"1":true,"18":1000,"999":"private"}));
+        assert_eq!(p["driver"]["match"],"product_hint");
+        assert_eq!(p["driver"]["control_eligible"],false);
+        assert_eq!(p["metrics"][0]["value"],1.0);
+        assert!(public["1"]==true&&public.get("999").is_none());
+        assert_eq!(write,None);
+    }
     #[test]
     fn known_installation_models_keep_control_and_unknown_dp_bounded() {
         for (category, model, product, kind, control) in [

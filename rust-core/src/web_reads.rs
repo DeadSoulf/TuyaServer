@@ -111,9 +111,17 @@ pub(in crate::http) fn live_wifi(app:&App,c:&Connection,p:&Policy,user:&str)->st
                 }
             }
         }
-        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["profile"]["relay"].as_bool(),d["source_key"].as_str()){
-            d["pilot"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
-        }
+        let has_key=d["has_key"]==true;
+        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key);
+        let state=d["profile"]["relay"].as_bool();
+        let source=d["source_key"].as_str().unwrap_or("");
+        let granted=p.control_granted(source);
+        let permitted=if let (Some(pilot),Some(state))=(&app.pilot,state){
+            fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?
+        }else{false};
+        let reason=crate::device_drivers::switch_reason(d["pilot"]["eligible"]==true,has_key,granted,fresh,state.is_some(),app.pilot.is_some(),permitted);
+        d["pilot"]["permitted"]=json!(permitted);
+        d["pilot"]["reason"]=json!(reason);
     }Ok(v)
 }
 pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->std::result::Result<Value,ApiError>{
@@ -122,9 +130,17 @@ pub(in crate::http) fn live_zigbee(app:&App,c:&Connection,p:&Policy,user:&str)->
         let fresh=fresh(app,c,d,true)?;
         d["profile"]["fresh"]=json!(fresh);
         if fresh{d["profile"]["note"]=json!("Подтверждённый локальный опрос Rust")}
-        if let (Some(pilot),Some(state),Some(source))=(&app.pilot,d["dps"]["1"].as_bool(),d["source_key"].as_str()){
-            d["relay_control"]["permitted"]=json!(fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?);
-        }
+        let has_key=d["gateway_has_key"]==true;
+        crate::device_drivers::live(&mut d["profile"]["driver"],fresh,has_key);
+        let state=d["dps"]["1"].as_bool();
+        let source=d["source_key"].as_str().unwrap_or("");
+        let granted=p.control_granted(source);
+        let permitted=if let (Some(pilot),Some(state))=(&app.pilot,state){
+            fresh&&pilot.can_switch(c,user,source,state).map_err(internal)?
+        }else{false};
+        let reason=crate::device_drivers::switch_reason(d["relay_control"]["eligible"]==true,has_key,granted,fresh,state.is_some(),app.pilot.is_some(),permitted);
+        d["relay_control"]["permitted"]=json!(permitted);
+        d["relay_control"]["reason"]=json!(reason);
     }Ok(v)
 }
 

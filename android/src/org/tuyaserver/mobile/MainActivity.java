@@ -554,7 +554,8 @@ public final class MainActivity extends Activity {
   if(!admin())return;
   LinearLayout tools=card("Устройства и карточки");
   tools.addView(button("Поиск устройств в сети",()->scanDevices()));
-  tools.addView(button("+ Добавить устройство",()->addDevice(null)));
+  tools.addView(button("+ Добавить устройство",()->scanDevices()));
+  tools.addView(button("Добавить Tuya вручную",()->addDevice(null)));
   tools.addView(button("Найти устройства Zigbee через шлюз",()->refreshZigbee()));
   tools.addView(button("Поиск ESPHome",()->scanEspHome()));
   tools.addView(button("Поиск через Edge",()->edgeRequest("nodes","","","",0)));
@@ -709,10 +710,10 @@ public final class MainActivity extends Activity {
    if(!visible||!admin())return;status.setText("Поиск завершён");
    JSONArray rows=arr(out[0],"devices");ArrayList<JSONObject> found=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
    for(int i=0;i<rows.length();i++){JSONObject d=rows.optJSONObject(i);if(d==null)continue;
-    found.add(d);labels.add(discoveryStatus(d)+" · "+d.optString("id")+" · "+d.optString("address")+" · Tuya "+d.optString("version"));
+    JSONObject hint=d.optJSONObject("driver_hint");found.add(d);labels.add(discoveryStatus(d)+" · "+d.optString("id")+" · "+d.optString("address")+" · Tuya "+d.optString("version")+(hint!=null&&!hint.isNull("id")?"\nВозможный драйвер: "+hint.optString("title"):""));
    }
    if(found.isEmpty()){new AlertDialog.Builder(this).setTitle("Поиск устройств").setMessage("За 8 секунд не получено объявлений Tuya 3.4/3.5. Устройство может быть в другой сети или не передавать объявления.").setPositiveButton("Добавить вручную",(d,w)->addDevice(null)).setNegativeButton("Закрыть",null).show();return;}
-   new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->pickDiscovery(found.get(w),false)).setNegativeButton("Закрыть",null).show();
+   new AlertDialog.Builder(this).setTitle("Найдено: "+found.size()+" · неподтверждённые устройства").setItems(labels.toArray(new String[0]),(d,w)->pickDiscovery(found.get(w),false)).setNeutralButton("Добавить вручную",(d,w)->addDevice(null)).setNegativeButton("Закрыть",null).show();
   });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;
     if(e instanceof Api.Failure&&((Api.Failure)e).status==401){entryScreen("Сессия истекла. Войдите заново.");return;}
     String message=e instanceof Api.Failure&&((Api.Failure)e).status==404?"Обновите сервер до Core 1.1.27 для поиска устройств.":e instanceof Api.Failure&&((Api.Failure)e).status==409?"Пассивный поиск занят. Повторите позже.":error(e);

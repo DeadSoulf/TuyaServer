@@ -145,8 +145,9 @@ function localScanCell(r,d){
 }
 $('esphomeScan').onclick=()=>run(async()=>{if(!isAdmin())return;const who=activeUser,b=$('esphomeScan');b.disabled=true;try{msg('Поиск ESPHome…');$('esphomeRows').replaceChildren();const ds=await api('esphome/discover',{});if(who!==activeUser||!isAdmin())return;for(const d of ds){const r=$('esphomeRows').insertRow();cell(r,d.name);cell(r,d.address);cell(r,d.api_port??'—');cell(r,d.web_port??'—');const td=localScanCell(r,d),state=d.registry?.state;if(state==='new'||state==='unknown')button(td,'Выбрать',()=>{if(who!==activeUser||!isAdmin())return;$('esphomeIP').value=d.address;$('esphomePort').value=d.web_port??80;$('espNativeIP').value=d.address;$('espNativePort').value=d.api_port??6053})}msg('Найдено узлов ESPHome: '+ds.length)}finally{b.disabled=false}});
 $('esphomeRead').onclick=()=>run(async()=>{const b=$('esphomeRead');b.disabled=true;$('esphomeResult').textContent='Чтение…';try{const d=await api('esphome/read',{address:$('esphomeIP').value.trim(),port:Number($('esphomePort').value),domain:$('esphomeDomain').value,entity:$('esphomeEntity').value.trim()});$('esphomeResult').textContent=d.id+' · '+d.state+' · '+d.checked_at}catch(e){$('esphomeResult').textContent='Нет подтверждённого показания';throw e}finally{b.disabled=false}});
+$('discoveryManual').onclick=()=>{if(isAdmin())openEdit()};
 $('scan').onclick=()=>run(async()=>{if(!isAdmin())return;const who=activeUser,b=$('scan');b.disabled=true;try{msg('Поиск…');$('scanRows').replaceChildren();const ds=await api('scan',{});if(who!==activeUser||!isAdmin())return;for(const d of ds){const r=$('scanRows').insertRow();cell(r,d.id);cell(r,d.address);cell(r,d.version);
- const td=localScanCell(r,d),state=d.registry?.state;
+ const td=localScanCell(r,d),state=d.registry?.state;if(d.driver_hint?.id)td.append(el("small",d.driver_hint.title+" · неподтверждённый драйвер","subtle"));
  if(['new','added','address_changed'].includes(state))button(td,state==='new'?'Добавить':'Настройки',async()=>{
   if(who!==activeUser||!isAdmin())return;
   await page('devices');if(who!==activeUser||!isAdmin())return;

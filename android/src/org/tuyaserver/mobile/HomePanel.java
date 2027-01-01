@@ -26,6 +26,26 @@ final class HomePanel{
  boolean online(JSONObject d){return d.optBoolean("online")&&d.optBoolean("fresh");}
  boolean relay(JSONObject d){return d.opt("relay") instanceof Boolean;}
  boolean allowed(JSONObject d){JSONObject actions=d.optJSONObject("actions");return online(d)&&relay(d)&&actions!=null&&actions.optBoolean("switch");}
+ String driverStatus(JSONObject driver){
+  switch(driver.optString("state")){
+   case "active":return "активен";case "candidate_read_only":return "предварительный профиль, только чтение";
+   case "credentials_required":return "нужен локальный ключ";case "awaiting_read":return "ожидает чтения";
+   case "event_mapping_required":return "требуется привязка событий кнопок";case "diagnostic_only":return "только диагностика";
+   default:return "не определён";
+  }
+ }
+ String switchReason(JSONObject d){
+  JSONObject actions=d.optJSONObject("actions");String reason=actions==null?"":actions.optString("switch_reason","");
+  switch(reason){
+   case "view_only":return "Для вашей учётной записи разрешён только просмотр.";
+   case "credentials_required":return "Не задан ключ устройства или шлюза.";
+   case "awaiting_read":return "Нет подтверждённого текущего состояния.";
+   case "disabled":return "Управление отключено в настройках сервера.";
+   case "policy_or_allowlist":return "Управление не разрешено политикой или списком устройств.";
+   case "unsupported_profile":return "Управление не предусмотрено подтверждённым профилем.";
+   default:return !a.mobileControl?"Мобильное управление выключено или нет прав":!online(d)?"Нет свежего состояния":"Управление не разрешено для этого устройства";
+  }
+ }
  void render(){
   tabs=new HorizontalScrollView(a);tabs.setHorizontalScrollBarEnabled(false);LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);tabs.addView(row);
   addTab(row,"Все","all");addTab(row,"Избранное","favorites");
@@ -268,7 +288,7 @@ final class HomePanel{
   LinearLayout c=a.vertical();c.setBackground(a.surface(false));c.setPadding(dp(16),dp(16),dp(16),dp(16));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(10);parent.addView(c,p);
   LinearLayout title=new LinearLayout(a);title.setGravity(Gravity.CENTER_VERTICAL);ImageView art=DeviceArtwork.view(a,d);art.setBackground(bg(0xff262629,10));LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(56),dp(56));ap.rightMargin=dp(12);title.addView(art,ap);title.addView(label(name,20,WHITE,true),new LinearLayout.LayoutParams(0,-2,1));title.addView(a.button("⌃",()->{expanded="";a.render();}),new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(title);
   c.addView(label((online(d)?"● В сети":"● Нет свежих данных")+" · "+d.optString("transport"),13,online(d)?GREEN:GRAY,false));
-  a.caption(c,room(d)+" · "+d.optString("kind",""));a.caption(c,"Обновлено: "+a.val(d,"updated_at"));
+  a.caption(c,room(d)+" · "+d.optString("kind",""));a.caption(c,"Обновлено: "+a.val(d,"updated_at"));JSONObject driver=d.optJSONObject("driver");if(driver!=null)a.caption(c,driver.optString("title","Драйвер")+" · "+driverStatus(driver));
   if("smoke".equals(d.optString("kind"))||"water".equals(d.optString("kind")))a.caption(c,"Состояние тревоги неизвестно: наличие связи не подтверждает отсутствие опасности.");
   JSONArray metrics=a.arr(d,"metrics");
   if(metrics.length()==0)a.caption(c,"Нет доступных измерений.");
@@ -276,7 +296,7 @@ final class HomePanel{
    LinearLayout row=new LinearLayout(a);for(int j=i;j<Math.min(i+2,metrics.length());j++){JSONObject m=metrics.optJSONObject(j);if(m==null)continue;LinearLayout cell=a.vertical();cell.setBackground(a.surface(true));cell.setPadding(dp(12),dp(12),dp(12),dp(12));TextView key=label(m.optString("label"),12,GRAY,false);cell.addView(key);cell.addView(label(TileTemperature.measurementFresh(fresh,d.optString("transport"),m.opt("age_seconds"))?a.number(m.opt("value"))+" "+m.optString("unit"):"—",18,WHITE,true));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.setMargins(j==i?0:dp(5),dp(6),j==i?dp(5):0,0);row.addView(cell,cp);}
    if(i+1>=metrics.length())row.addView(new View(a),new LinearLayout.LayoutParams(0,1,1));c.addView(row);
   }
-  if(relay(d)){boolean current=d.optBoolean("relay");a.caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(allowed(d))c.addView(a.button(current?"Выключить устройство":"Включить устройство",()->a.confirmSwitch(id,name,current)));else a.caption(c,!a.mobileControl?"Мобильное управление выключено или нет прав":!online(d)?"Нет свежего состояния":"Управление не разрешено для этого устройства");}
+  if(relay(d)){boolean current=d.optBoolean("relay");a.caption(c,fresh?(current?"Реле включено":"Реле выключено"):"Состояние реле устарело");if(allowed(d))c.addView(a.button(current?"Выключить устройство":"Включить устройство",()->a.confirmSwitch(id,name,current)));else a.caption(c,switchReason(d));}
   if(historyDomain(d)!=null){inlineHistory(c,d);c.addView(a.button("Все графики и история",()->a.openDeviceHistory(d)));}
   if(a.owner&&id.startsWith("yandex:"))c.addView(a.button("Управление через Яндекс",()->a.yandexDeviceControl(id.substring(7),name)));
   LinearLayout actions=new LinearLayout(a);

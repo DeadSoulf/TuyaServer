@@ -88,9 +88,9 @@ pub(crate) fn authorize_in(tx:&rusqlite::Connection,user:&str,cfg:&Config,cmd:&C
         Profile::Zigbee
     }else{
         if !cfg.wifi_enabled||!cfg.wifi_ids.contains(did){return Ok(Err(Failure::Denied))}
-        let p=match (category.as_str(),model.as_str(),product.as_str()){
-            (_,"TO-Q-SY1-JWT","jdj6ccklup7btq3a")=>Profile::Sy1,
-            ("dlq","TO-Q-SYS-JWT","npz3qtdolailwnw3")=>Profile::Sys,
+        let p=match crate::device_drivers::wifi_relay(&category,&model,&product){
+            Some("1")=>Profile::Sy1,
+            Some("16")=>Profile::Sys,
             _=>return Ok(Err(Failure::Denied)),
         };
         let dp=if p==Profile::Sys{"16"}else{"1"};

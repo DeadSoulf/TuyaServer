@@ -127,6 +127,13 @@ pub(in crate::http) fn annotate_local(c:&Connection,mut rows:Vec<Value>,esp:bool
             else{"address_changed"};
         let reg=json!({"state":state,"id":stored.as_ref().map(|_|did),"stored_address":stored.flatten()});
         row["registry"]=reg;
+        if !esp{
+            // The advertisement is NOT trusted identity. Show a possible driver
+            // in the selection list without persisting or enabling it.
+            let product=row["product"].as_str().filter(|v|id(v)).unwrap_or("");
+            let candidate=crate::device_drivers::wifi_candidate("", "",product);
+            row["driver_hint"]=crate::device_drivers::descriptor(candidate,true);
+        }
     }
     Ok(rows)
 }
@@ -185,6 +192,16 @@ fn merge_new(c:&Connection,rows:&[Value],nets:&[Network])->Result<usize>{
         assert_eq!(nodes[0]["registry"]["state"],"address_changed");
         assert_eq!(nodes[1]["registry"]["state"],"address_conflict");
         assert_eq!(nodes[2]["registry"]["state"],"unknown");
+    }
+    #[test]fn discovery_driver_hint_is_untrusted_and_not_persisted(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT);").unwrap();
+        let rows=vec![json!({"id":"x","address":"192.0.2.4","version":"3.5","product":"jdj6ccklup7btq3a"})];
+        let tagged=annotate_local(&c,rows.clone(),false).unwrap();
+        assert_eq!(tagged[0]["driver_hint"]["id"],"tuya.sy1");
+        assert_eq!(tagged[0]["driver_hint"]["control_eligible"],false);
+        assert_eq!(merge_new(&c,&rows,&[Network::parse("192.0.2.0/24").unwrap()]).unwrap(),1);
+        assert_eq!(c.query_row("SELECT product FROM devices WHERE id='x'",[],|r|r.get::<_,Option<String>>(0)).unwrap(),None);
     }
     #[test]fn merge_never_overwrites_or_assigns_keys(){
         let c=Connection::open_in_memory().unwrap();c.execute_batch("CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,protocol TEXT,address TEXT,version TEXT,local_key BLOB,product TEXT); INSERT INTO devices VALUES('known','known','wifi','192.0.2.2','3.4',X'01','existing');").unwrap();

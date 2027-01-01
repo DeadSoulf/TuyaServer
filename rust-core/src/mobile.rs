@@ -17,7 +17,14 @@ fn descriptor(d:&Value,zig:bool,can:bool)->Value{
     let relay=if zig&&d["profile"]["kind"]=="relay"{d["dps"]["1"].as_bool()}else{d["profile"]["relay"].as_bool()};
     let gateway=!zig&&d["profile"]["kind"]=="gateway";
     let online=if gateway{Some(d["profile"]["fresh"]==true)}else if zig{d["online"].as_i64().map(|v|v==1)}else{Some(d["connection"]=="online")};
-    json!({"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"model":d["model"],"category":d["category"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":d["profile"]["fresh"],"updated_at":if gateway{&d["gateway_status"]["checked_at"]}else if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"alarm_state":if zig&&matches!(d["profile"]["kind"].as_str(),Some("smoke"|"water")){Some("unverified")}else{None},"actions":{"switch":can&&relay.is_some()}})
+    let reason=if can&&relay.is_some(){"available"}else{
+        match d[if zig{"relay_control"}else{"pilot"}]["reason"].as_str(){
+            Some("available")=>"disabled",
+            Some(v)=>v,
+            None=>"unsupported_profile",
+        }
+    };
+    json!({"driver":d["profile"]["driver"],"id":d["source_key"],"name":d["display_name"],"location":d["display_location"],"model":d["model"],"category":d["category"],"kind":d["profile"]["kind"],"transport":if zig{"zigbee"}else{"wifi"},"online":online,"fresh":d["profile"]["fresh"],"updated_at":if gateway{&d["gateway_status"]["checked_at"]}else if zig{&d["read_at"]}else{&d["checked_at"]},"metrics":metrics,"relay":relay,"alarm_state":if zig&&matches!(d["profile"]["kind"].as_str(),Some("smoke"|"water")){Some("unverified")}else{None},"actions":{"switch":can&&relay.is_some(),"switch_reason":reason}})
 }
 fn tz_name(c:&Connection)->Result<String>{Ok(c.query_row("SELECT name FROM system_timezone WHERE id=1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"UTC".into()))}
 pub(in crate::http) fn boundaries(zone:&str,end:i64)->Result<[i64;3]>{
