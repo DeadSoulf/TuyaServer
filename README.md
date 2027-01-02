@@ -1,5 +1,9 @@
 # HomeAiServer
 
+<img src="assets/branding/HomeAiServer-icon.svg" width="96" alt="HomeAiServer">
+
+Утверждённый владельцем логотип: золотой контур дома, два ряда сервера и индикаторы на графитовом фоне. Core/Web/Noise 1.1.91 и Android 0.5.100 (107): Web, favicon/PWA 192/512, Android legacy/adaptive и экран входа. SVG: assets/branding/HomeAiServer-icon.svg. Сохранены applicationId, подпись, адреса обновления, данные и протоколы; CI и установка кандидатов ожидаются.
+
 Ранее TuyaServer. Переименование выполняется поэтапно с сохранением установок и ключей. [План перехода](https://github.com/DeadSoulf/TuyaServer/blob/main/docs/RENAME_HOMEAISERVER.md).
 
 ## Актуальное состояние · 02.01.2027 (UTC+3)

@@ -672,7 +672,7 @@
     "repository_renamed": false,
     "production_changed": false,
     "compatibility": "stable_numeric_api_exact_old_and_new_assets",
-    "ci": "pending",
+    "ci": "bridge_native_and_android_pass",
     "phone_acceptance": "pending",
     "isolated_checks": {
       "api_by_id_http": 200,
@@ -680,6 +680,15 @@
       "android_source": "pass",
       "jvm_update_policy": "pass",
       "build_plan_syntax": "pass"
+    },
+    "bridge_native_ci": 53306634539,
+    "bridge_android_ci": 53306634346,
+    "logo": {
+      "approved": true,
+      "core_candidate": "1.1.91",
+      "android_candidate": "0.5.100",
+      "ci": "pending",
+      "installed": false
     }
   }
 }

@@ -251,3 +251,7 @@ dialog::backdrop{background:#080709c9;backdrop-filter:none}
 /* Unavailable actions must remain visibly distinct in every section. */
 button.primary:disabled,button.relay-power:disabled,.meter-power-area button:disabled{background:var(--surface-raised);color:var(--muted);border-color:var(--line);box-shadow:none;cursor:not-allowed}
 button:disabled{opacity:.65;cursor:not-allowed}
+
+/* HomeAiServer approved brand: exact icon, no secondary frame or tint. */
+.brand>.brand-icon{display:block;flex:none;width:40px;height:40px;object-fit:contain;border:0;padding:0;box-shadow:none}.brand-ai{color:var(--gold)}
+@media(max-width:760px){.brand>.brand-icon{width:30px;height:30px}}

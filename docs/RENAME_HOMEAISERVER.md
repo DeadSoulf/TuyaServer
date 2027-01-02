@@ -19,6 +19,6 @@
 ## Не изменять при смене бренда
 Android applicationId/namespace org.tuyaserver.mobile, signing keys, provider, PIN/Noise AAD, keystore aliases и Noise prologue; серверную БД, schema 22, master key, TLS, mTLS CA/CN, ACL, адреса, порты, службы systemd, пути существующих данных и резервных копий. Имена внутренних файлов остаются контрактами совместимости; при необходимости отдельная проверенная миграция с откатом. Интеграция Tuya и протоколы сохраняют свои названия.
 
-Логотип: отдельный этап после проверки совместимости. Не заменять неподтверждёнными сборками работающий сервер.
+Логотип утверждён владельцем. Утверждённый владельцем логотип: золотой контур дома, два ряда сервера и индикаторы на графитовом фоне. Core/Web/Noise 1.1.91 и Android 0.5.100 (107): Web, favicon/PWA 192/512, Android legacy/adaptive и экран входа. SVG: assets/branding/HomeAiServer-icon.svg. Сохранены applicationId, подпись, адреса обновления, данные и протоколы; CI и установка кандидатов ожидаются. Не заменять неподтверждёнными сборками работающий сервер.
 
 Источники: [GitHub — Rename repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository), [Android — applicationId](https://developer.android.com/build/configure-app-module).

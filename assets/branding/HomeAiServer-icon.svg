@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="name">
+  <title id="name">HomeAiServer — дом и сервер</title>
+  <rect width="128" height="128" rx="27" fill="#151B24"/>
+  <g fill="none" stroke="#F2BD65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 57 64 27 102 57V98H26Z" stroke-width="7"/>
+    <path d="M55 61H84M55 79H84" stroke-width="5.5"/>
+  </g>
+  <circle cx="43" cy="61" r="3.8" fill="#F2BD65"/>
+  <circle cx="43" cy="79" r="3.8" fill="#F2BD65"/>
+</svg>

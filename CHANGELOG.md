@@ -1,5 +1,9 @@
 # Журнал изменений
 
+## 02.01.2027 · логотип HomeAiServer
+
+- Утверждённый владельцем логотип: золотой контур дома, два ряда сервера и индикаторы на графитовом фоне. Core/Web/Noise 1.1.91 и Android 0.5.100 (107): Web, favicon/PWA 192/512, Android legacy/adaptive и экран входа. SVG: assets/branding/HomeAiServer-icon.svg. Сохранены applicationId, подпись, адреса обновления, данные и протоколы; CI и установка кандидатов ожидаются.
+
 На изолированной копии AI-Server: API по ID HTTP 200 (100 выпусков, включая текущие серверный и Android); Web 19/19 PASS, Android source/map lifecycle PASS, JVM UpdatePolicyTest PASS (оба пути репозитория и оба имени APK, отклонение посторонних URL), build.py --check, check_plan.py, py_compile и git diff --check PASS. Полный Native/Android CI ожидается.
 
 

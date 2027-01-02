@@ -54,7 +54,13 @@ with tempfile.TemporaryDirectory(prefix="tuya-web-smoke-") as tmp:
         for size in (192,512):
             png,_=req(f"/app-icon-{size}.png")
             assert png[:8]==b"\x89PNG\r\n\x1a\n" and int.from_bytes(png[16:20],"big")==size and int.from_bytes(png[20:24],"big")==size
-        assert len(req("/manifest.webmanifest")[0])>0
+        assert b'class="brand-icon" src="/app-icon-192.png?brand=homeaiserver"' in html
+        manifest=json.loads(req("/manifest.webmanifest")[0])
+        assert manifest["name"]=="HomeAiServer — умный дом"
+        assert len(manifest["icons"])==2
+        for item,size in zip(manifest["icons"],(192,512)):
+            assert item["src"]==f"/app-icon-{size}.png?brand=homeaiserver"
+            assert req(item["src"])[0]==req(f"/app-icon-{size}.png")[0]
         req("/",headers={"Host":"evil.invalid"},status=403)
         req("/",headers={"X-Tuya-Ingress":"mobile"},status=404)
         req("/api/devices",status=401)

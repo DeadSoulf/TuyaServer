@@ -22,8 +22,8 @@ final class AuthScreens{
   ScrollView frame=new ScrollView(a);frame.setFillViewport(true);a.root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout page=a.vertical();page.setGravity(Gravity.CENTER);frame.addView(page,new ScrollView.LayoutParams(-1,-2));
   panel=a.vertical();panel.setGravity(Gravity.CENTER_HORIZONTAL);panel.setPadding(0,dp(16),0,dp(16));page.addView(panel,new LinearLayout.LayoutParams(Math.max(dp(180),Math.min(dp(380),a.getResources().getDisplayMetrics().widthPixels-dp(48))),-2));
-  ImageView logo=new ImageView(a);logo.setImageResource(a.getResources().getIdentifier("nav_home","drawable",a.getPackageName()));logo.setColorFilter(GOLD);logo.setBackground(bg(0xff30291f,0,20));logo.setPadding(dp(17),dp(17),dp(17),dp(17));panel.addView(logo,new LinearLayout.LayoutParams(dp(72),dp(72)));
-  TextView brand=a.text("HomeAiServer",26,TEXT);brand.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));brand.setGravity(Gravity.CENTER);add(brand);
+  ImageView logo=new ImageView(a);logo.setImageResource(R.drawable.brand_logo);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);panel.addView(logo,new LinearLayout.LayoutParams(dp(72),dp(72)));
+  TextView brand=a.text("HomeAiServer",26,TEXT);android.text.SpannableString wordmark=new android.text.SpannableString("HomeAiServer");wordmark.setSpan(new android.text.style.ForegroundColorSpan(0xfff2bd65),4,6,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);brand.setText(wordmark);brand.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));brand.setGravity(Gravity.CENTER);add(brand);
   center(title,20,TEXT);center(subtitle,14,MUTED);a.status=a.text(message,14,MUTED);a.status.setGravity(Gravity.CENTER);add(a.status);
  }
  EditText field(String hint,String value,int type){EditText e=new EditText(a);e.setSingleLine(true);e.setInputType(type);e.setHint(hint);e.setText(value);e.setSaveEnabled(false);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setTextSize(16);e.setPadding(dp(16),dp(12),dp(16),dp(12));e.setMinHeight(dp(54));e.setBackground(bg(CARD,0xff353538,14));add(e);return e;}
