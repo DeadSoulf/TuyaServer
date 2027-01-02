@@ -1,5 +1,5 @@
 //! Yandex cached inventory selection and confirmed local links. No implicit merges.
-use super::settings::{bad, conflict, mutate};
+use super::settings::{bad, conflict, mutate, mutate_label};
 use super::*;
 use rusqlite::params;
 use std::collections::BTreeSet;
@@ -172,7 +172,7 @@ fn cloud_exists(app: &App, id_: &str) -> std::result::Result<bool, ApiError> {
         .is_some_and(|rows| rows.iter().any(|d| d["id"] == id_)))
 }
 async fn visibility(State(app): State<Shared>, h: HeaderMap, Json(b): Json<Visible>) -> ApiResult {
-    mutate(app, h, true, move |app, c, _| {
+    mutate_label(app, h, move |app, c, _| {
         if !cloud_exists(app, &b.cloud_id)? {
             return Err(bad());
         }

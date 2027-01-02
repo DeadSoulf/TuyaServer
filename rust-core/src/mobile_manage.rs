@@ -353,7 +353,7 @@ change!(site_remove, w::SiteDelete, true, |_, c, _, b| {
 });
 async fn label(State(app): State<Shared>, h: HeaderMap, Json(b): Json<admin::Label>) -> ApiResult {
     mutate_with_guard(app, h, true, 2, move |a, c, u| {
-        Ok(Json(admin::label_write(a, c, u, b).map_err(invalid)?))
+        Ok(Json(admin::label_write(a, c, u, b).map_err(admin::label_error)?))
     })
     .await
 }

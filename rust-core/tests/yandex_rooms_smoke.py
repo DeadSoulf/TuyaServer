@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix="tuya-rooms-ci-") as tmp:
         assert getplan(x)['objects'][-1]['device']==src
         sync('Renamed')
         assert device()['name']=='Климат' and device()['location']=='Спальня' and device()['metrics'][0]['value']==22
-        req('/api/v1/device-label',dict(b,alias='bad'),mh,400)
+        req('/api/v1/device-label',dict(b,alias='bad'),mh,409)
         assert device()['name']=='Климат'
         b['placement']['plan']=y
         req('/api/v1/device-label',b,mh)

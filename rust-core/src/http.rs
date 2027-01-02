@@ -119,7 +119,7 @@ impl App {
             })
             .transpose()
     }
-    // Metadata-only device label edits may briefly wait for controller polling.
+    // Metadata-only device label/placement edits wait up to 8 s for controller polling.
     // Controller::metadata preserves command reservation/freeze priority.
     fn label_write_guard(
         &self,
@@ -133,7 +133,7 @@ impl App {
         self.write_serial
             .as_ref()
             .map(|lock| {
-                lock.metadata(std::time::Duration::from_millis(300))
+                lock.metadata(std::time::Duration::from_secs(8))
                     .ok_or(ApiError(
                         StatusCode::CONFLICT,
                         "Контроллер занят; повторите изменение",

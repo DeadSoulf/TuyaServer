@@ -294,9 +294,17 @@ pub(in crate::http) fn label_write(
     }
     Ok(json!({"ok":true,"source":b.source,"alias":b.alias.trim(),"location":b.location.trim()}))
 }
+pub(in crate::http) fn label_error(error: anyhow::Error) -> ApiError {
+    match error.to_string().as_str() {
+        "plan changed" => ApiError(StatusCode::CONFLICT,"План изменён. Откройте выбор помещения заново; изменения не сохранены."),
+        "manual marker already exists" => ApiError(StatusCode::CONFLICT,"Устройство уже размещено вручную. Переместите его в редакторе плана."),
+        "no free marker position" => ApiError(StatusCode::UNPROCESSABLE_ENTITY,"В помещении нет свободного места. Разместите устройство вручную в редакторе плана."),
+        _ => invalid(error),
+    }
+}
 async fn label_save(State(app): State<Shared>, h: HeaderMap, Json(b): Json<Label>) -> ApiResult {
-    super::settings::mutate(app, h, true, move |a, c, u| {
-        Ok(Json(label_write(a, c, u, b).map_err(invalid)?))
+    super::settings::mutate_label(app, h, move |a, c, u| {
+        Ok(Json(label_write(a, c, u, b).map_err(label_error)?))
     })
     .await
 }

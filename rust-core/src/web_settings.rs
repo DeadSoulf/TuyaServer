@@ -118,6 +118,7 @@ enum WriteKind {
     Immediate,
     Account,
     Plan,
+    Label,
 }
 pub(super) async fn mutate(
     app: Shared,
@@ -126,6 +127,13 @@ pub(super) async fn mutate(
     f: impl FnOnce(&App, &Connection, &PublicAccount) -> ApiResult + Send + 'static,
 ) -> ApiResult {
     mutate_with_guard(app, h, false, admin_only, WriteKind::Immediate, f).await
+}
+pub(super) async fn mutate_label(
+    app: Shared,
+    h: HeaderMap,
+    f: impl FnOnce(&App, &Connection, &PublicAccount) -> ApiResult + Send + 'static,
+) -> ApiResult {
+    mutate_with_guard(app, h, false, true, WriteKind::Label, f).await
 }
 pub(super) async fn mutate_plan(
     app: Shared,
@@ -167,6 +175,7 @@ async fn mutate_with_guard(
         let _serial = match kind {
             WriteKind::Account => account_write_guard(app)?,
             WriteKind::Plan => plan_write_guard(app)?,
+            WriteKind::Label => app.label_write_guard()?,
             WriteKind::Immediate => app.write_guard()?,
         };
         let mut cache = crate::cache::Cache::open(&app.db).map_err(internal)?;
@@ -697,6 +706,23 @@ mod tests {
             assert!(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
             waiter.join().unwrap();
         });
+        let poll = controller.try_lock().unwrap();
+        std::thread::scope(|scope| {
+            let (started, ready) = std::sync::mpsc::channel();
+            let (done, result) = std::sync::mpsc::channel();
+            let app_ref = &app;
+            let waiter = scope.spawn(move || {
+                started.send(()).unwrap();
+                let guard = app_ref.label_write_guard();
+                done.send(matches!(guard, Ok(Some(_)))).unwrap();
+            });
+            ready.recv().unwrap();
+            // Longer than the former 300 ms timeout, but still a bounded wait.
+            assert!(matches!(result.recv_timeout(std::time::Duration::from_millis(400)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+            drop(poll);
+            assert!(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+            waiter.join().unwrap();
+        });
         let command = controller.command(std::time::Duration::ZERO).unwrap();
         controller.freeze(&command);
         drop(command);
@@ -704,6 +730,7 @@ mod tests {
             account_write_guard(&app),
             Err(ApiError(StatusCode::CONFLICT, _))
         ));
+        assert!(matches!(app.label_write_guard(),Err(ApiError(StatusCode::CONFLICT,_))));
         assert!(matches!(
             plan_write_guard(&app),
             Err(ApiError(StatusCode::CONFLICT, "Контроллер занят; план не сохранён. Повторите позже"))
