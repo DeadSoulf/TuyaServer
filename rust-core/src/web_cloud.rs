@@ -17,6 +17,51 @@ fn text(v: &Value, max: usize) -> String {
         .take(max)
         .collect()
 }
+fn is_station(d:&Value)->bool {
+    let t=d["type"].as_str().unwrap_or("");
+    t=="devices.types.smart_speaker.yandex.station"||t.starts_with("devices.types.smart_speaker.yandex.station.")
+}
+fn station_functions(d:&Value,fresh:bool)->Vec<Value>{
+    if !is_station(d){return vec![]}
+    let mut out=Vec::new();let mut seen=BTreeSet::new();
+    for f in d["functions"].as_array().into_iter().flatten().take(256){
+        let typ=f["type"].as_str().unwrap_or("");
+        let kind=f["kind"].as_str().unwrap_or("");
+        let requested=f["parameters"]["instance"].as_str().or_else(||f["state"]["instance"].as_str()).unwrap_or("");
+        let instance=match (kind,typ,requested){
+            ("capabilities","devices.capabilities.assistant_response_style",_)=>"assistant_response_style",
+            ("capabilities","devices.capabilities.color_setting",_)=>"color_setting",
+            ("capabilities","devices.capabilities.custom_spotter",_)=>"custom_spotter",
+            ("capabilities","devices.capabilities.kids_pro",_)=>"kids_pro",
+            ("capabilities","devices.capabilities.screen_brightness",_)=>"screen_brightness",
+            ("capabilities","devices.capabilities.zigbee_coordinator",_)=>"zigbee_coordinator",
+            ("capabilities","devices.capabilities.range","volume")=>"volume",
+            ("capabilities","devices.capabilities.toggle","mute")=>"mute",
+            ("capabilities","devices.capabilities.toggle","pause")=>"pause",
+            ("properties","devices.properties.event","voice_activity")=>"voice_activity",
+            ("properties","devices.properties.event","noise")=>"noise",
+            ("properties","devices.properties.event","motion")=>"motion",
+            _=>continue
+        };
+        if !seen.insert((kind.to_owned(),typ.to_owned(),instance)){continue}
+        let mut state=json!({"instance":instance});
+        // Only advertised, typed values; never copy an opaque object, voice activity or raw parameters.
+        if fresh&&f["retrievable"]==true&&kind=="capabilities"{
+            let v=&f["state"]["value"];
+            if matches!(instance,"mute"|"pause"|"zigbee_coordinator")&&v.is_boolean(){state["value"]=v.clone()}
+            if instance=="volume"&&v.as_f64().is_some_and(|x|x.is_finite()&&(0.0..=100.0).contains(&x)){state["value"]=v.clone()}
+            if instance=="screen_brightness"{
+                if f["state"]["brightness_level"].as_f64().is_some_and(|x|x.is_finite()&&(0.0..=100.0).contains(&x)){state["brightness_level"]=f["state"]["brightness_level"].clone()}
+                if f["state"]["brightness_auto_mode_enabled"].is_boolean(){state["brightness_auto_mode_enabled"]=f["state"]["brightness_auto_mode_enabled"].clone()}
+            }
+            if instance=="kids_pro"{for key in ["kids_search_enabled","kids_content_enabled"]{if f["state"][key].is_boolean(){state[key]=f["state"][key].clone()}}}
+            if instance=="assistant_response_style"&&matches!(f["state"]["response_style"].as_str(),Some("default"|"short"|"brief"|"detailed")){state["response_style"]=f["state"]["response_style"].clone()}
+        }
+        let updated=f["last_updated"].as_f64().filter(|x|x.is_finite()&&*x>0.&&*x<=jiff::Timestamp::now().as_second() as f64);
+        out.push(json!({"kind":kind,"type":typ,"parameters":{"instance":instance},"state":state,"retrievable":f["retrievable"].as_bool(),"reportable":f["reportable"].as_bool(),"last_updated":updated}));
+    }
+    out
+}
 fn read_cache(app: &App) -> std::result::Result<Value, ApiError> {
     let Some((key, path)) = &app.cloud else {
         return Err(ApiError(
@@ -88,7 +133,7 @@ pub(in crate::http) fn account(
             });
             values.push(json!({"instance":k,"value":value,"unit":text(&v["unit"],80),"type":text(&v["type"],128),"last_updated":t}));
         }
-        out.push(json!({"id":key,"name":name,"display_name":if alias.is_empty(){&name}else{&alias},"room":room,"display_location":if location.is_empty(){&room}else{&location},"local_alias":alias,"local_location":location,"type":text(&d["type"],128),"state":match crate::cloud_cache::state(d,fresh).as_bool(){Some(true)=>"online",Some(false)=>"offline",None=>"unknown"},"visible":visible,"values":values,"functions":[],"device_info":{},"source_key":source}));
+        out.push(json!({"id":key,"name":name,"display_name":if alias.is_empty(){&name}else{&alias},"room":room,"display_location":if location.is_empty(){&room}else{&location},"local_alias":alias,"local_location":location,"type":text(&d["type"],128),"state":match crate::cloud_cache::state(d,fresh).as_bool(){Some(true)=>"online",Some(false)=>"offline",None=>"unknown"},"visible":visible,"values":values,"station":is_station(d),"functions":station_functions(d,fresh),"device_info":if is_station(d){json!({"model":text(&d["device_info"]["model"],128),"manufacturer":text(&d["device_info"]["manufacturer"],128)})}else{json!({})},"source_key":source}));
     }
     Ok(
         json!({"authorized":true,"checked_at":data["checked_at"],"devices":out,"scope":if app.cloud.as_ref().is_some_and(|(k,p)|p.parent().is_some_and(|dir|crate::yandex::control_scope(k,dir))){"iot:view iot:control"}else{"iot:view"},"sync":app.cloud_sync.as_ref().and_then(|(_,s)|s.lock().ok().map(|s|s.clone())).unwrap_or(json!({"result":"disabled","interval":120,"error":null})),"migration_preview":true,"cache_only":app.cloud_sync.is_none(),"cache_fresh":fresh}),
@@ -250,4 +295,19 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/inventory/unlink", post(unlink))
         .route("/api/yandex/visibility", post(visibility))
         .route("/api/yandex/sync", post(sync))
+}
+
+#[cfg(test)]mod station_tests{
+ use super::*;
+ #[test]fn station_projection_is_bounded(){
+  let d=json!({"type":"devices.types.smart_speaker.yandex.station.pickle","functions":[
+    {"kind":"capabilities","type":"devices.capabilities.screen_brightness","retrievable":false,"parameters":{"token":"SECRET"},"state":{"brightness_level":42,"password":"SECRET"}},
+    {"kind":"capabilities","type":"devices.capabilities.range","retrievable":true,"parameters":{"instance":"volume","secret":"SECRET"},"state":{"value":23}},
+    {"kind":"properties","type":"devices.properties.event","parameters":{"instance":"voice_activity"},"state":{"value":"private transcript"}},
+    {"kind":"capabilities","type":"evil","state":{"value":"SECRET"}},
+    {"kind":"capabilities","type":"devices.capabilities.range","parameters":{"instance":"temperature"},"state":{"value":55}}]});
+  let out=station_functions(&d,true);assert_eq!(out.len(),3);assert_eq!(out[1]["state"]["value"],23);assert!(out[0]["state"]["brightness_level"].is_null());assert!(out[2]["state"]["value"].is_null());let json=serde_json::to_string(&out).unwrap();assert!(!json.contains("SECRET")&&!json.contains("private transcript"));
+  assert!(station_functions(&d,false)[1]["state"]["value"].is_null());
+  assert!(station_functions(&json!({"type":"devices.types.light","functions":d["functions"]}),true).is_empty());
+ }
 }

@@ -829,6 +829,7 @@ public final class MainActivity extends Activity {
   AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("name")).setIcon(DeviceArtwork.resource(this,DeviceArtwork.type(d))).setMessage(b.toString()).setPositiveButton("Закрыть",null);
   if("climate".equals(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
   else if(Arrays.asList("metering_breaker","smart_meter","three_phase_meter").contains(d.optString("kind")))dialog.setNeutralButton("История",(a,w)->openDeviceHistory(d));
+  else if(owner&&id.startsWith("yandex:")&&d.optString("kind").startsWith("devices.types.smart_speaker.yandex.station"))dialog.setNeutralButton("Управление",(a,w)->yandexDeviceControl(id.substring(7),d.optString("name")));
   dialog.show();
  }
  void setEnergyPeriod(String period){
@@ -1396,16 +1397,27 @@ public final class MainActivity extends Activity {
   if(owner&&!"disabled".equals(state)){c.addView(button("Получить код авторизации Яндекса",()->yandexAuth(false)));c.addView(button("Завершить авторизацию",()->yandexAuth(true)));}
   if(admin()&&!"disabled".equals(state))c.addView(button("Синхронизировать",()->yandexRequest("/yandex/sync",false)));
   if(admin()){
-   JSONObject station=obj(extra,"station");LinearLayout sc=card("Яндекс Станция");
+   JSONObject station=obj(extra,"station");LinearLayout sc=card("Локальная диагностика · один адрес");
    caption(sc,station.optBoolean("configured")?"Локальная конфигурация найдена":"Станция не настроена");
    caption(sc,"Проверка сети не означает авторизованное управление колонкой.");
    if(station.optBoolean("configured"))sc.addView(button("Проверить доступность",()->yandexRequest("/yandex/station-check",true)));
   }
   JSONArray rows=arr(account,"devices");ArrayList<JSONObject> visible=new ArrayList<>();
+  LinearLayout stations=card("Яндекс Станции");int stationCount=0;
+  for(int i=0;i<rows.length();i++){JSONObject d=rows.optJSONObject(i);if(d==null||!(d.optBoolean("station")||d.optString("type").equals("devices.types.smart_speaker.yandex.station")||d.optString("type").startsWith("devices.types.smart_speaker.yandex.station.")))continue;
+   stationCount++;String name=d.optString("display_name",d.optString("name","Станция")),id=d.optString("id"),online=d.optString("state");
+   LinearLayout stationCard=card(name);stationCard.addView(DeviceArtwork.view(this,yjson("kind",d.optString("type"),"name",name)),new LinearLayout.LayoutParams(dp(48),dp(48)));
+   caption(stationCard,online.equals("online")?"В сети по данным Яндекса":online.equals("offline")?"Не в сети по данным Яндекса":"Статус не подтверждён");
+   caption(stationCard,d.optBoolean("visible")?"В общем списке":"Для добавления на план выберите станцию в веб-панели.");
+   JSONArray fs=arr(d,"functions");for(int j=0;j<fs.length();j++){JSONObject f=fs.optJSONObject(j);if(f!=null)caption(stationCard,stationFunctionLabel(obj(f,"parameters").optString("instance"))+" · "+(f.optBoolean("retrievable")?"Доступно чтение":"Объявлено API"));}
+   if(owner&&d.optBoolean("visible"))stationCard.addView(button("Проверить управление",()->yandexDeviceControl(id,name)));
+  }
+  caption(stations,"В аккаунте доступно станций: "+stationCount+". Музыка и голос требуют отдельного локального канала.");
   for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&"yandex".equals(d.optString("transport")))visible.add(d);}
   caption(card("Устройства Яндекса"),"В списке учётной записи: "+rows.length()+" · отображаются в доме: "+visible.size());
   home.grid(content,visible,"Нет выбранных устройств. Выберите их в веб-панели.");
  }
+ String stationFunctionLabel(String k){switch(k){case "assistant_response_style":return "Стиль ответа Алисы";case "color_setting":return "Подсветка";case "kids_pro":return "Детский режим";case "screen_brightness":return "Яркость экрана";case "zigbee_coordinator":return "Zigbee-координатор";case "custom_spotter":return "Фраза активации";case "voice_activity":return "Голосовая активность";case "motion":return "Движение";case "noise":return "Шум";case "volume":return "Громкость";case "pause":return "Пауза";case "mute":return "Без звука";default:return "Функция Яндекса";}}
  void yandexRequest(String path,boolean station){
   if(busy||token==null||!admin())return;Api server=api;String t=token;JSONObject[] response=new JSONObject[1];
   request(()->response[0]=server.post(path,t,new JSONObject()),()->{
@@ -1418,7 +1430,7 @@ public final class MainActivity extends Activity {
   if(!owner||busy||token==null)return;Api server=api;String t=token;JSONObject[] r=new JSONObject[1];
   request(()->r[0]=server.post("/yandex/authorize/"+(finish?"finish":"start"),t,new JSONObject()),()->{
    if(finish){new AlertDialog.Builder(this).setMessage(r[0].optBoolean("pending")?"Подтвердите код на сайте Яндекса.":r[0].optBoolean("control_scope")?"Управление разрешено OAuth.":"Яндекс выдал только чтение.").setPositiveButton("OK",null).show();load();}
-   else{String code=r[0].optString("user_code");new AlertDialog.Builder(this).setTitle("Код авторизации Яндекса").setMessage(code+"\nПодтвердите код на сайте Яндекса и затем нажмите «Завершить авторизацию» в приложении.").setNeutralButton("Копировать",(d,w)->{android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cb.setPrimaryClip(android.content.ClipData.newPlainText("Код Яндекса",code));}).setNegativeButton("Закрыть",null).setPositiveButton("Открыть Яндекс",(d,w)->startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse("https://oauth.yandex.ru/device")))).show();}
+   else{String code=r[0].optString("user_code");String url=r[0].optString("verification_url");final String verification="https://ya.ru/device".equals(url)?url:"https://oauth.yandex.ru/device";new AlertDialog.Builder(this).setTitle("Код авторизации Яндекса").setMessage(code+"\nПодтвердите код на сайте Яндекса и затем нажмите «Завершить авторизацию» в приложении.").setNeutralButton("Копировать",(d,w)->{android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cb.setPrimaryClip(android.content.ClipData.newPlainText("Код Яндекса",code));}).setNegativeButton("Закрыть",null).setPositiveButton("Открыть Яндекс",(d,w)->startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(verification)))).show();}
    status.setText("Запрос авторизации обработан");
   },false);
  }

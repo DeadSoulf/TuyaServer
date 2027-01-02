@@ -248,20 +248,22 @@ fn fetch_live(client:&Client,r:&TokenRecord,c:&rusqlite::Connection)->Result<Val
 pub(crate) fn control_scope(key:&Path,dir:&Path)->bool{
     Vault::open(key).and_then(|v|live_record(&v,dir)).is_ok_and(|r|r.scope.contains("iot:control"))
 }
+fn device_verification_url(value:&Value)->bool{matches!(value.as_str(),Some("https://oauth.yandex.ru/device"|"https://ya.ru/device"))}
 pub(crate) fn authorize_start(key:&Path,dir:&Path)->Result<Value>{
     let _guard=CLOUD_IO.try_lock().map_err(|_|anyhow::anyhow!("cloud busy"))?;
     let v=Vault::open(key)?;let r=read_record(&v,&dir.join("yandex_oauth.enc"))?;
     let pending=dir.join("yandex_authorize_pending.enc");
-    if let Ok(old)=v.read_json(&pending){if old["expires"].as_i64().unwrap_or(0)>now()?{return Ok(json!({"user_code":old["user_code"],"verification_url":"https://oauth.yandex.ru/device","expires_at":old["expires"],"interval":old["interval"]}))}}
+    if let Ok(old)=v.read_json(&pending){if old["expires"].as_i64().unwrap_or(0)>now()?{return Ok(json!({"user_code":old["user_code"],"verification_url":if device_verification_url(&old["verification_url"]){old["verification_url"].as_str().unwrap_or("https://oauth.yandex.ru/device")}else{"https://oauth.yandex.ru/device"},"expires_at":old["expires"],"interval":old["interval"]}))}}
     let client=Client::new()?;
     let mut reply=Client::response(client.0.post("https://oauth.yandex.ru/device/code").form(&[("client_id",r.client_id.as_str()),("scope","iot:view iot:control")]).timeout(Duration::from_secs(10)))?;
     let code=reply["device_code"].as_str().filter(|s|token_str(s)).ok_or_else(||anyhow::anyhow!("invalid device code"))?;
     let user=reply["user_code"].as_str().filter(|s|s.len()<=32&&!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')).ok_or_else(||anyhow::anyhow!("invalid user code"))?;
-    if reply["verification_url"]!="https://oauth.yandex.ru/device"{bail!("invalid verification URL")}
+    if !device_verification_url(&reply["verification_url"]){bail!("invalid verification URL")}
+    let verification_url=reply["verification_url"].as_str().ok_or_else(||anyhow::anyhow!("invalid verification URL"))?;
     let interval=reply["interval"].as_i64().filter(|n|(1..=60).contains(n)).ok_or_else(||anyhow::anyhow!("invalid interval"))?;
     let expires=now()?+reply["expires_in"].as_i64().filter(|n|(1..=600).contains(n)).ok_or_else(||anyhow::anyhow!("invalid expiry"))?;
-    v.write_json(&pending,&json!({"device_code":code,"user_code":user,"interval":interval,"next":now()?+interval,"expires":expires}))?;
-    let result=json!({"user_code":user,"verification_url":"https://oauth.yandex.ru/device","expires_at":expires,"interval":interval});
+    v.write_json(&pending,&json!({"device_code":code,"user_code":user,"verification_url":verification_url,"interval":interval,"next":now()?+interval,"expires":expires}))?;
+    let result=json!({"user_code":user,"verification_url":verification_url,"expires_at":expires,"interval":interval});
     if let Some(Value::String(mut s))=reply.get_mut("device_code").map(std::mem::take){s.zeroize()}Ok(result)
 }
 pub(crate) fn authorize_finish(key:&Path,dir:&Path,c:&rusqlite::Connection)->Result<Value>{
@@ -343,6 +345,11 @@ pub(crate) fn action(key:&Path,dir:&Path,id:&str,instance:&str,expected:&Value,v
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn exact_device_verification_urls(){
+        for url in ["https://oauth.yandex.ru/device","https://ya.ru/device"]{assert!(device_verification_url(&json!(url)))}
+        for url in ["http://ya.ru/device","https://ya.ru/device?redirect=other","https://ya.ru/device/","https://oauth.yandex.ru.evil.invalid/device","https://ya.ru@evil.invalid/device","https://ya.ru:443/device"]{assert!(!device_verification_url(&json!(url)))}
+        assert!(!device_verification_url(&Value::Null));
+    }
     #[test]fn cloud_commands_are_bounded(){
         let d=json!({"type":"devices.types.light","capabilities":[{"retrievable":true,"type":"devices.capabilities.range","parameters":{"instance":"brightness","random_access":true,"range":{"min":1,"max":100,"precision":1}},"state":{"instance":"brightness","value":40}},{"retrievable":true,"type":"devices.capabilities.on_off","parameters":{"split":false},"state":{"instance":"on","value":true}}]});
         let specs=command_specs(&d);assert_eq!(specs.len(),2);assert!(validate_command(&specs[0],&json!(50)));assert!(!validate_command(&specs[0],&json!(101)));assert!(!validate_command(&specs[0],&json!(5.5)));

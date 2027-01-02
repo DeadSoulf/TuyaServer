@@ -21,7 +21,7 @@ final class DeviceArtwork{
    if(readings!=null)for(int i=0;i<readings.length();i++){JSONObject m=readings.optJSONObject(i);if(m!=null&&TileTemperature.isTemperature("esphome",m.optString("id"),m.optString("dp"),m.optString("unit")))return "climate";}
   }
   if(kind.contains("camera")||name.contains("камера"))return "camera";
-  if(kind.contains("speaker"))return "generic";
+  if(kind.contains("speaker"))return "station";
   if(kind.contains("gateway")||kind.contains("hub")||model.equals("CYGW-ZG1")||name.contains("шлюз")||name.equals("хаб"))return "gateway";
   if(kind.equals("relay")||kind.equals("kg")||kind.equals("wxkg")||kind.startsWith("scene")||kind.contains("switch")||d.opt("relay") instanceof Boolean)return "switch";
   return "generic";

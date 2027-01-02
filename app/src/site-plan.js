@@ -97,10 +97,11 @@ const site=(()=>{
    }
   }
   const geometry=['wall','door','window'].includes(k);const o={id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),kind:k,name:name||names[k],x:bound(snap(x),-4000,4000,0),y:bound(snap(y),-4000,4000,0),w:geometry?100:120,h:geometry?20:80,angle:0,fov:90,range:100,device:source,room:''};if(source)o.room=siteRoomAt(objects,o.x,o.y);objects.push(o);selected=o.id;save();draw();panel();if(auto)return commitPlan()}
- function palette(){const box=$('sitePalette');box.replaceChildren();if(!editorMode)return;
+ function palette(onlySource=null){const box=$('sitePalette');box.replaceChildren();if(!editorMode)return;
   if(!$('deviceInventoryWarning').hidden)box.append(el('small',$('deviceInventoryWarning').textContent));
-  let matches=0;const q=$('siteSearch').value.trim().toLowerCase();for(const [k,d] of lookup()){if(q&&!((d.name+' '+(d.location||'')).toLowerCase().includes(q)))continue;const b=el('button',d.name+(objects.some(o=>o.device===k)?' · на плане':''));b.type='button';b.disabled=!edit||busy;b.draggable=!b.disabled;b.onclick=()=>add(d.type==='camera'?'camera':'device',(400-ox)/scale,(300-oy)/scale,k,d.name,true);b.ondragstart=e=>{e.dataTransfer.setData('application/x-tuyaserver-device',k);e.dataTransfer.effectAllowed='copy'};box.append(b);matches++}if(!matches)box.append(el('small',q?'Ничего не найдено':'Нет доступных устройств. Обновите список.'))}
- $('siteSearch').oninput=palette;
+  let matches=0;const q=$('siteSearch').value.trim().toLowerCase();for(const [k,d] of lookup()){if(onlySource&&k!==onlySource)continue;if(q&&!((d.name+' '+(d.location||'')).toLowerCase().includes(q)))continue;const b=el('button',d.name+(objects.some(o=>o.device===k)?' · на плане':''));b.type='button';b.disabled=!edit||busy;b.draggable=!b.disabled;b.onclick=()=>add(d.type==='camera'?'camera':'device',(400-ox)/scale,(300-oy)/scale,k,d.name,true);b.ondragstart=e=>{e.dataTransfer.setData('application/x-tuyaserver-device',k);e.dataTransfer.effectAllowed='copy'};box.append(b);matches++}if(!matches)box.append(el('small',q?'Ничего не найдено':'Нет доступных устройств. Обновите список.'))}
+ $('siteSearch').oninput=()=>palette();
+ function focusDevice(source){if(!editorMode||!edit||!writable||busy||!loaded||$('sitemap').hidden)return false;const d=lookup().get(source);if(!d)return false;$('siteSearch').value=d.name;palette(source);const existing=objects.find(o=>o.device===source);if(existing){selected=existing.id;fit();panel()}return true}
  $('siteUndo').onclick=()=>restore(undo,redo);$('siteRedo').onclick=()=>restore(redo,undo);
  $('siteDuplicate').onclick=()=>{const o=get();if(!edit||busy||!o||o.kind==='image'||objects.length>=300)return;const n={...o,id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),x:bound(o.x+20,-4000,4000,0),y:bound(o.y+20,-4000,4000,0)};objects.push(n);selected=n.id;save();draw();panel()};
  function status(message=''){
@@ -392,5 +393,5 @@ const site=(()=>{
  }
  setInterval(syncPlan,5000);
  setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},20000);
- return {open,mode,mount,allowNavigation,updateEsp(){if(!$('sitemap').hidden&&!edit&&!busy&&!drag){draw();panel()}}};
+ return {open,mode,mount,allowNavigation,focusDevice,updateEsp(){if(!$('sitemap').hidden&&!edit&&!busy&&!drag){draw();panel()}}};
 })();

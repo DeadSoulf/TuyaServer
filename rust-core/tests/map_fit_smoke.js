@@ -88,7 +88,8 @@ async function editorSmoke(){
   if(path==='site-plans/readings')return {devices:[{...p,id:marker.device}]};
   throw Error('unexpected API '+path);
  };
- const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,inventorySources:new Set(['zigbee']),combinedInventory:()=>[device],orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn(),page:id=>{targetPage=id}};
+ const inventory=[device];
+ const deps={$,el:(tag,t)=>new E(tag,t),energySVG:(tag,attrs,t)=>{const n=new E(tag,t);n.attrs=attrs;return n},energyOption:(n,v,t)=>n.append({value:v,textContent:t}),window:{addEventListener(){}},document:{hidden:false},setInterval:(fn,ms)=>{if(ms===5000)poll=fn;if(ms===20000)refresh=fn},activeUser:{role:'admin'},isAdmin:()=>deps.activeUser.role==='admin',canOperate:()=>deps.activeUser.role==='admin',api,inventorySources:new Set(['zigbee','yandex']),combinedInventory:()=>inventory,orderKey:d=>d.raw.source_key,espMapEntries:()=>[],espRefresh:async()=>{},loadDevices:async()=>{},loadingDevices:false,artworkURL:()=>'',artworkImage:()=>new E('img'),performance:{now:()=>1},structuredClone:clone,confirm:()=>true,run:fn=>fn(),page:id=>{targetPage=id}};
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
@@ -251,6 +252,14 @@ async function editorSmoke(){
  assert(site.mount('sitemap'));await site.open();assert(!handle());
  assert(site.mount('siteEditor'));await site.open();selectCamera();r=eventAt();
  writable=false;await site.open();assert(!handle());h.pointerdown(r.start);await h.pointerup(r.turn(90));assert.equal(writes,prevWrites+6);assert.equal(cameraStored().angle,40);
+ // The station palette targets the exact cloud source; no guessing from names and no duplicate placement.
+ writable=true;const stationKey='yandex:station_test_1';inventory.push({type:'yandex',name:'Станция тест',raw:{source_key:stationKey,type:'devices.types.smart_speaker.yandex.station.test'},online:true,status:'В сети'});
+ assert(site.allowNavigation('overview'));assert(!site.mount('overview'));assert.equal(site.focusDevice(stationKey),false);
+ assert(site.mount('siteEditor'));await site.open();assert.equal(site.focusDevice('yandex:unknown'),false);assert(site.focusDevice(stationKey));
+ const stationButton=$('sitePalette').children.find(x=>x.tag==='button');assert(stationButton.textContent.includes('Станция тест'));const priorStationWrites=writes;
+ await stationButton.onclick();assert.equal(writes,priorStationWrites+1);assert.equal(stored.objects.filter(o=>o.device===stationKey&&o.kind==='device').length,1);
+ assert(site.focusDevice(stationKey));await $('sitePalette').children.find(x=>x.tag==='button').onclick();assert.equal(writes,priorStationWrites+1);
+ console.log('YANDEX STATION MAP PASS: exact source, explicit add, no duplicates, same server plan');
  console.log('CAMERA ROTATION PASS: direct handle, 360° wrap, reload, cancel, clean/draft save, conflict, viewer/writable controls and no duplicate');
  console.log('PLAN CONFLICT PASS: independent merge, busy message/manual retry, same marker conflict, bounded second race, preserve multi-edit draft');
 

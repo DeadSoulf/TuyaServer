@@ -5,7 +5,7 @@ assert(start>=0&&end>start);
 const ctx=vm.createContext({el:(tag,text,cls)=>({tag,text,cls,children:[],append(...a){this.children.push(...a)}})});
 vm.runInContext(html.slice(start,end),ctx);
 const assets=vm.runInContext('devicePictures',ctx);
-const names=['breaker','camera','climate','door','garage','gateway','generic','meter','scene2','scene3','smoke','switch','threephase','wall_switch','water'];
+const names=['breaker','camera','climate','door','garage','gateway','generic','meter','scene2','scene3','smoke','station','switch','threephase','wall_switch','water'];
 assert.deepEqual(Object.keys(assets).sort(),names);
 for(const key of names){
  const bytes=Buffer.from(assets[key],'base64'),file=path.join(root,'android/res/drawable-nodpi/device_'+key+'.webp');
@@ -26,11 +26,11 @@ for(const [device,expected] of [
  [{kind:'contact'},'door'],[{kind:'climate'},'climate'],
  [{type:'esphome',raw:{entities:[{class:'temperature'}]}},'climate'],
  [{kind:'relay',model:'Switch of scene-2Key'},'scene2'],[{kind:'relay',model:'Switch of scene 3key'},'scene3'],[{kind:'unknown',model:'Temperature and humidity sensor'},'climate'],[{kind:'unknown',model:'TO-Q-SYS-JWT'},'meter'],[{kind:'unknown',model:'TO-Q-SY1-JWT'},'breaker'],
- [{kind:'unknown'},'generic'],[{kind:'smart_speaker'},'generic']
+ [{kind:'unknown'},'generic'],[{kind:'smart_speaker'},'station']
 ]){
  assert.equal(ctx.artworkType(device),expected);
  assert.equal(ctx.artworkImage(device).src,'data:image/webp;base64,'+assets[expected]);
 }
 assert(html.includes("g.append(node('image',{x:o.x-11"));
 assert(html.includes("b.append(artworkImage(d),el('span',label))"));
-console.log('DEVICE ARTWORK PASS: 15 matching transparent WebP assets, type selection, local URLs and map/card wiring');
+console.log('DEVICE ARTWORK PASS: 16 matching transparent WebP assets, type selection, local URLs and map/card wiring');
