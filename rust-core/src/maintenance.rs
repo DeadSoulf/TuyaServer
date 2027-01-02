@@ -43,7 +43,7 @@ pub fn backup(source:&Path,dest:&Path)->Result<Value>{
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct Manifest{version:String,sha256:String,bytes:u64,schema_min:i64,schema_max:i64,architecture:String}
-fn safe_read(p:&Path,max:u64)->Result<Vec<u8>>{
+pub(crate) fn safe_read(p:&Path,max:u64)->Result<Vec<u8>>{
     let f=File::from(rustix::fs::open(p,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW|rustix::fs::OFlags::NONBLOCK|rustix::fs::OFlags::CLOEXEC,rustix::fs::Mode::empty())?);
     let m=f.metadata()?;if !m.is_file()||m.len()>max{bail!("invalid file")}
     let mut bytes=Vec::new();f.take(max+1).read_to_end(&mut bytes)?;
@@ -110,19 +110,24 @@ pub struct WebRelease{
 impl WebRelease{
     pub fn token(&self)->String{format!("{} {} {}\n",self.version,self.commit,self.sha256)}
 }
-pub fn web_release(dir:&Path,key:&Path,verify_bytes:bool)->Result<WebRelease>{
-    let raw=safe_read(&dir.join("ready.json"),4096)?;
-    let signature=safe_read(&dir.join("ready.sig"),64)?;
+pub(crate) fn verify_web_manifest(raw:&[u8],signature:&[u8],key:&Path)->Result<WebRelease>{
+    if raw.len()>4096{bail!("manifest too large")}
     let public=safe_read(key,32)?;
     if public.len()!=32||signature.len()!=64{bail!("invalid signature")}
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,&public).verify(&raw,&signature).map_err(|_|anyhow::anyhow!("signature rejected"))?;
-    let m:WebRelease=serde_json::from_slice(&raw)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,&public).verify(raw,signature).map_err(|_|anyhow::anyhow!("signature rejected"))?;
+    let m:WebRelease=serde_json::from_slice(raw)?;
     if !m.version.bytes().all(|b|b.is_ascii_digit()||b==b'.')||
         version(&m.version).is_none_or(|v|v<=version(env!("CARGO_PKG_VERSION")).unwrap())||
         m.commit.len()!=40||!m.commit.bytes().all(|b|b.is_ascii_hexdigit())||
         m.architecture!=std::env::consts::ARCH||m.schema!=crate::storage::SCHEMA_VERSION||
         m.bytes==0||m.bytes>128*1024*1024||m.sha256.len()!=64||
         !m.sha256.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){bail!("incompatible staged update")}
+    Ok(m)
+}
+pub fn web_release(dir:&Path,key:&Path,verify_bytes:bool)->Result<WebRelease>{
+    let raw=safe_read(&dir.join("ready.json"),4096)?;
+    let signature=safe_read(&dir.join("ready.sig"),64)?;
+    let m=verify_web_manifest(&raw,&signature,key)?;
     let meta=std::fs::symlink_metadata(dir.join("package.tar.gz"))?;
     if !meta.is_file()||meta.len()!=m.bytes{bail!("invalid staged archive")}
     if verify_bytes{

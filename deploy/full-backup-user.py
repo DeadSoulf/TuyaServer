@@ -408,6 +408,11 @@ def capture(parent):
             check_edge(root)
         for f in ("github-trusted.key", "trusted.key", "web-update-user.sh", "github-update-fetch.py"):
             copy_file(UPDATE / f, root / "update" / f)
+        marker=UPDATE/"on-demand.enabled"
+        if marker.exists() or marker.is_symlink():
+            if marker.is_symlink() or private_read(marker,8)!=b"1\n":
+                raise ValueError("Invalid on-demand update marker")
+            copy_file(marker,root/"update"/marker.name)
         automation = HOME / ".local/share/tuyaserver-backup-tools"
         if automation.exists() or automation.is_symlink():
             private_dir(automation)

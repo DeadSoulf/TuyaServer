@@ -1,5 +1,5 @@
 [Unit]
-Description=Check and stage signed TuyaServer GitHub release (no installation)
+Description=Check signed HomeAiServer release metadata (no automatic installation)
 After=network-online.target
 Wants=network-online.target
 

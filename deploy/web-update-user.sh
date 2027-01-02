@@ -19,6 +19,7 @@ exec 9>"$root/web-update.lock";flock -n 9 || exit 1
 work=$(mktemp -d "$root/.web-update.XXXXXXXX")
 old=$("$bin" --version)
 switching=0
+downloading=0
 success=0
 noise_installed=0
 noise_active=0
@@ -85,6 +86,8 @@ finish(){
    if ! rollback;then
     [[ $(cat "$base/status") == failed_service_not_stopped ]] || status failed_service_unhealthy
    fi
+  elif ((downloading));then
+   status failed_download_retry
   else
    status failed_verification_manual_restart_required
   fi
@@ -94,10 +97,18 @@ finish(){
 }
 trap finish EXIT
 trap 'exit 130' HUP INT TERM
+if [[ -f $base/on-demand.enabled && ! -L $base/on-demand.enabled && $(cat "$base/on-demand.enabled") == 1 ]];then
+ downloading=1
+ status downloading
+ [[ $(stat -c %s "$request") -le 256 ]]
+ timeout 120 /usr/bin/python3 "$base/github-update-fetch.py" user download "$work" "$(cat "$request")"
+ downloading=0
+else
+ for f in ready.json ready.sig package.tar.gz;do [[ -f $base/stage/$f && ! -L $base/stage/$f ]];done
+ [[ $(stat -c %s "$base/stage/package.tar.gz") -le 134217728 ]]
+ install -m600 "$base/stage/ready.json" "$base/stage/ready.sig" "$base/stage/package.tar.gz" "$work/"
+fi
 status checking
-for f in ready.json ready.sig package.tar.gz;do [[ -f $base/stage/$f && ! -L $base/stage/$f ]];done
-[[ $(stat -c %s "$base/stage/package.tar.gz") -le 134217728 ]]
-install -m600 "$base/stage/ready.json" "$base/stage/ready.sig" "$base/stage/package.tar.gz" "$work/"
 token=$("$bin" verify-web-release "$work" "$base/trusted.key")
 [[ $(stat -c %s "$request") -le 256 && $(cat "$request") == "$token" ]]
 status verified

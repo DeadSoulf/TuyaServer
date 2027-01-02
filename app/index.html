@@ -3367,13 +3367,13 @@ async function refreshSettingsPage(){void refreshEdgeNodes();const jobs=[uiSetti
 async function uiSettings(){const box=$('uiSettingsSummary');box.replaceChildren();const d=await api('health');uiTile(box,'Версия',d.version);uiTile(box,'Сервер',d.status==='ok'?'Отвечает':d.status);uiTile(box,'Wi-Fi реле',d.control_enabled?'Разрешено по списку':'Заблокировано');uiTile(box,'Zigbee реле',d.zigbee_control_enabled?'Разрешено по списку':'Заблокировано')}
 let githubNoticeBusy=false,uiReleaseInfo=null,uiOfferedVersion='',uiOfferCandidate=null,uiReloadAfterUpdate=false;
 function updateOffer(m){
- const d=$('updateDialog');if(d.open||uiUpdateTarget)return;uiOfferCandidate=m;uiReloadAfterUpdate=false;
+ const d=$('updateDialog');if(uiUpdateTarget||(d.open&&uiOfferCandidate?.sha256===m.sha256))return;uiOfferCandidate=m;uiReloadAfterUpdate=false;
  $('updateDialogTitle').textContent='Доступно обновление';$('updateDialogVersion').textContent='HomeAiServer v'+m.version;
  const info=uiReleaseInfo?.latest_version===m.version?uiReleaseInfo:null;
  $('updateNotes').textContent=info?.notes?.trim()||'Новая стабильная версия HomeAiServer.';
  $('updateSize').textContent=Number.isFinite(m.bytes)?'Размер: '+(m.bytes/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ':'';
  $('updateNotesBox').hidden=false;$('uiUpdateProgress').hidden=true;$('updateDialogInstall').hidden=false;$('updateDialogInstall').disabled=false;
- $('updateDialogLater').hidden=false;$('updateDialogLater').textContent='Позже';d.showModal();
+ $('updateDialogLater').hidden=false;$('updateDialogLater').textContent='Позже';if(!d.open)d.showModal();
 }
 async function refreshGithubNotice(){
  const notice=$('githubUpdateNotice'),who=activeUser;if(!who?.owner||$('panel').hidden){notice.hidden=true;return}
@@ -3382,8 +3382,8 @@ async function refreshGithubNotice(){
   const st=await api('updates/staged');if(who!==activeUser)return;
   if(st.pending){uiStartUpdatePoll();return}
   if(st.candidate){uiStaged=st.candidate;notice.hidden=false;$('githubUpdateNoticeText').textContent='Доступно обновление v'+st.candidate.version;
-   if(uiOfferedVersion!==st.candidate.version&&!document.hidden){try{uiReleaseInfo=await api('updates/check')}catch{}if(who!==activeUser)return;uiOfferedVersion=st.candidate.version;updateOffer(st.candidate)}return}
-  const d=await api('updates/check');if(who!==activeUser)return;uiReleaseInfo=d;notice.hidden=!d.newer;
+   if((uiOfferedVersion!==st.candidate.version||($('updateDialog').open&&uiOfferCandidate?.sha256!==st.candidate.sha256))&&!document.hidden){try{uiReleaseInfo=await api('updates/check')}catch{}if(who!==activeUser)return;uiOfferedVersion=st.candidate.version;updateOffer(st.candidate)}return}
+  if(st.on_demand){uiStaged=null;notice.hidden=true;return}const d=await api('updates/check');if(who!==activeUser)return;uiReleaseInfo=d;notice.hidden=!d.newer;
   $('githubUpdateNoticeText').textContent=d.newer?'Доступна новая версия v'+d.latest_version+' · '+(d.package_available?'Подготовка обновления':'Пакет пока недоступен'):'';
  }catch(e){if(who===activeUser)notice.hidden=true}finally{githubNoticeBusy=false}
 }
@@ -3393,8 +3393,8 @@ $('updateDialog').addEventListener('cancel',e=>{if(uiUpdateTarget)e.preventDefau
 setInterval(()=>{if(!document.hidden)refreshGithubNotice().catch(()=>{})},60000);
 let uiUpdateBusy=false,uiStaged=null;
 let uiUpdatePoll=null,uiUpdateReading=false,uiUpdateTarget=null,uiUpdateStarted=0;
-const uiUpdateSteps={queued:[0,'Запрос принят. Ожидание службы обновления.'],checking:[1,'Проверка подписи и контрольной суммы'],verified:[2,'Пакет проверен. Проверка совместимости'],backup:[3,'Создание резервной копии'],switching:[4,'Замена файлов и переключение версии'],restarting:[5,'Перезапуск сервера'],healthcheck:[5,'Проверка работоспособности новой версии'],rollback:[null,'Возврат к предыдущей версии'],installed:[6,'Обновление установлено'],failed_previous_restored:[null,'Ошибка установки. Предыдущая версия восстановлена'],failed_service_unhealthy:[null,'Ошибка: служба не прошла проверку'],failed_service_not_stopped:[null,'Не удалось остановить службу'],failed_verification_manual_restart_required:[null,'Пакет не прошёл проверку. Требуется ручной перезапуск'],unknown:[null,'Статус службы обновления пока неизвестен']};
-function uiRenderUpdate(stage,detail=''){const box=$('uiUpdateProgress'),bar=$('uiUpdateBar'),step=$('uiUpdateStep');box.hidden=false;const item=uiUpdateSteps[stage]||uiUpdateSteps.unknown;const done=stage==='installed',failed=stage.startsWith('failed_');step.textContent=done?'Обновление установлено':failed?(stage==='failed_previous_restored'?'Предыдущая версия восстановлена':'Не удалось обновить сервер'):stage==='rollback'?'Восстановление предыдущей версии…':stage==='unknown'?'Восстановление соединения…':'Установка обновления…';if(item[0]===null)bar.removeAttribute('value');else bar.value=item[0];$('uiUpdateHint').textContent=done?'Сервер работает на новой версии.':failed?'Подробности доступны в настройках.':'Настройки и данные сохраняются.';$('uiTechnicalInfo').textContent=item[1]+(detail?' · '+detail:'');$('updateDialogTitle').textContent=done?'Обновление завершено':failed?'Ошибка обновления':'Установка обновления';$('updateNotesBox').hidden=true;$('updateDialogInstall').hidden=true;$('updateDialogLater').hidden=!done&&!failed;$('updateDialogLater').textContent='Закрыть';if(!$('updateDialog').open&&(uiUpdateTarget||(!done&&!failed&&stage!=='unknown'))) $('updateDialog').showModal()}
+const uiUpdateSteps={downloading:[null,'Скачивание выбранного подписанного релиза'],failed_download_retry:[null,'Скачивание или проверка не удалась. Рабочая версия не изменена.'],queued:[0,'Запрос принят. Ожидание службы обновления.'],checking:[1,'Проверка подписи и контрольной суммы'],verified:[2,'Пакет проверен. Проверка совместимости'],backup:[3,'Создание резервной копии'],switching:[4,'Замена файлов и переключение версии'],restarting:[5,'Перезапуск сервера'],healthcheck:[5,'Проверка работоспособности новой версии'],rollback:[null,'Возврат к предыдущей версии'],installed:[6,'Обновление установлено'],failed_previous_restored:[null,'Ошибка установки. Предыдущая версия восстановлена'],failed_service_unhealthy:[null,'Ошибка: служба не прошла проверку'],failed_service_not_stopped:[null,'Не удалось остановить службу'],failed_verification_manual_restart_required:[null,'Пакет не прошёл проверку. Требуется ручной перезапуск'],unknown:[null,'Статус службы обновления пока неизвестен']};
+function uiRenderUpdate(stage,detail=''){const box=$('uiUpdateProgress'),bar=$('uiUpdateBar'),step=$('uiUpdateStep');box.hidden=false;const item=uiUpdateSteps[stage]||uiUpdateSteps.unknown;const done=stage==='installed',failed=stage.startsWith('failed_');step.textContent=done?'Обновление установлено':failed?(stage==='failed_previous_restored'?'Предыдущая версия восстановлена':'Не удалось обновить сервер'):stage==='rollback'?'Восстановление предыдущей версии…':stage==='downloading'?'Скачивание обновления…':stage==='unknown'?'Восстановление соединения…':'Установка обновления…';if(item[0]===null)bar.removeAttribute('value');else bar.value=item[0];$('uiUpdateHint').textContent=done?'Сервер работает на новой версии.':stage==='failed_download_retry'?'Рабочая версия сохранена. Можно повторить скачивание вручную.':failed?'Подробности доступны в настройках.':'Настройки и данные сохраняются.';$('uiTechnicalInfo').textContent=item[1]+(detail?' · '+detail:'');$('updateDialogTitle').textContent=done?'Обновление завершено':failed?'Ошибка обновления':'Установка обновления';$('updateNotesBox').hidden=true;$('updateDialogInstall').hidden=true;$('updateDialogLater').hidden=!done&&!failed;$('updateDialogLater').textContent='Закрыть';if(!$('updateDialog').open&&(uiUpdateTarget||(!done&&!failed&&stage!=='unknown'))) $('updateDialog').showModal()}
 function uiStopUpdatePoll(){if(uiUpdatePoll!==null)clearInterval(uiUpdatePoll);uiUpdatePoll=null}
 function uiStartUpdatePoll(){if(uiUpdatePoll===null)uiUpdatePoll=setInterval(()=>uiCheckStaged(true),2000)}
 async function uiCheckStaged(poll=false){
@@ -3413,17 +3413,18 @@ async function uiCheckStaged(poll=false){
   uiStaged=s.candidate;
   const p=s.progress||{},stage=p.stage||'unknown';
   let currentStage=stage;
+  if(!s.pending&&!uiUpdateTarget&&s.on_demand&&s.candidate&&stage==='installed')currentStage='ready';
   if(s.pending&&(stage==='ready'||stage==='unknown'||stage==='installed'||stage.startsWith('failed_')))currentStage='queued';
   if(!s.pending&&stage==='installed'&&p.version!==s.installed_version)currentStage='unknown';
   if(uiUpdateTarget&&stage==='installed'&&p.version!==uiUpdateTarget)currentStage='unknown';
-  $('uiLocalUpdateInfo').textContent=uiStaged?'Доступна версия '+uiStaged.version:'Нет готового обновления.';$('uiServerVersion').textContent='v'+s.installed_version;
+  $('uiLocalUpdateInfo').textContent=uiStaged?'Доступна версия '+uiStaged.version+(s.on_demand?' · скачивание после нажатия':''):s.check_error||'Нет готового обновления.';$('uiServerVersion').textContent='v'+s.installed_version;
   if(currentStage!=='ready'&&(currentStage!=='unknown'||s.pending||uiUpdateTarget))uiRenderUpdate(currentStage,currentStage==='installed'?'v'+p.version+(typeof p.commit==='string'&&/^[0-9a-f]{40}$/i.test(p.commit)?' · '+p.commit.slice(0,12):''):'');
   else $('uiUpdateProgress').hidden=true;
   const finished=!s.pending&&(currentStage==='installed'||currentStage.startsWith('failed_'));
   if(finished){const wasTarget=uiUpdateTarget;if(wasTarget&&currentStage==='installed')uiReloadAfterUpdate=true;uiUpdateTarget=null;uiStopUpdatePoll();try{sessionStorage.removeItem('tuya-update-target')}catch{}if(!wasTarget&&!s.pending&&!$('updateDialog').open)$('uiUpdateProgress').hidden=true;if(currentStage==='installed'){$('uiUpdateHint').textContent='Текущая версия подтверждена сервером.';$('uiServerVersion').textContent='v'+s.installed_version;}}
   else if(s.pending||uiUpdateTarget){uiStartUpdatePoll();if(uiUpdateStarted&&Date.now()-uiUpdateStarted>300000){uiStopUpdatePoll();$('uiUpdateHint').textContent='Результат пока не подтверждён. Проверьте состояние сервера.';$('updateDialogLater').hidden=false;uiUpdateTarget=null;}}
   else uiStopUpdatePoll();
-  button.disabled=!uiStaged||s.pending||!!uiUpdateTarget||currentStage.startsWith('failed_')||['checking','verified','backup','switching','restarting','healthcheck','rollback'].includes(currentStage);
+  button.disabled=!uiStaged||s.pending||!!uiUpdateTarget||(currentStage.startsWith('failed_')&&currentStage!=='failed_download_retry')||['downloading','checking','verified','backup','switching','restarting','healthcheck','rollback'].includes(currentStage);
  }catch(e){box.hidden=false;if(poll||uiUpdateTarget){uiRenderUpdate('unknown');$('uiUpdateHint').textContent='Сервер временно недоступен или занят. Ожидаем ответа, установка не повторяется.';if(uiUpdateStarted&&Date.now()-uiUpdateStarted>300000){uiStopUpdatePoll();$('uiUpdateHint').textContent='Результат не подтверждён. Проверьте службу обновления.'}}else $('uiLocalUpdateInfo').textContent=e.message}
  finally{uiUpdateReading=false}
 }

@@ -272,10 +272,134 @@ def stage(mode, fetch=download):
             return 'ready ' + m['version']
 
 
+def configuration(mode):
+    uid = os.geteuid()
+    if mode == 'system' and uid == 0:
+        base = pathlib.Path('/etc/tuyaserver/web-update-test')
+        binary = pathlib.Path('/opt/tuyaserver/current/tuyaserver-core')
+        request = pathlib.Path('/var/lib/tuyaserver/data/web-update.request')
+        lock = base/'worker.lock'
+        gid = grp.getgrnam('tuyaserver').gr_gid
+    elif mode == 'user' and uid != 0:
+        home = pathlib.Path.home()
+        base = home/'.local/share/tuyaserver-web-update'
+        root = home/'.local/share/tuyaserver-rust-production'
+        binary = root/'tuyaserver-core'
+        request = home/'tuyaserver/data/web-update.request'
+        lock = root/'web-update.lock'
+        gid = os.getegid()
+    else:
+        raise ValueError('invalid deployment mode')
+    st = base.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or st.st_mode & 0o022:
+        raise ValueError('unsafe update directory')
+    return base, binary, request, lock, gid
+
+
+def latest_release(rows, current, arch):
+    if not isinstance(rows, list):
+        raise ValueError('invalid release list')
+    stable = [r for r in rows if isinstance(r, dict) and r.get('draft') is False
+              and r.get('prerelease') is False and isinstance(r.get('tag_name'),str)
+              and r['tag_name'].startswith('v') and VERSION.fullmatch(r['tag_name'][1:])]
+    for row in sorted(stable,key=lambda r:version(r['tag_name'][1:]),reverse=True):
+        try:
+            result=choose_release(row,current,arch)
+        except (ValueError,KeyError,TypeError,AttributeError):
+            continue  # published release without all compatible assets
+        if result:return result
+        if version(row['tag_name'][1:])<=version(current):break
+    return None
+
+
+def read_manifest(fetch, work, public, current, arch, tag, name):
+    # Fixed repository ID is used for discovery; only known GitHub HTTPS hosts
+    # and a version-validated release tag are allowed for downloads.
+    url = 'https://github.com/' + REPO + '/releases/download/' + tag + '/'
+    fetch(url+name+'.manifest.json',work/'ready.json',4096)
+    fetch(url+name+'.manifest.sig',work/'ready.sig',64)
+    return verify_manifest(work,public,current,arch,tag), url
+
+
+def discover(mode, fetch=download):
+    """A minute check transfers metadata and signature ONLY; never the archive."""
+    base,binary,request,lock,gid = configuration(mode)
+    uid=os.geteuid()
+    public=base/'github-trusted.key'
+    if not public.exists():return 'trust_not_configured'
+    safe_public(public,uid)
+    if os.path.lexists(request):return 'request_pending'
+    current=subprocess.check_output([str(binary),'--version'],text=True,timeout=5).strip()
+    arch=os.uname().machine
+    if arch not in ('x86_64','aarch64'):raise ValueError('unsupported architecture')
+    with tempfile.TemporaryDirectory(prefix='.github-offer.',dir=base) as tmp:
+        work=pathlib.Path(tmp)
+        fetch(API,work/'release.json',2*1024*1024)
+        rows=json.loads((work/'release.json').read_bytes())
+        candidate=latest_release(rows,current,arch)
+        # No unverified information becomes an installable offer.
+        manifest=None; signature=None; notes=''
+        if candidate:
+            tag,name=candidate
+            m,_=read_manifest(fetch,work,public,current,arch,tag,name)
+            manifest=(work/'ready.json').read_bytes().decode('utf-8')
+            signature=(work/'ready.sig').read_bytes().hex()
+            row=next(r for r in rows if r.get('tag_name')==tag)
+            body=row.get('body')
+            notes=''.join(c for c in body if c=='\n' or c.isprintable())[:4000] if isinstance(body,str) else ''
+        fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+        with os.fdopen(fd,'rb+') as lk:
+            try:fcntl.flock(lk,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return 'worker_busy'
+            if os.path.lexists(request):return 'request_pending'
+            if subprocess.check_output([str(binary),'--version'],text=True,timeout=5).strip()!=current:return 'deployment_changed'
+            offer=work/'offer.json'
+            offer.write_text(json.dumps({'checked_at':int(time.time()),'manifest':manifest,'signature':signature,'notes':notes},ensure_ascii=False),encoding='utf-8')
+            os.chown(offer,uid,gid);os.chmod(offer,0o640 if mode=='system' else 0o600)
+            os.replace(offer,base/'offer.json')
+        return 'available '+m['version'] if candidate else 'up_to_date'
+
+
+def download_confirmed(mode, target, token, fetch=download):
+    """Called under the install worker lock after exact owner confirmation."""
+    base,binary,request,_,_=configuration(mode)
+    public=base/'github-trusted.key'
+    safe_public(public,os.geteuid())
+    fields=token.split()
+    if len(fields)!=3 or not VERSION.fullmatch(fields[0]) or not HEX40.fullmatch(fields[1]) or not HEX64.fullmatch(fields[2]):
+        raise ValueError('invalid confirmed token')
+    current=subprocess.check_output([str(binary),'--version'],text=True,timeout=5).strip()
+    arch=os.uname().machine
+    if arch not in ('x86_64','aarch64'):raise ValueError('unsupported architecture')
+    target=pathlib.Path(target)
+    st=target.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode & 0o077:
+        raise ValueError('unsafe download destination')
+    tag='v'+fields[0]; name='tuyaserver-linux-'+arch+'.tar.gz'
+    m,url=read_manifest(fetch,target,public,current,arch,tag,name)
+    if [m['version'],m['commit'],m['sha256']]!=fields:
+        raise ValueError('confirmed release changed')
+    if fetch(url+name,target/'package.tar.gz',m['bytes'])!=m['bytes']:
+        raise ValueError('wrong archive size')
+    if subprocess.check_output([str(binary),'verify-web-release',str(target),str(public)],text=True,timeout=20).split()!=fields:
+        raise ValueError('archive digest/signature rejected')
+    return 'downloaded '+m['version']
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     try:
-        print(stage(sys.argv[1]))
+        mode=sys.argv[1]
+        if len(sys.argv)==5 and sys.argv[2]=='download':
+            print(download_confirmed(mode,sys.argv[3],sys.argv[4]))
+        elif len(sys.argv)==2:
+            base,*_=configuration(mode)
+            marker=base/'on-demand.enabled'
+            if os.path.lexists(marker):
+                if marker.is_symlink() or not marker.is_file() or marker.read_bytes()!=b'1\n':raise ValueError('invalid on-demand marker')
+                print(discover(mode))
+            else:print(stage(mode))
+        else:raise ValueError('invalid update action')
     except Exception as exc:
         # Avoid leaking signed redirect URLs, headers or host paths.
         print('GitHub update check failed: ' + type(exc).__name__, file=sys.stderr)

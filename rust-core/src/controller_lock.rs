@@ -51,6 +51,8 @@ impl Controller{
     }
     pub(crate) fn freeze(&self, _guard:&CommandGuard<'_>){self.frozen.store(true,Ordering::Release)}
     pub(crate) fn unfreeze(&self, _guard:&CommandGuard<'_>){self.frozen.store(false,Ordering::Release)}
+    // Only the owner-confirmed update watcher calls this after a confirmed pre-install failure.
+    pub(crate) fn thaw_failed_download(&self){self.frozen.store(false,Ordering::Release)}
     pub(crate) fn command(&self,limit:Duration)->Option<CommandGuard<'_>>{
         if self.frozen.load(Ordering::Acquire){return None}
         if self.reserved.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return None}
@@ -87,6 +89,11 @@ impl Controller{
         let c=Controller::default();
         let g=c.command(Duration::ZERO).unwrap();c.freeze(&g);drop(g);
         assert!(c.try_lock().is_err());assert!(c.command(Duration::ZERO).is_none());
+    }
+    #[test]fn failed_download_releases_its_freeze(){
+        let c=Controller::default();let g=c.command(Duration::ZERO).unwrap();
+        c.freeze(&g);drop(g);assert!(c.command(Duration::ZERO).is_none());
+        c.thaw_failed_download();assert!(c.command(Duration::ZERO).is_some());
     }
     #[test]fn camera_metadata_waits_for_poll_and_releases_reservation(){
         let c=Controller::default();let poll=c.try_lock().unwrap();

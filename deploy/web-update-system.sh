@@ -60,7 +60,21 @@ finally:os.close(fd)
 PY
 ) || reject
 [[ $(readlink "$root/current") == "$old" ]] || reject
-expected=$(runuser -u tuyaserver -- "$bin" verify-web-release "$base/stage" "$base/trusted.key") || reject
+source="$base/stage"
+download_dir=
+if [[ -f $base/on-demand.enabled && ! -L $base/on-demand.enabled && $(cat "$base/on-demand.enabled") == 1 ]];then
+ status downloading
+ download_dir=$(mktemp -d "$base/.confirmed.XXXXXXXX")
+ trap 'rm -rf -- "$download_dir"' EXIT
+ if ! timeout 120 /usr/bin/python3 "$base/github-update-fetch.py" system download "$download_dir" "$token";then
+  status failed_download_retry; discard || true; exit 1
+ fi
+ source=$download_dir
+ status checking
+ expected=$("$bin" verify-web-release "$source" "$base/trusted.key") || reject
+else
+ expected=$(runuser -u tuyaserver -- "$bin" verify-web-release "$base/stage" "$base/trusted.key") || reject
+fi
 [[ $token == "$expected" ]] || reject
 read -r next_version commit digest <<<"$expected"
 [[ $next_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $commit =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || reject
@@ -88,13 +102,14 @@ finish(){
  fi
  discard || true
  rm -rf -- "$work"
+ [[ -z $download_dir ]] || rm -rf -- "$download_dir"
  exit "$code"
 }
 trap finish EXIT
 trap 'exit 130' HUP INT TERM
 # Root owns the directory and files. The service cannot change them.
 # Validate archive types before extraction even after signature verification.
-python3 - "$base/stage/package.tar.gz" <<'PY'
+python3 - "$source/package.tar.gz" <<'PY'
 import tarfile,sys
 expected={'ARCH','VERSION','index.html','tuyaserver','tuyaserver-core','tuyaserver-maintenance','tuyaserver.service'}
 with tarfile.open(sys.argv[1],'r:gz') as t:
@@ -105,7 +120,7 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
  assert sum(x.size for x in m)<=150*1024*1024
 PY
 mkdir "$work/payload"
-tar -xzf "$base/stage/package.tar.gz" -C "$work/payload" --no-same-owner --no-same-permissions
+tar -xzf "$source/package.tar.gz" -C "$work/payload" --no-same-owner --no-same-permissions
 p=$work/payload
 [[ $(cat "$p/VERSION") == "$next_version" && $(cat "$p/ARCH") == "$(uname -m)" ]]
 cmp -s "$p/tuyaserver.service" /etc/systemd/system/tuyaserver.service

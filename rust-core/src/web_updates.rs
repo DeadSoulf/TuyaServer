@@ -42,7 +42,41 @@ fn fetch()->Checked{
     let rows:Vec<Release>=serde_json::from_slice(&bytes).map_err(|_|"Некорректный ответ GitHub")?;
     describe(&rows,env!("CARGO_PKG_VERSION"),std::env::consts::ARCH)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer { checked_at:u64,manifest:Option<String>,signature:Option<String>,notes:String }
+fn update_base()->Option<std::path::PathBuf>{
+    Some(std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_STAGE")?).parent()?.to_path_buf())
+}
+fn on_demand()->bool{
+    update_base().is_some_and(|base|crate::maintenance::safe_read(&base.join("on-demand.enabled"),8).is_ok_and(|b|b==b"1\n"))
+}
+fn offered()->std::result::Result<(Option<crate::maintenance::WebRelease>,String), &'static str>{
+    let base=update_base().ok_or("Обновитель не настроен")?;
+    let raw=crate::maintenance::safe_read(&base.join("offer.json"),65536).map_err(|_|"Ожидается проверка обновлений сервером")?;
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Некорректное время")?.as_secs();
+    parse_offer(&raw,&base.join("github-trusted.key"),now)
+}
+fn parse_offer(raw:&[u8],key:&std::path::Path,now:u64)->std::result::Result<(Option<crate::maintenance::WebRelease>,String), &'static str>{
+    let offer:Offer=serde_json::from_slice(raw).map_err(|_|"Некорректный ответ обновителя")?;
+    if offer.checked_at>now.saturating_add(10)||now.saturating_sub(offer.checked_at)>180{return Err("Проверка GitHub устарела. Ожидается повторная проверка сервером")}
+    let m=match (offer.manifest,offer.signature){
+        (None,None)=>None,
+        (Some(raw),Some(sig))=>{
+            if sig.len()!=128{return Err("Некорректная подпись релиза")}
+            let signature=hex::decode(sig).map_err(|_|"Некорректная подпись релиза")?;
+            Some(crate::maintenance::verify_web_manifest(raw.as_bytes(),&signature,key).map_err(|_|"Подпись или версия релиза не подтверждена")?)
+        },
+        _=>return Err("Некорректный ответ обновителя")
+    };
+    Ok((m,offer.notes.chars().filter(|c|!c.is_control()||*c=='\n').take(4000).collect()))
+}
+fn local_check()->Checked{
+    let (m,notes)=offered()?;
+    Ok(json!({"status":"ok","installed_version":env!("CARGO_PKG_VERSION"),"latest_version":m.as_ref().map(|x|&x.version),"newer":m.is_some(),"package_available":m.is_some(),"install_available":m.is_some(),"architecture":std::env::consts::ARCH,"package_bytes":m.as_ref().map(|x|x.bytes),"notes":notes,"on_demand":true}))
+}
 fn cached()->std::result::Result<Value,ApiError>{
+    if on_demand(){return local_check().map_err(|m|ApiError(StatusCode::BAD_GATEWAY,m))}
     let mut cache=CACHE.try_lock().map_err(|_|ApiError(StatusCode::CONFLICT,"Проверка GitHub уже выполняется"))?;
     let result=match cache.as_ref(){
         Some((when,result)) if when.elapsed()<Duration::from_secs(60)=>result.clone(),
@@ -89,6 +123,7 @@ pub(super) async fn check(State(app):State<Shared>,h:HeaderMap)->ApiResult{
 
 fn staged(app:&App,verify:bool)->Option<crate::maintenance::WebRelease>{
     if !app.production||!app.admin_write||app.write_serial.is_none(){return None}
+    if on_demand(){return offered().ok()?.0}
     let dir=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_STAGE")?);
     let key=std::path::PathBuf::from(std::env::var_os("TUYA_WEB_UPDATE_KEY")?);
     crate::maintenance::web_release_trusted(&dir,&key,verify).ok()
@@ -98,7 +133,7 @@ fn status_value(raw:&str)->Value{
     let mut fields=raw.split_whitespace();
     let stage=fields.next().unwrap_or("");
     match stage{
-        "ready"|"checking"|"verified"|"backup"|"switching"|"restarting"|"healthcheck"|"rollback"|"failed_previous_restored"|"failed_service_unhealthy"|"failed_service_not_stopped"|"failed_verification_manual_restart_required"=>{
+        "ready"|"downloading"|"failed_download_retry"|"checking"|"verified"|"backup"|"switching"|"restarting"|"healthcheck"|"rollback"|"failed_previous_restored"|"failed_service_unhealthy"|"failed_service_not_stopped"|"failed_verification_manual_restart_required"=>{
             if fields.next().is_none(){json!({"stage":stage})}else{json!({"stage":"unknown"})}
         },
         "installed"=>{
@@ -129,10 +164,12 @@ pub(super) async fn staged_status(State(app):State<Shared>,h:HeaderMap)->ApiResu
     work(app,move|app,db|{
         let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
         if !user.owner{return Err(denied())}
-        let result=staged(app,false);
-        let source=if result.is_some() && std::env::var_os("TUYA_WEB_UPDATE_STAGE").zip(std::env::var_os("TUYA_WEB_UPDATE_KEY")).is_some_and(|(d,k)|crate::maintenance::web_release(std::path::Path::new(&d),&std::path::Path::new(&k).with_file_name("github-trusted.key"),false).is_ok()){"github"}else{"local_test"};
+        let demand=on_demand();
+        let checked=if demand{Some(offered())}else{None};
+        let result=if !app.production||!app.admin_write||app.write_serial.is_none(){None}else if let Some(r)=&checked{r.as_ref().ok().and_then(|(m,_)|m.clone())}else{staged(app,false)};
+        let source=if demand{"github_on_demand"}else if result.is_some() && std::env::var_os("TUYA_WEB_UPDATE_STAGE").zip(std::env::var_os("TUYA_WEB_UPDATE_KEY")).is_some_and(|(d,k)|crate::maintenance::web_release(std::path::Path::new(&d),&std::path::Path::new(&k).with_file_name("github-trusted.key"),false).is_ok()){"github"}else{"local_test"};
         let pending=app.db.parent().is_some_and(|p|p.join("web-update.request").exists());
-        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":source,"installed_version":env!("CARGO_PKG_VERSION"),"progress":worker_status()})))
+        Ok(Json(json!({"enabled":std::env::var_os("TUYA_WEB_UPDATE_STAGE").is_some(),"candidate":result,"pending":pending,"source":source,"installed_version":env!("CARGO_PKG_VERSION"),"progress":worker_status(),"on_demand":demand,"check_error":checked.as_ref().and_then(|r|r.as_ref().err())})))
     }).await
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
@@ -141,11 +178,13 @@ pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):
     work(app,move|app,db|{
         let user=principal(app,db.connection(),&h)?.ok_or_else(unauth)?;
         if !user.owner{return Err(denied())}
+        let demand=on_demand();
         let m=staged(app,true).ok_or(ApiError(StatusCode::CONFLICT,"Подписанный пакет отсутствует или не прошёл проверку"))?;
         if b.version!=m.version||b.commit!=m.commit||b.sha256!=m.sha256{return Err(ApiError(StatusCode::CONFLICT,"Пакет изменился; повторите проверку"))}
         let serial=app.write_serial.as_ref().ok_or_else(denied)?;
         let guard=serial.command(Duration::from_secs(8)).ok_or(ApiError(StatusCode::CONFLICT,"Контроллер занят; повторите позже"))?;
         if !principal(app,db.connection(),&h)?.is_some_and(|u|u.owner){return Err(denied())}
+        if demand&&staged(app,false).is_none_or(|fresh|fresh.token()!=m.token()){return Err(ApiError(StatusCode::CONFLICT,"Появился другой релиз; подтвердите его заново"))}
         let path=app.db.parent().ok_or_else(denied)?.join("web-update.request");
         use std::{io::Write,os::unix::fs::OpenOptionsExt};
         let temporary=path.with_extension("request.tmp");
@@ -159,12 +198,43 @@ pub(super) async fn install_staged(State(app):State<Shared>,h:HeaderMap,Json(b):
         let published=std::fs::hard_link(&temporary,&path);
         let _=std::fs::remove_file(&temporary);
         if published.is_err(){serial.unfreeze(&guard);return Err(ApiError(StatusCode::CONFLICT,"Запрос уже существует или недоступен"))}
+        if demand{
+            // Only the request that froze this controller may thaw it on
+            // a terminal pre-install download failure. Other failures retain
+            // the existing fail-closed behaviour.
+            let controller=serial.clone();
+            std::thread::spawn(move||{
+                for _ in 0..150{
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !path.exists(){
+                        if worker_status()["stage"]=="failed_download_retry"{controller.thaw_failed_download();}
+                        break;
+                    }
+                }
+            });
+        }
         Ok(Json(json!({"accepted":true,"version":m.version})))
     }).await
 }
 
 #[cfg(test)]mod progress_tests{
     use super::*;
+    #[test]fn signed_offer_without_archive_and_staleness(){
+        use ring::{signature::{Ed25519KeyPair,KeyPair},rand::SystemRandom};
+        let dir=std::env::temp_dir().join(format!("homeai-offer-{}-{}",std::process::id(),jiff::Timestamp::now().as_nanosecond()));
+        std::fs::create_dir(&dir).unwrap();
+        let key=Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
+        let public=dir.join("github-trusted.key");std::fs::write(&public,key.public_key().as_ref()).unwrap();
+        let raw=json!({"version":"999.0.0","commit":"a".repeat(40),"architecture":std::env::consts::ARCH,"schema":crate::storage::SCHEMA_VERSION,"bytes":123,"sha256":"b".repeat(64)}).to_string();
+        let sig=hex::encode(key.sign(raw.as_bytes()).as_ref());
+        let body=json!({"checked_at":1000,"manifest":raw,"signature":sig,"notes":"Release"});
+        let bytes=serde_json::to_vec(&body).unwrap();
+        assert_eq!(parse_offer(&bytes,&public,1000).unwrap().0.unwrap().version,"999.0.0");
+        assert!(!dir.join("package.tar.gz").exists());
+        assert!(parse_offer(&bytes,&public,1181).is_err());
+        let mut wrong=body;wrong["signature"]=json!("00".repeat(64));assert!(parse_offer(&serde_json::to_vec(&wrong).unwrap(),&public,1000).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn status_is_allowlisted_and_bounded(){
         assert_eq!(status_value("backup\n")["stage"],"backup");
         assert_eq!(status_value("installed 0.99.6 0123456789abcdef0123456789abcdef01234567\n")["version"],"0.99.6");

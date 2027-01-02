@@ -13,7 +13,7 @@ def component(version,core=False):
     return ('#!/bin/bash\ncase "$1" in\n--version) echo '+version+';;\n'+
             ('verify-web-release) cat "$HOME/tuyaserver/data/web-update.request";;\ncheck|check-vault) if [[ $2 == */before-web-update.*/* && ${FAIL_KEEPER:-} == yes ]];then exit 1;fi;;\nbackup) cp "$2" "$3";;\n' if core else '')+
             '*) exit 2;;\nesac\n')
-def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False,keeper_failure=False):
+def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False,keeper_failure=False,download_failure=False,download_ok=False):
     with tempfile.TemporaryDirectory(prefix='tuya-update-fixture-') as t:
         home=pathlib.Path(t); share=home/'.local/share'; root=share/'tuyaserver-rust-production'
         base=share/'tuyaserver-web-update';stage=base/'stage';noise=share/'tuyaserver-noise'
@@ -38,6 +38,15 @@ def test(name,gateway,fail=False,active=True,wrong=False,core_failure=False,keep
         (data/'master.key').write_text('fixture key')
         (data/'web-update.request').write_text('1.1.50 '+'a'*40+' '+'b'*64+'\n')
         for f in ['ready.json','ready.sig']:(stage/f).write_text('fixture')
+        if download_failure or download_ok:
+            (base/'on-demand.enabled').write_text('1\n')
+            (base/'github-update-fetch.py').write_text("raise SystemExit(2)\n" if download_failure else """import pathlib,sys,shutil
+assert sys.argv[1:3]==['user','download']
+dest=pathlib.Path(sys.argv[3])
+for n in ('ready.json','ready.sig','package.tar.gz'):
+ shutil.copyfile(pathlib.Path(__file__).parent/'stage'/n,dest/n)
+""")
+
         files={'ARCH':os.uname().machine,'VERSION':'1.1.50','index.html':'new ui','tuyaserver':'wrapper','tuyaserver-core':component('1.1.50',True),'tuyaserver-maintenance':'maintenance','tuyaserver.service':'unit'}
         if gateway:files['tuyaserver-noise']=component('1.1.51' if wrong else '1.1.50')
         with tarfile.open(stage/'package.tar.gz','w:gz') as tf:
@@ -74,7 +83,7 @@ if [ "$1" = /proc/222/exe ];then printf '%s\n' "$HOME/.local/share/tuyaserver-no
         exe(mock/'ss','#!/bin/sh\nprintf "LISTEN users:((noise,pid=222,fd=3))\\n"\n')
         worker=home/'worker.sh';exe(worker,source)
         r=subprocess.run([str(worker)],env={**os.environ,'HOME':str(home),'FIXTURE_BIN':str(mock),'FAIL_NOISE':'yes' if fail else 'no','FAIL_CORE':'yes' if core_failure else 'no','FAIL_KEEPER':'yes' if keeper_failure else 'no'},capture_output=True,text=True,timeout=15)
-        ok=gateway and not (fail or wrong or core_failure)
+        ok=gateway and not (fail or wrong or core_failure or download_failure)
         assert (r.returncode==0)==ok,(name,r.returncode,r.stdout,r.stderr)
         v=subprocess.check_output([str(root/'tuyaserver-core'),'--version'],text=True).strip()
         n=subprocess.check_output([str(noise/'tuyaserver-noise'),'--version'],text=True).strip()
@@ -86,6 +95,7 @@ if [ "$1" = /proc/222/exe ];then printf '%s\n' "$HOME/.local/share/tuyaserver-no
         assert not (data/'web-update.request').exists()
         status=(base/'status').read_text()
         if ok:assert status.startswith('installed 1.1.50 ')
+        elif download_failure:assert status.strip()=='failed_download_retry' and not (home/'events').exists(),status
         elif fail or core_failure:assert status.strip()=='failed_previous_restored',status
         else:assert status.strip()=='failed_verification_manual_restart_required' and not (home/'events').exists()
         if ok and not keeper_failure:
@@ -106,3 +116,6 @@ test('mismatched gateway version rejected before stopping',True,wrong=True)
 test('disabled Noise remains disabled',True,active=False)
 
 test('unverified rollback retained without undoing healthy update',True,keeper_failure=True)
+
+test('explicit on-demand archive download and upgrade',True,download_ok=True)
+test('download failure leaves both running and permits retry',True,download_failure=True)

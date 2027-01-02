@@ -49,6 +49,7 @@ def catalogue(binary):
         Test("hikvision_api", (py, TESTS+"ptz_api_smoke.py", core, UI, "--hikvision"), 150, True, True),
         Test("device_order", (py, TESTS+"device_order_smoke.py", core, UI), 300, True),
         Test("github_update", (py, TESTS+"github_update_smoke.py", core), 120),
+        Test("github_on_demand", (py, "deploy/test-github-on-demand.py"), 60),
         Test("unified_update", (py, "deploy/test-unified-update.py"), 60),
         Test("backup_control", ("bash", "deploy/test-backup.sh")),
         Test("backup_wal", (py, "deploy/test-backup-wal.py", core)),

@@ -22,6 +22,8 @@ async function state(stage,pending=false,version='0.99.7',extra={}){
  await state('installed',true,'0.99.7',{version:'0.99.7',commit:hash});assert.equal($('uiUpdateBar').value,0);
  await state('rollback',true);assert.equal($('uiUpdateBar').value,undefined);
  await state('failed_previous_restored',false);assert.match($('uiUpdateStep').textContent,/Предыдущая версия восстановлена/);assert.equal(activeTimer.size,0);
+ await state('downloading',true); assert.equal($('uiUpdateBar').value,undefined);assert.match($('uiUpdateStep').textContent,/Скачивание/);
+ await state('failed_download_retry',false);assert.equal($('uiInstallStaged').disabled,false);assert.match($('uiUpdateHint').textContent,/Рабочая версия сохранена/);
  await state('ready'); calls=[];response={body:{enabled:true,candidate,pending:true,installed_version:'0.99.7',progress:{stage:'checking'}}};
  $('uiInstallStaged').onclick();await $('updateDialogInstall').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);
  await $('updateDialogInstall').onclick();assert.equal(calls.filter(x=>x[0]==='updates/install-staged').length,1);

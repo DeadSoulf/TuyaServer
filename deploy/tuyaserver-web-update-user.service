@@ -1,0 +1,7 @@
+[Unit]
+Description=Download and install an owner-confirmed signed HomeAiServer release
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/tuyaserver-web-update/web-update-user.sh
+TimeoutStartSec=300
+UMask=0077

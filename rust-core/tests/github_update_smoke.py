@@ -53,3 +53,16 @@ with tempfile.TemporaryDirectory(prefix='github-update-smoke-') as td:
     assert subprocess.check_output([str(binary),'verify-web-release',str(base/'stage'),str(base/'trusted.key')],text=True).startswith('999.0.0 ')
     assert f.stage('user',get)=='candidate_already_ready_or_pending'
     print('PASS: no trust, stable selection, invalid signature/digest, verified stage, separate trust, no automatic install, no replacement')
+    # New checker fetches only metadata even when an older package is locally staged.
+    calls=[]
+    def traced(url,p,limit):
+        calls.append(url);return get(url,p,limit)
+    assert f.discover('user',traced)=='available 999.0.0'
+    assert len(calls)==3 and not any(url.endswith('.tar.gz') for url in calls)
+    assert json.loads(json.loads((base/'offer.json').read_text())['manifest'])['version']=='999.0.0'
+    dest=base/'download';dest.mkdir(mode=0o700)
+    token='999.0.0 '+'a'*40+' '+hashlib.sha256(payload).hexdigest()
+    assert f.download_confirmed('user',dest,token,traced)=='downloaded 999.0.0'
+    assert (dest/'package.tar.gz').read_bytes()==payload
+    assert not (home/'tuyaserver/data/web-update.request').exists()
+    print('PASS: genuine Core verification of on-demand metadata and archive after exact confirmation')
