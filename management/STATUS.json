@@ -223,24 +223,29 @@
       "unmatched_candidates": 1,
       "passive_unannounced": 1,
       "local_authentication": false,
-      "tuya_portal": "login_confirmed_project_exists_data_center_unset",
+      "tuya_portal": "central_europe_selected_qr_pending_trial_expired",
       "private_mapping_saved": true,
       "physical_commands": 0,
       "registry_changes": false,
       "routes_changed": false
     },
     "tuya_cloud_project_check": {
-      "checked_at": "2027-01-02T08:02:00Z",
+      "checked_at": "2027-01-02T08:48:00Z",
       "login_confirmed": true,
       "project_exists": true,
       "development_method": "Smart Home",
-      "data_center_selected": false,
-      "devices_accessible": false,
+      "data_center_selected": true,
+      "devices_accessible": true,
       "authorized_service_count": 28,
-      "api_subscription_validity": "unverified",
-      "app_region": "awaiting_owner",
-      "changes": false,
-      "paid_services": false
+      "api_subscription_validity": "trial_expired_2026-12-27_base_resource_suspended",
+      "changes": true,
+      "paid_services": false,
+      "data_center": "Central Europe",
+      "app_region_confirmed": true,
+      "linked_accounts": 0,
+      "linked_devices": 0,
+      "qr_ready": true,
+      "extension_form": "available_not_submitted"
     }
   },
   "production": {
