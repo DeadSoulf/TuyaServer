@@ -188,6 +188,25 @@
       "vendor_reported": 0,
       "native_matches": 0,
       "result": "pass"
+    },
+    "passive_device_diagnostic": {
+      "approved": true,
+      "duration_seconds": 30,
+      "selected": 4,
+      "ethernet_frames": 18,
+      "pcap_bytes": 5444,
+      "candidates": 3,
+      "protocol": "3.4",
+      "unannounced": 1,
+      "conflicts": 0,
+      "product_groups": 2,
+      "native_id_matches": 0,
+      "native_existing_key_matches": 0,
+      "filters_restored": true,
+      "raw_capture_deleted": true,
+      "private_candidates_saved": true,
+      "routes_changed": false,
+      "physical_commands": 0
     }
   },
   "production": {
@@ -497,7 +516,7 @@
     "core_ci": "pass",
     "android_ci": "pass",
     "scope": "Tuya 3.4/3.5 Wi-Fi/Zigbee native polling/switch; local keys stay in Core, explicit route config, per-binding TCP 6668; no raw other port",
-    "hardware_acceptance": "agent_inventory_pass_native_identity_and_device_read_pending",
+    "hardware_acceptance": "agent_inventory_pass_three_unverified_identity_hints_local_keys_missing",
     "production_changed": true,
     "router_rules_owner_approved": "targeted only after tests, no physical actuation",
     "saved_dhcp": 9,
