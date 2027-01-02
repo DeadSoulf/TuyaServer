@@ -11,7 +11,7 @@ const devices=[
  {id:'d',name:'Lightbulb',type:'devices.types.light',visible:true,functions:[]}
 ];
 let admin=true,success=true;const issues=[],focused=[];
-const c=vm.createContext({$,el,yandexData:{devices},visibilityBusy:false,yandexLoading:false,activeUser:{owner:true},isAdmin:()=>admin,run:f=>f(),deviceDescriptor:d=>d,artworkHeading:(d,n)=>el('h3',n),button:(p,n,fn)=>{const b=el('button',n);b.onclick=fn;p.append(b)},openYandexDevice:()=>{},saveYandexVisibility:async(id,v)=>{issues.push([id,v]);if(success)devices.find(d=>d.id===id).visible=v;return success},page:async id=>{c.mobilePage=id;issues.push(['page',id])},mobilePage:'yandex',site:{focusDevice:s=>{focused.push(s);return true}},msg:()=>{}});
+const c=vm.createContext({$,el,yandexData:{devices},visibilityBusy:false,yandexLoading:false,activeUser:{owner:true},isAdmin:()=>admin,run:f=>f(),deviceDescriptor:d=>d,yandexDeviceType:d=>d.type,artworkHeading:(d,n)=>el('h3',n),button:(p,n,fn)=>{const b=el('button',n);b.onclick=fn;p.append(b)},openYandexDevice:()=>{},saveYandexVisibility:async(id,v)=>{issues.push([id,v]);if(success)devices.find(d=>d.id===id).visible=v;return success},page:async id=>{c.mobilePage=id;issues.push(['page',id])},mobilePage:'yandex',site:{focusDevice:s=>{focused.push(s);return true}},msg:()=>{}});
 vm.runInContext(src,c);
 (async()=>{
  vm.runInContext('renderYandexStations()',c);assert.equal($('yandexStations').children.length,3);assert.equal($('yandexStationCount').textContent,'3 · в общем списке 1');

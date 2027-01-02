@@ -31,6 +31,37 @@ for(const [device,expected] of [
  assert.equal(ctx.artworkType(device),expected);
  assert.equal(ctx.artworkImage(device).src,'data:image/webp;base64,'+assets[expected]);
 }
+// Exact provider types and model codes select original local illustrations or established images.
+const yandexCases=[
+ ['smart_speaker.yandex.station.pickle','','mini3pro'],['smart_speaker.yandex.station.cucumber','YNDX-00054','midi'],['smart_speaker.yandex.station.plum','','light2'],
+ ['light','YNDX-00557','bulb'],['light.ceiling','T-01','ceiling'],['light.ceiling','TS0001','ceiling'],['light.strip','T-01','strip'],
+ ['switch','QS-Zigbee-S10-3C-L','switch3'],['dishwasher','SPV6HMX4MR','dishwasher'],['washing_machine','','washer'],['vacuum_cleaner','VCR S6+','vacuum'],['sensor','TS0205','sensor']
+];
+const illustrations=new Set();
+for(const [type,model,key] of yandexCases){
+ const raw={type:'devices.types.'+type,device_info:{model},name:'Renamed speaker'};
+ for(const d of [raw,{type:'yandex',raw,model:'unknown',name:'Other name'}]){
+  assert.equal(ctx.yandexIllustration(d),key);
+  const url=ctx.artworkImage(d).src;
+  assert(url.startsWith('data:image/svg+xml,'));
+  const svg=decodeURIComponent(url.slice('data:image/svg+xml,'.length));
+  assert(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"'));
+  assert(!/href=|<script|<foreignObject/i.test(svg));
+  illustrations.add(svg);
+ }
+}
+assert.equal(illustrations.size,11);
+for(const [type,model,key] of [
+ ['sensor.smoke','YG500A_SDK','smoke'],['sensor.climate','ZG-227Z','climate'],['switch','Switch of scene-2Key','scene2'],['switch','Switch of scene 3key','scene3'],['switch','TO-Q-SY1-JWT','breaker'],['other','CKM-T','garage'],['smart_speaker.yandex.station.unknown','','station'],['unknown','','generic']
+]){
+ const d={type:'yandex',raw:{type:'devices.types.'+type,device_info:{model}}};
+ assert.equal(ctx.yandexIllustration(d),null);
+ assert.equal(ctx.artworkImage(d).src,'data:image/webp;base64,'+assets[key]);
+}
+assert.equal(ctx.yandexDeviceType({type:'devices.types.smart_speaker.yandex.station.pickle'}),'Станция Мини 3 Про');
+assert.equal(ctx.yandexDeviceType({type:'devices.types.smart_speaker.yandex.station.cucumber'}),'Станция Миди');
+assert.equal(ctx.yandexDeviceType({type:'devices.types.smart_speaker.yandex.station.plum'}),'Станция Лайт 2');
+assert(!html.includes('class="station-art"'));
 assert(html.includes("g.append(node('image',{x:o.x-11"));
 assert(html.includes("b.append(artworkImage(d),el('span',label))"));
 console.log('DEVICE ARTWORK PASS: 16 matching transparent WebP assets, type selection, local URLs and map/card wiring');
