@@ -223,11 +223,24 @@
       "unmatched_candidates": 1,
       "passive_unannounced": 1,
       "local_authentication": false,
-      "tuya_portal": "captcha_pending",
+      "tuya_portal": "login_confirmed_project_exists_data_center_unset",
       "private_mapping_saved": true,
       "physical_commands": 0,
       "registry_changes": false,
       "routes_changed": false
+    },
+    "tuya_cloud_project_check": {
+      "checked_at": "2027-01-02T08:02:00Z",
+      "login_confirmed": true,
+      "project_exists": true,
+      "development_method": "Smart Home",
+      "data_center_selected": false,
+      "devices_accessible": false,
+      "authorized_service_count": 28,
+      "api_subscription_validity": "unverified",
+      "app_region": "awaiting_owner",
+      "changes": false,
+      "paid_services": false
     }
   },
   "production": {
