@@ -1,5 +1,9 @@
 # HomeAiServer — переход с TuyaServer
 
+## Подтверждённое состояние
+
+02.01 17:45 UTC+3: Core/Web/Noise 1.1.92 (commit 7bacded4a5fde01c4fc3a5f3a988cfd955d2e4f7, Native CI 53310957851 PASS) установлен штатным обновителем; подписанный stage SHA-256 5d2180fe83dba52e4e46068a62809863facd31cb6b9f01688d2ec0ca37821adb проверен. Пользователь подтвердил новое компактное Web-меню («Во нормально»). HTTPS фактически отдаёт 7 разделов и контекстные вкладки; Core/Noise/Edge active, NRestarts=0, health 1.1.92, SQLite schema 22 quick_check OK, vault OK, API без входа 401/чужой Host 403, 27 view-only grants, 6/6 камер с положительным FPS. Свежий полный backup 47/47, rehearsal SQLite/vault/TLS/Noise/Edge PASS, 1 backup и 1 rollback; новый отдельный cold-start кандидата не проведён до уже состоявшейся штатной установки. Физических команд 0. Скрипт GitHub fetch с numeric API установлен после проверки исходника SHA-256 3b9f710d24b96e9791d4d9e13332ed23fb810389d5da23a92c2f5c65d049bf4d, 2 retention-теста PASS, API 100 релизов/1 556 560 байт, штатный fetch Result=success; сохранена одна предыдущая копия. Android 0.5.101 (108), commit 0a1334a8aff26a242cc98a2fd92b6d003416ae3a, CI 53309229678 PASS, два идентичных APK alias SHA-256 2a462b61886fbb25b617f5583670254a4d46525f2efd82ad6613b918d4b8c159, ZIP и v2/v3 подпись подтверждены, ссылка владельцу передана. Реальная проверка Android ожидается; GitHub пока не переименован.
+
 На изолированной копии AI-Server: API по ID HTTP 200 (100 выпусков, включая текущие серверный и Android); Web 19/19 PASS, Android source/map lifecycle PASS, JVM UpdatePolicyTest PASS (оба пути репозитория и оба имени APK, отклонение посторонних URL), build.py --check, check_plan.py, py_compile и git diff --check PASS. Полный Native/Android CI ожидается.
 
 
