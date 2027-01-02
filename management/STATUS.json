@@ -207,6 +207,27 @@
       "private_candidates_saved": true,
       "routes_changed": false,
       "physical_commands": 0
+    },
+    "yandex_identity_check": {
+      "confirmed_get": true,
+      "checked_at": "2027-01-02T06:59:00Z",
+      "account_devices": 43,
+      "selected_devices": 12,
+      "control_permitted": 0,
+      "control_scope": false,
+      "exact_remote_matches": 2,
+      "remote_candidates": 3,
+      "live_read_pass": 2,
+      "native_duplicates_identified": 6,
+      "exact_match_model": "T-01",
+      "unmatched_candidates": 1,
+      "passive_unannounced": 1,
+      "local_authentication": false,
+      "tuya_portal": "captcha_pending",
+      "private_mapping_saved": true,
+      "physical_commands": 0,
+      "registry_changes": false,
+      "routes_changed": false
     }
   },
   "production": {
