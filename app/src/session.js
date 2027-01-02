@@ -33,10 +33,10 @@ function applyAccess(){
  $('obsBulkOpen').hidden=!canOperate();if(!isAdmin()){$('overviewPlanMount').hidden=true;$('sitemap').hidden=true;}
  $('obsSessionManagement').hidden=!isAdmin();$('frigatePanel').hidden=!activeUser;$('videoTabsettings').hidden=!isAdmin();$('frigateRefresh').hidden=!isAdmin();$('videoStorage').hidden=!isAdmin();if(!isAdmin()&&videoTab==='settings')videoMode('live');if(!isAdmin()){stopLive();stopArchive();cameraDiscoveryView=null;$('onvifDevices').replaceChildren();$('onvifStatus').textContent='';$('cameraRegistry').replaceChildren();$('cameraManagerStatus').textContent='';if($('cameraEditDialog').open)$('cameraEditDialog').close();}
  $('accountInfo').hidden=!activeUser;$('accountInfo').textContent=activeUser?activeUser.username+' · '+roleName(activeUser.role,activeUser.owner):'';
- for(const b of document.querySelectorAll('#nav button[data-page],button[data-go]'))b.hidden=!allowedPage(b.dataset.page||b.dataset.go);
+ for(const b of document.querySelectorAll('#nav button[data-page],#sectionTabs button[data-tab-page],button[data-go]'))b.hidden=!allowedPage(b.dataset.page||b.dataset.tabPage||b.dataset.go);
  for(const id of ['addDevice','arrangeCards','siteEdit','userManagement','editDetail','deleteDetail','directTechnical','dpDetails','pilotPanel','zigbeeObservationSection'])$(id).hidden=!isAdmin();
  for(const b of $('mobileNav').querySelectorAll('button[data-mobile-page]'))b.hidden=!allowedPage(b.dataset.mobilePage);
- for(const group of $('nav').querySelectorAll('.nav-group'))group.hidden=![...group.querySelectorAll('button[data-page]')].some(b=>!b.hidden);
+ updateSectionNav(mobilePage);
  for(const key of ['Topology','Outdoor','Journal']){$('energyTab'+key).hidden=!isAdmin();if(!isAdmin())$('energyPane'+key).hidden=true}
  $('zigbeeRawTable').parentElement.hidden=!isAdmin();$('zigbeeRead').hidden=!canOperate();$('refreshDetail').hidden=!canOperate();$('topologySave').hidden=!isAdmin();$('topologyReset').hidden=!isAdmin();$('outdoorSave').hidden=!isAdmin();$('outdoorNow').hidden=!isAdmin();
 }
@@ -137,7 +137,34 @@ window.addEventListener('offline',()=>mobileConnection(false));
 window.addEventListener('online',()=>{if(!$('panel').hidden)refreshSystem().catch(()=>{})});
 mobileInstallState();
 let mobilePage='overview';
-const mobilePrimary={overview:'overview',sitemap:'overview',climate:'overview',devices:'devices',cameras:'cameras',energy:'energy'};
+const navSectionByPage=Object.freeze({overview:'overview',sitemap:'sitemap',siteEditor:'sitemap',devices:'devices',discovery:'devices',zigbee:'devices',cameras:'cameras',climate:'climate',energy:'climate',alerts:'alerts',events:'alerts',systemSettings:'systemSettings',integrations:'systemSettings',yandex:'systemSettings',cloud:'systemSettings',userAccounts:'systemSettings',diagnostics:'systemSettings',systemUpdates:'systemSettings'});
+const mobilePrimary={overview:'overview',sitemap:'overview',devices:'devices',cameras:'cameras',climate:'energy',systemSettings:'systemSettings'};
+function setCurrentNav(button,active,exact=true){
+ button.classList.toggle('active',active);
+ if(active)button.setAttribute('aria-current',exact?'page':'location');else button.removeAttribute('aria-current');
+}
+function updateSectionNav(id){
+ const root=navSectionByPage[id],tabs=$('sectionTabs');let shown=false;
+ for(const b of $('nav').querySelectorAll('button[data-page]'))setCurrentNav(b,!b.hidden&&b.dataset.page===root,id===root);
+ for(const g of tabs.querySelectorAll('.section-tabs-group')){
+  const buttons=[...g.querySelectorAll('button[data-tab-page]')];
+  const enabled=buttons.filter(b=>!b.hidden);
+  // Visitors do not see inaccessible tabs; the Plan back link appears only while editing.
+  g.hidden=g.dataset.section!==root||!(enabled.length>1||id==='siteEditor'&&enabled.length===1);
+  if(!g.hidden)shown=true;
+  for(const b of buttons)setCurrentNav(b,!g.hidden&&!b.hidden&&b.dataset.tabPage===id);
+ }
+ tabs.hidden=!shown;
+}
+function setSidebarCollapsed(collapsed){
+ $('panel').classList.toggle('sidebar-collapsed',collapsed);
+ const b=$('sidebarToggle'),label=collapsed?'Развернуть меню':'Свернуть меню';
+ b.setAttribute('aria-expanded',String(!collapsed));b.setAttribute('aria-label',label);b.setAttribute('title',label);b.querySelector('.nav-label').textContent=label;
+ try{localStorage.setItem('homeaiserver-sidebar-collapsed',collapsed?'1':'0')}catch{}
+}
+$('sidebarToggle').onclick=()=>setSidebarCollapsed(!$('panel').classList.contains('sidebar-collapsed'));
+try{setSidebarCollapsed(localStorage.getItem('homeaiserver-sidebar-collapsed')==='1')}catch{}
+$('sectionTabs').onclick=e=>{const b=e.target.closest('button[data-tab-page]');if(b&&!b.hidden&&!b.closest('.section-tabs-group').hidden&&allowedPage(b.dataset.tabPage))run(()=>page(b.dataset.tabPage))};
 function setMobileMenu(open){
  $('nav').classList.toggle('mobile-open',open);
  $('menuToggle').setAttribute('aria-expanded',String(open));
@@ -149,7 +176,8 @@ function positionMobileMenu(){
  nav.style.setProperty('--menu-bottom',Math.ceil($('mobileNav').getBoundingClientRect().height)+'px');
 }
 function updateMobileNav(id){
- mobilePage=id;const primary=mobilePrimary[id]||'systemSettings';
+ mobilePage=id;const primary=mobilePrimary[navSectionByPage[id]]||'systemSettings';
+ updateSectionNav(id);
  for(const b of $('mobileNav').querySelectorAll('button')){const active=b.dataset.mobilePage===primary;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')}
  setMobileMenu(false);
 }
