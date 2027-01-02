@@ -138,16 +138,16 @@
     "release": "edge-v0.1.7",
     "scope": "telemetry_and_opt_in_exact_tuya_transport",
     "signed_manifest_verified": true,
-    "routeros_acceptance": "telemetry_recovered_control_not_enabled_HP_offline",
+    "routeros_acceptance": "agent_and_inventory_mtls_pass_control_not_enabled",
     "deployment": "private_hub_relay",
     "hub_version": "0.1.7",
-    "agent_version": "0.1.2",
+    "agent_version": "0.1.7",
     "saved_devices": 9,
     "registered_nodes": 1,
     "saved_inventory_verified": true,
-    "report_after_update": "2027-01-01T21:07:27+00:00",
-    "last_report_at": "2027-01-02T04:30:06Z",
-    "remote_report_status": "fresh_final_night_sample",
+    "report_after_update": "2027-01-02T05:10:36Z",
+    "last_report_at": "2027-01-02T05:14:00Z",
+    "remote_report_status": "fresh_after_agent_update",
     "hub_local_socket": "reachable",
     "hub_certificate_status": "valid",
     "relay_recovery": {
@@ -161,8 +161,34 @@
       "routeros_changed": false,
       "agent_seq": 18777
     },
-    "last_report_sequence": 19259,
-    "last_report_age_seconds": 46
+    "last_report_sequence": 21604,
+    "last_report_age_seconds": 13,
+    "routeros_upgrade": {
+      "signed_manifest": "pass",
+      "archive_sha256": "b46fb99ac3309fad2b0c5ebb40dd9c8d40de3f3ced3d6501bbb426215153a017",
+      "roundtrip_sha256": "pass",
+      "backup_export_node_state": "saved_off_router",
+      "previous_image": "0.1.2",
+      "previous_sha256": "6ffbca23518faed2cade8620aa9b02268cbfc20a9b6280458c61715b422ac23e",
+      "single_container": 1,
+      "old_containers_removed": 2,
+      "old_roots_removed": true,
+      "autostart": true,
+      "free_bytes": 48394240,
+      "network_changes": false,
+      "physical_commands": 0
+    },
+    "live_inventory": {
+      "observed": 15,
+      "dhcp": 13,
+      "arp": 2,
+      "saved_seen": 9,
+      "new_observations": 6,
+      "model_reported": 0,
+      "vendor_reported": 0,
+      "native_matches": 0,
+      "result": "pass"
+    }
   },
   "production": {
     "core": "1.1.89",
@@ -471,7 +497,7 @@
     "core_ci": "pass",
     "android_ci": "pass",
     "scope": "Tuya 3.4/3.5 Wi-Fi/Zigbee native polling/switch; local keys stay in Core, explicit route config, per-binding TCP 6668; no raw other port",
-    "hardware_acceptance": "pending_confirmed_devices_and_routeros_access",
+    "hardware_acceptance": "agent_inventory_pass_native_identity_and_device_read_pending",
     "production_changed": true,
     "router_rules_owner_approved": "targeted only after tests, no physical actuation",
     "saved_dhcp": 9,
@@ -495,8 +521,8 @@
     "android_sha256": "15bc53ab827196ffe51693f47fd07fae43ea868f27dc435e244055b3228c47e8",
     "android_phone_acceptance": "pending",
     "remote_transport_enabled": false,
-    "routeros_access": "HP_offline",
-    "agent_0_1_7_installed": false
+    "routeros_access": "WinBox_confirmed",
+    "agent_0_1_7_installed": true
   },
   "auto_device_drivers_candidate": {
     "scope": "signed_builtin driver catalogue, read-only product hints, automatic scan entry, ACL and freshness denial reason",
