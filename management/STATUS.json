@@ -138,7 +138,7 @@
     "release": "edge-v0.1.7",
     "scope": "telemetry_and_opt_in_exact_tuya_transport",
     "signed_manifest_verified": true,
-    "routeros_acceptance": "telemetry_recovered_control_not_enabled",
+    "routeros_acceptance": "telemetry_recovered_control_not_enabled_HP_offline",
     "deployment": "private_hub_relay",
     "hub_version": "0.1.7",
     "agent_version": "0.1.2",
@@ -146,8 +146,8 @@
     "registered_nodes": 1,
     "saved_inventory_verified": true,
     "report_after_update": "2027-01-01T21:07:27+00:00",
-    "last_report_at": "2027-01-01T21:07:26+00:00",
-    "remote_report_status": "fresh_after_hub_update",
+    "last_report_at": "2027-01-02T04:30:06Z",
+    "remote_report_status": "fresh_final_night_sample",
     "hub_local_socket": "reachable",
     "hub_certificate_status": "valid",
     "relay_recovery": {
@@ -160,7 +160,9 @@
       "previous_routes_preserved": true,
       "routeros_changed": false,
       "agent_seq": 18777
-    }
+    },
+    "last_report_sequence": 19259,
+    "last_report_age_seconds": 46
   },
   "production": {
     "core": "1.1.89",
@@ -178,7 +180,9 @@
     "vault_verified_keys": 10,
     "cameras_with_recent_recordings": 6,
     "unauth_api": 401,
-    "untrusted_host": 403
+    "untrusted_host": 403,
+    "last_observation": "2027-01-02T04:30:52Z",
+    "last_observation_summary": "02.01 07:31 UTC+3: итоговая ночная выборочная проверка Core/Web/Noise 1.1.89, Hub 0.1.7, три службы active и 0 NRestarts; SQLite OK, 6/6 камер с FPS и свежим архивом, 6 свежих реле, 27 view/0 control, 47/47 файлов, 1 snapshot/1 rollback/1 предыдущий staging, свободно 93 GiB. Agent 0.1.2 seq19259 age46s, HP offline; удалённое управление и физические тесты не подтверждены. При проверке 03:00 UTC+3 временно недоступен коннектор ко всем ПК, в 03:31 доступ восстановлен; отказ самого сервиса не наблюдался. Это выборочные проверки, не суточный soak."
   },
   "android": {
     "published": "0.5.98",
