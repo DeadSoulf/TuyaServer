@@ -71,7 +71,7 @@ final class MobileEditors {
    if(!ready()||!a.admin()||client!=a.api||!token.equals(a.token))return;
    Form f=new Form();
    f.note("Яндекс · "+d.optString("original_name",d.optString("name"))+" · "+d.optString("original_room"));
-   EditText name=f.text("Название в TuyaServer",d.optString("local_alias"));
+   EditText name=f.text("Название в HomeAiServer",d.optString("local_alias"));
    name.setHint("Оригинальное имя");
    f.note("Сейчас · "+d.optString("location","—"));
    Spinner room=f.choose("План и помещение",labels.toArray(new String[0]),keys.toArray(new String[0]),"keep");

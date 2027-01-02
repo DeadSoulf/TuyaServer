@@ -339,7 +339,7 @@ final class CameraVideo {
   final int request=++saveGeneration;
   final java.util.concurrent.atomic.AtomicBoolean gate=new java.util.concurrent.atomic.AtomicBoolean(true);
   saveOpen=gate;
-  String fileName="TuyaServer-"+android.text.format.DateFormat.format("yyyyMMdd-HHmmss",from*1000L)+".mp4";
+  String fileName="HomeAiServer-"+android.text.format.DateFormat.format("yyyyMMdd-HHmmss",from*1000L)+".mp4";
   exportStatus.setText("Сохранение "+fileName);cancelExport.setVisibility(android.view.View.VISIBLE);
   saving=a.executor.submit(()->{
    byte[] bytes=null;

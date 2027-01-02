@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 REPO = 'DeadSoulf/TuyaServer'
-API = 'https://api.github.com/repos/' + REPO + '/releases?per_page=100'
+API = 'https://api.github.com/repositories/1475212160/releases?per_page=100'
 MAX_PACKAGE = 128 * 1024 * 1024
 ALLOWED_HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 VERSION = re.compile(r'(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\Z')
@@ -53,7 +53,7 @@ def download(url, path, limit):
     if not allowed_url(url):
         raise ValueError('unexpected download host')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirect())
-    req = urllib.request.Request(url, headers={'User-Agent': 'TuyaServer-update', 'Accept': 'application/vnd.github+json' if url == API else 'application/octet-stream'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'HomeAiServer-update', 'Accept': 'application/vnd.github+json' if url == API else 'application/octet-stream'})
     deadline = time.monotonic() + 90
     size = 0
     with opener.open(req, timeout=10) as response, path.open('xb') as out:

@@ -1,4 +1,4 @@
-# TuyaServer — регламент мультиагентной разработки
+# HomeAiServer (ранее TuyaServer) — регламент мультиагентной разработки
 
 Единый проект DeadSoulf/TuyaServer. Основная ветка только main. Координатор — основной агент текущей сессии. Он читает management/TASKS.json, STATUS.json, HANDOFF.md, DECISIONS.md, проверяет git status и HEAD, а затем назначает специалистов из .codex/agents/. PROJECT_CONTEXT.md и docs/ — исторические источники; свежие измерения имеют приоритет. Не подменяй измерение предположением.
 

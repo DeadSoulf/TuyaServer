@@ -162,7 +162,7 @@ dialog{max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto
 
 
 /* Obsidian / Unslop — flat shared design tokens; existing behavior is unchanged.
-   Adapted from the approved TuyaServer design prototype. */
+   Adapted from the approved HomeAiServer design prototype. */
 :root{
  --bg:#111113;--panel:#1d1d20;--panel-alt:#171719;--surface-raised:#262629;--line:#353538;--surface-border:#353538;
  --text:#f4f1eb;--muted:#b6b1aa;--gold:#e4bd78;--gold-dim:#30291f;--purple:#e4bd78;--purple-dark:#30291f;--ui-accent:#e4bd78;

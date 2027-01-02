@@ -1,4 +1,6 @@
-# TuyaServer
+# HomeAiServer
+
+Ранее TuyaServer. Переименование выполняется поэтапно с сохранением установок и ключей. [План перехода](https://github.com/DeadSoulf/TuyaServer/blob/main/docs/RENAME_HOMEAISERVER.md).
 
 ## Актуальное состояние · 02.01.2027 (UTC+3)
 

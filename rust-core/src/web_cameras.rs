@@ -1248,7 +1248,7 @@ fn sync_revision_locked(
             if matches!(e.0, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 return Err(e);
             }
-            error=Some("Настройки сохранены в TuyaServer. Frigate не подтвердил передачу; повторите синхронизацию.");
+            error=Some("Настройки сохранены в HomeAiServer. Frigate не подтвердил передачу; повторите синхронизацию.");
         }
     }
     let row = current_row(c, b)?;

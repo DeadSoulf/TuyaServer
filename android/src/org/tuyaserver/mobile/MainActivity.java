@@ -152,7 +152,7 @@ public final class MainActivity extends Activity {
  void showNoisePairingConfirm(String qr){
   try{
    NoiseStore.Pairing p=NoiseStore.parseQr(qr);
-   new AlertDialog.Builder(this).setTitle("Проверка ключа TuyaServer")
+   new AlertDialog.Builder(this).setTitle("Проверка ключа HomeAiServer")
     .setMessage("Сервер: "+p.address+"\n\nПубличный ключ сервера:\n"+p.serverKeyHex+
       "\n\nСравните этот ключ с ключом на доверенной консоли сервера. " +
       "При подтверждении заменится прежнее сопряжение и потребуется снова войти.")
@@ -415,7 +415,7 @@ public final class MainActivity extends Activity {
     devices=new JSONArray();energy=null;home.clearDetail();weekUsage=null;weekMeter="";catalog=null;extra=null;mapData=null;mapCameras=new JSONArray();preferences=null;automationCatalog=null;sources=new JSONArray();render();if(tab==CAMERAS)status.setVisibility(View.VISIBLE);status.setText((command?"Результат не подтверждён. Не повторяйте без проверки. ":"")+error(e));});}});
  }
  JSONObject optional(Api a,String t,String path,String[] err)throws Exception{
-  try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите TuyaServer для поддержки этого раздела.";return null;}throw e;}
+  try{return a.get(path,t);}catch(Api.Failure e){if(e.status==401)throw e;if(e.status==404||e.status==501){err[0]="Обновите HomeAiServer для поддержки этого раздела.";return null;}throw e;}
  }
  void loadCameraStats(Api client,String auth,int g){
   if(cameraStatsTask!=null&&!cameraStatsTask.isDone())return;
@@ -1159,7 +1159,7 @@ public final class MainActivity extends Activity {
   EditText sub=new EditText(this);sub.setSingleLine(true);sub.setHint("Дополнительный путь (необязательно)");panel.addView(sub);
   EditText login=new EditText(this);login.setSingleLine(true);login.setHint("Логин камеры");login.setSaveEnabled(false);panel.addView(login);
   EditText password=new EditText(this);password.setSingleLine(true);password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);password.setHint("Пароль камеры");password.setSaveEnabled(false);panel.addView(password);
-  TextView info=text("При сохранении TuyaServer передаст настройки в Frigate и запросит его перезапуск. Просмотр и запись всех камер кратковременно прервутся.",14,MUTED);panel.addView(info);
+  TextView info=text("При сохранении HomeAiServer передаст настройки в Frigate и запросит его перезапуск. Просмотр и запись всех камер кратковременно прервутся.",14,MUTED);panel.addView(info);
   ScrollView scroll=new ScrollView(this);scroll.addView(panel);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить камеру").setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
   cameraDialog=dialog;final int g=generation;final boolean[] refreshOnClose={false};

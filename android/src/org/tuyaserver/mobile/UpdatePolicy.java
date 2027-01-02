@@ -23,9 +23,20 @@ final class UpdatePolicy{
   return u.getProtocol().equals("https")&&u.getUserInfo()==null&&(u.getPort()==-1||u.getPort()==443)&&
    (asset?Arrays.asList("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com").contains(host):host.equals("api.github.com"));
  }
+ // Stable GitHub repository ID survives an owner-approved repository rename.
+ static final String RELEASE_API="https://api.github.com/repositories/1475212160/releases?per_page=100";
+ static boolean releaseAsset(String name){return "TuyaServer.apk".equals(name)||"HomeAiServer.apk".equals(name);}
  static boolean validRelease(String tag,String current,String digest,long size,String url){
   return tag.matches("android-v[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}")&&compare(tag.substring(9),current)>0&&
    digest.matches("sha256:[a-fA-F0-9]{64}")&&size>0&&size<=32L*1024*1024&&
-   url.equals("https://github.com/DeadSoulf/TuyaServer/releases/download/"+tag+"/TuyaServer.apk");
+   validAssetUrl(tag,url);
+ }
+ static boolean validAssetUrl(String tag,String url){
+  if(url==null)return false;
+  for(String repo:new String[]{"TuyaServer","HomeAiServer"}){
+   String prefix="https://github.com/DeadSoulf/"+repo+"/releases/download/"+tag+"/";
+   if(url.startsWith(prefix)&&releaseAsset(url.substring(prefix.length())))return true;
+  }
+  return false;
  }
 }

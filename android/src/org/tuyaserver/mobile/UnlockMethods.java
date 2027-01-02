@@ -92,7 +92,7 @@ final class UnlockMethods{
  void biometricUnlock(){
   if(a.busy||a.token!=null)return;
   if(!bioAvailable()){message("Биометрия сейчас недоступна. Войдите по PIN.");return;}
-  try{Cipher c=a.vault.prepareBioUnlock();authenticate(c,"Вход в TuyaServer",authenticated->{try{a.resumeSaved(a.vault.finishBioUnlock(authenticated));}catch(Exception e){message("Биометрический ключ недоступен. Войдите по PIN.");}});}
+  try{Cipher c=a.vault.prepareBioUnlock();authenticate(c,"Вход в HomeAiServer",authenticated->{try{a.resumeSaved(a.vault.finishBioUnlock(authenticated));}catch(Exception e){message("Биометрический ключ недоступен. Войдите по PIN.");}});}
   catch(Exception e){message("Биометрия недоступна или изменена. Войдите по PIN и настройте её повторно.");}
  }
  // System BiometricPrompt can transiently pause the Activity. A terminal

@@ -9,8 +9,8 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class AppUpdate{
- static final String VERSION="0.5.98";
- static final String REPO="DeadSoulf/TuyaServer",ASSET="TuyaServer.apk";
+ static final String VERSION="0.5.99";
+ static final String ASSET="TuyaServer.apk"; // Existing private cache/provider path; do not migrate.
  static final long MAX_APK=32L*1024*1024;
  static final class Release{
   final String version,url,digest,notes;final long size;
@@ -21,14 +21,14 @@ final class AppUpdate{
   for(int n=0;n<5;n++){
    if(!UpdatePolicy.allowed(u,asset))throw new SecurityException("Недопустимый адрес загрузки");
    HttpsURLConnection c=(HttpsURLConnection)u.openConnection(Proxy.NO_PROXY);c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(12000);c.setUseCaches(false);
-   c.setRequestProperty("User-Agent","TuyaServer-Android/"+VERSION);c.setRequestProperty("Accept",asset?"application/octet-stream":"application/vnd.github+json");
+   c.setRequestProperty("User-Agent","HomeAiServer-Android/"+VERSION);c.setRequestProperty("Accept",asset?"application/octet-stream":"application/vnd.github+json");
    int code=c.getResponseCode();if(code==200)return c;
    String next=c.getHeaderField("Location");c.disconnect();if(!asset||code<300||code>=400||next==null)throw new IOException("HTTP "+code);u=new URL(u,next);
   }throw new IOException("Redirect limit");
  }
  static Release check()throws Exception{
   long deadline=System.nanoTime()+25_000_000_000L;
-  HttpsURLConnection c=open("https://api.github.com/repos/"+REPO+"/releases?per_page=100",false);
+  HttpsURLConnection c=open(UpdatePolicy.RELEASE_API,false);
   JSONArray releases;
   try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
    byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>4*1024*1024||System.nanoTime()>deadline)throw new IOException("response limit");out.write(b,0,n);}
@@ -40,10 +40,10 @@ final class AppUpdate{
    String tag=r.optString("tag_name");if(!tag.matches("android-v[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}"))continue;
    String v=tag.substring(9);if(UpdatePolicy.compare(v,VERSION)<=0||(best!=null&&UpdatePolicy.compare(v,best.version)<=0))continue;
    JSONArray assets=r.optJSONArray("assets");if(assets==null)continue;
-   for(int j=0;j<assets.length();j++){JSONObject a=assets.optJSONObject(j);if(a==null||!ASSET.equals(a.optString("name")))continue;
-    String url="https://github.com/"+REPO+"/releases/download/"+tag+"/"+ASSET;
+   for(int j=0;j<assets.length();j++){JSONObject a=assets.optJSONObject(j);if(a==null||!UpdatePolicy.releaseAsset(a.optString("name")))continue;
+    String url=a.optString("browser_download_url");
     String digest=a.optString("digest");long size=a.optLong("size",-1);
-    if(UpdatePolicy.validRelease(tag,VERSION,digest,size,a.optString("browser_download_url"))){String notes=r.optString("body","");if(notes.length()>4000)notes=notes.substring(0,4000);best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size,notes);}
+    if(url.endsWith("/"+a.optString("name"))&&UpdatePolicy.validRelease(tag,VERSION,digest,size,url)){String notes=r.optString("body","");if(notes.length()>4000)notes=notes.substring(0,4000);best=new Release(v,url,digest.substring(7).toLowerCase(Locale.ROOT),size,notes);}
    }
   }return best;
  }

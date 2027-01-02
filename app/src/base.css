@@ -18,7 +18,7 @@
 @container (max-width:160px){.device-card .metrics{grid-template-columns:minmax(0,1fr)}}
 .device-toolbar input{min-width:min(100%,160px);max-width:100%}.device-toolbar select{max-width:100%}.view-buttons{max-width:100%;flex-wrap:wrap}
 #zigbeeNodes{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}#zigbeeGateways .tile{min-width:0;overflow-wrap:anywhere}#zigbeeDialog pre{max-height:45vh;overflow:auto}
-/* TuyaServer dashboard shell, inspired by the approved mockup. */
+/* HomeAiServer dashboard shell, inspired by the approved mockup. */
 :root{--bg:#0b111c;--panel:#121d2b;--panel-alt:#101925;--line:#28384b;--muted:#9eb0c6;--accent:#4ce2ae;--purple:#9160f7;--purple-dark:#38237d;--text:#edf4ff;--sidebar:224px}
 body{font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--text)}
 header{min-height:66px;position:sticky;top:0;z-index:20;background:#101926;padding:12px 22px;gap:16px;box-shadow:0 3px 12px #0002}
@@ -197,7 +197,7 @@ button.primary{background:#7142ce;border-color:#a78bfa}
 @media(max-width:760px){#favoriteCards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}#favoriteCards .compact-card{min-width:0;min-height:0;padding:11px;gap:6px}.favorite-star{min-width:36px;min-height:40px;font-size:22px;padding:3px}.room-chip{min-height:44px}}
 @media(max-width:340px){#favoriteCards{grid-template-columns:minmax(0,1fr)}}
 #userManagement{scroll-margin-top:12px}.user-account-info{display:grid;gap:4px;flex:1;min-width:180px;overflow-wrap:anywhere}.user-account-info small,.user-account-info span{display:block}#userFormTitle{margin-top:20px}#accountInfo{font-size:12px;overflow-wrap:anywhere}.user-entry{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.user-entry small{flex:1}.user-entry button{min-height:40px}#userForm{margin-top:18px}#userForm input[type=checkbox]{width:20px;height:20px}@media(max-width:760px){#accountInfo{flex-basis:100%;order:4}#mobileNav{grid-template-columns:repeat(5,minmax(0,1fr))}#mobileNav:has(button[hidden]){grid-template-columns:repeat(4,minmax(0,1fr))}}#transportWarning{position:fixed;left:12px;bottom:14px;max-width:420px;z-index:30;background:#30251c;border:1px solid #a36b29;border-radius:9px;padding:7px 10px;font-size:12px;pointer-events:none}@media(max-width:760px){#transportWarning{position:static;margin:8px 12px;max-width:none}}.family-room{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px}.family-device{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.family-device span{overflow-wrap:anywhere}.family-device select{width:auto;max-width:52%;min-height:40px}#familyAccessRows{max-height:55vh;overflow:auto}#mobileNav button[hidden]{display:none!important}
-/* TuyaServer dashboard design refresh — shared with the local server. */
+/* HomeAiServer dashboard design refresh — shared with the local server. */
 :root{--bg:#0b111c;--panel:#121d2b;--panel-alt:#101925;--line:#28384b;--muted:#a8b8cb;--accent:#4ce2ae;--purple:#9160f7;--purple-dark:#38237d;--text:#edf4ff;--surface-raised:#192638;--surface-border:#34465b;--ui-accent:#ad93ff;--ui-radius:16px;--sidebar:236px;color-scheme:dark}
 body{background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{background:#101925;border-bottom:1px solid var(--line);box-shadow:none}
@@ -229,7 +229,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
 @media(max-width:760px){.page{padding:18px 14px 32px}section{padding:15px}.stat-card{padding:12px;gap:8px}.stat-card b{font-size:24px}#nav{padding:12px}#nav button{min-height:44px}#favoriteCards,#deviceCards,#zigbeeNodes{gap:9px}.device-card.compact-card{padding:11px;gap:8px}button,input,select{max-width:100%}.device-toolbar input,.device-toolbar select{min-height:44px}}
 @media(max-width:340px){#favoriteCards,#deviceCards,#zigbeeNodes{grid-template-columns:minmax(0,1fr)}}
 
-/* TuyaServer UI 2 — distinct dashboard layout, existing controls unchanged. */
+/* HomeAiServer UI 2 — distinct dashboard layout, existing controls unchanged. */
 :root{--bg:#090e18;--panel:#141e30;--panel-alt:#101827;--line:#2d3b53;--muted:#b2bfd4;--accent:#4ce2ae;--purple:#a78bfa;--purple-dark:#38237d;--text:#f0f4ff;--sidebar:252px;--ui-radius:18px}
 body{background:var(--bg);min-height:100vh}
 body>header{background:#111a2b;border-bottom:1px solid #3b335e;padding-left:24px}

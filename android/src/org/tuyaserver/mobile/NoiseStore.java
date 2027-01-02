@@ -65,7 +65,7 @@ final class NoiseStore {
    String key=m.get("key").toLowerCase(Locale.ROOT);
    if(!key.matches("[0-9a-f]{64}"))throw new IllegalArgumentException();
    return new Pairing("noise://"+name+":"+port,key);
-  }catch(Exception ex){throw new IllegalArgumentException("Неверный QR-код TuyaServer (Noise XK)");}
+  }catch(Exception ex){throw new IllegalArgumentException("Неверный QR-код HomeAiServer (Noise XK)");}
  }
  static String hex(byte[] src){
   StringBuilder b=new StringBuilder(src.length*2);

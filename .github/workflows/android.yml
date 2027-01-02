@@ -66,7 +66,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: TuyaServer-Android-${{ steps.build.outputs.version }}-${{ steps.build.outputs.signed == 'true' && 'release' || 'test' }}
+          name: HomeAiServer-Android-${{ steps.build.outputs.version }}-${{ steps.build.outputs.signed == 'true' && 'release' || 'test' }}
           path: android/build/${{ steps.build.outputs.signed == 'true' && 'TuyaServer.apk' || 'TuyaServer-test.apk' }}
           if-no-files-found: error
   publish:
@@ -78,7 +78,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: TuyaServer-Android-${{ needs.build.outputs.version }}-release
+          name: HomeAiServer-Android-${{ needs.build.outputs.version }}-release
           path: apk
       - name: Publish immutable Android release
         env:
@@ -91,4 +91,6 @@ jobs:
             echo "Existing release is not overwritten"; exit 0
           fi
           test -s apk/TuyaServer.apk
-          gh release create "$tag" apk/TuyaServer.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "TuyaServer Android $VERSION" --notes "Signed Android APK. Manual confirmation in Android installer." --latest=false
+          cp apk/TuyaServer.apk apk/HomeAiServer.apk
+          cmp apk/TuyaServer.apk apk/HomeAiServer.apk
+          gh release create "$tag" apk/HomeAiServer.apk apk/TuyaServer.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "HomeAiServer Android $VERSION" --notes "Signed Android APK. Manual confirmation in Android installer." --latest=false

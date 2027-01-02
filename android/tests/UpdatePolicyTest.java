@@ -12,6 +12,11 @@ public final class UpdatePolicyTest {
   }
   String tag="android-v0.2.1",digest="sha256:"+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",url="https://github.com/DeadSoulf/TuyaServer/releases/download/"+tag+"/TuyaServer.apk";
   check(UpdatePolicy.validRelease(tag,"0.2.0",digest,100,url));
+  check(UpdatePolicy.RELEASE_API.equals("https://api.github.com/repositories/1475212160/releases?per_page=100"));
+  for(String repo:new String[]{"TuyaServer","HomeAiServer"})for(String asset:new String[]{"TuyaServer.apk","HomeAiServer.apk"})
+   check(UpdatePolicy.validRelease(tag,"0.2.0",digest,100,"https://github.com/DeadSoulf/"+repo+"/releases/download/"+tag+"/"+asset));
+  for(String invalid:new String[]{url+"?extra=1",url+"/",url.replace("DeadSoulf","OtherOwner"),url.replace("TuyaServer/releases","OtherRepo/releases"),url.replace(tag,"android-v0.2.2"),url.replace("TuyaServer.apk","Other.apk")})
+   check(!UpdatePolicy.validRelease(tag,"0.2.0",digest,100,invalid));
   check(!UpdatePolicy.validRelease("v1.2.0","0.2.0",digest,100,url));
   check(!UpdatePolicy.validRelease(tag,"0.2.1",digest,100,url));
   check(!UpdatePolicy.validRelease(tag,"0.2.0","",100,url));

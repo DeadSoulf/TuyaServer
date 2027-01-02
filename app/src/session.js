@@ -128,7 +128,7 @@ let mobileInstallPrompt=null;
 function mobileInstallState(){
  const n=$('mobileInstallInfo'),b=$('mobileInstall'),installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
  b.hidden=installed||!mobileInstallPrompt;
- n.textContent=installed?'TuyaServer запущен как приложение.':!window.isSecureContext?'Сейчас HTTP. Для полноценной установки приложения нужен доверенный HTTPS. Можно добавить ярлык страницы через меню браузера.':mobileInstallPrompt?'Нажмите кнопку установки.':'В меню браузера выберите «Установить приложение» или «На экран Домой», если доступно.';
+ n.textContent=installed?'HomeAiServer запущен как приложение.':!window.isSecureContext?'Сейчас HTTP. Для полноценной установки приложения нужен доверенный HTTPS. Можно добавить ярлык страницы через меню браузера.':mobileInstallPrompt?'Нажмите кнопку установки.':'В меню браузера выберите «Установить приложение» или «На экран Домой», если доступно.';
 }
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();mobileInstallPrompt=e;mobileInstallState()});
 window.addEventListener('appinstalled',()=>{mobileInstallPrompt=null;mobileInstallState()});

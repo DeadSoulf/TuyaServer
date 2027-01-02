@@ -1,5 +1,13 @@
 # Передача работ
 
+На изолированной копии AI-Server: API по ID HTTP 200 (100 выпусков, включая текущие серверный и Android); Web 19/19 PASS, Android source/map lifecycle PASS, JVM UpdatePolicyTest PASS (оба пути репозитория и оба имени APK, отклонение посторонних URL), build.py --check, check_plan.py, py_compile и git diff --check PASS. Полный Native/Android CI ожидается.
+
+
+## 02.01.2027 · HomeAiServer: переходный кандидат
+
+См. [план переименования](../docs/RENAME_HOMEAISERVER.md). До смены имени обязательно выпустить и проверить Android 0.5.99 (106) и Core/Web/Noise 1.1.90. Production и GitHub name не менялись; exact CI ожидается.
+
+
 ## 02.01.2027 · выбран дата-центр Tuya
 
 02.01 11:45–11:48 UTC+3: по согласованию владельца в существующем TuyaServer Smart Home проекте выбран и сохранён Central Europe Data Center (прежде поле было пустым); повторный вход в Devices прошёл, ранее отказанная страница доступна. Link App Account показывает 0 аккаунтов/устройств. Открыт QR авторизации Tuya App Account на HP, ожидается сканирование владельцем в Tuya/Smart Life. IoT Core и Cloud Develop Base Resource Trial имеют дату завершения 27.12.2026; базовый пакет Suspended. На странице Extend Service Trial Period доступна анкета продления; не отправлялась, платные услуги не подключались. Ключи устройств не получены, live реестр/маршруты/физические команды не изменены.

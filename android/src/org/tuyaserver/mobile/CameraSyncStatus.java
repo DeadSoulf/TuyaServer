@@ -4,11 +4,11 @@ package org.tuyaserver.mobile;
 final class CameraSyncStatus {
  enum State {
   PENDING("Настройки сохранены, но Frigate не подтвердил их получение."),
-  LEGACY_PENDING("Настройки сохранены в реестре. Для автоматической синхронизации обновите TuyaServer."),
+  LEGACY_PENDING("Настройки сохранены в реестре. Для автоматической синхронизации обновите HomeAiServer."),
   RESTART_REQUIRED("Настройки переданы, но запрос перезапуска Frigate не подтверждён."),
   RESTART_REQUESTED("Настройки переданы. Frigate принял запрос перезапуска. Дождитесь восстановления видеопотоков."),
   SYNCHRONIZED("Настройки переданы. Видеопоток ещё не проверен."),
-  LEGACY_RESTART_REQUIRED("Настройки переданы старому серверу, но автоматический перезапуск не подтверждён. Обновите TuyaServer."),
+  LEGACY_RESTART_REQUIRED("Настройки переданы старому серверу, но автоматический перезапуск не подтверждён. Обновите HomeAiServer."),
   UNKNOWN("Сервер не подтвердил состояние синхронизации. Обновите список камер и проверьте настройки.");
   final String message;
   State(String message){this.message=message;}

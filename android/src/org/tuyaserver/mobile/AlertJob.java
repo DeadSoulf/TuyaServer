@@ -75,7 +75,7 @@ public final class AlertJob extends JobService {
   Intent launch=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
   PendingIntent open=PendingIntent.getActivity(this,NOTICE,launch,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
-  Notification n=b.setSmallIcon(R.drawable.nav_automation).setContentTitle("TuyaServer")
+  Notification n=b.setSmallIcon(R.drawable.nav_automation).setContentTitle("HomeAiServer")
    .setContentText("Непрочитанных уведомлений · "+count).setContentIntent(open)
    .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).build();
   try{nm.notify(NOTICE,n);previous=count;previousId=latestId;}catch(SecurityException ignored){}

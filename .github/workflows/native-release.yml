@@ -71,7 +71,7 @@ jobs:
             if ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null); then
             [[ "$ref" == "$GITHUB_SHA" ]] || { echo 'Existing tag points to another commit'; exit 1; }
             fi
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "TuyaServer $tag" --notes "Tested, signed Linux packages. Install only after owner confirmation."
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "HomeAiServer $tag" --notes "Tested, signed Linux packages. Install only after owner confirmation."
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
   build:

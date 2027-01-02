@@ -1,4 +1,4 @@
-/* Shared property navigation model for TuyaServer web and Android WebView.
+/* Shared property navigation model for HomeAiServer web and Android WebView.
  * No network or storage assumptions: the Rust API remains the source of truth.
  */
 export const DEFAULT_SPACES = Object.freeze([

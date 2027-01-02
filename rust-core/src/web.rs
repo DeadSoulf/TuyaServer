@@ -123,7 +123,7 @@ async fn home(State(app):State<Shared>)->std::result::Result<Response,ApiError>{
     Ok(response)
 }
 async fn manifest()->Response{
-    ([(header::CONTENT_TYPE,"application/manifest+json")],Json(json!({"id":"/","name":"TuyaServer — умный дом","short_name":"TuyaServer","lang":"ru","start_url":"/","scope":"/","display":"standalone","background_color":"#111827","theme_color":"#111827","icons":[{"src":"/app-icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/app-icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}],"prefer_related_applications":false}))).into_response()
+    ([(header::CONTENT_TYPE,"application/manifest+json")],Json(json!({"id":"/","name":"HomeAiServer — умный дом","short_name":"HomeAiServer","lang":"ru","start_url":"/","scope":"/","display":"standalone","background_color":"#111827","theme_color":"#111827","icons":[{"src":"/app-icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/app-icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}],"prefer_related_applications":false}))).into_response()
 }
 async fn icon192()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(192).expect("embedded icon")).into_response()}
 async fn icon512()->Response{([(header::CONTENT_TYPE,"image/png")],icons::get(512).expect("embedded icon")).into_response()}

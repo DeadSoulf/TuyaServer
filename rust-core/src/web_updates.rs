@@ -1,7 +1,7 @@
 //! Read-only release discovery. No credentials, executable downloads or service changes.
 use super::*;
 use std::{io::Read,sync::Mutex,time::{Duration,Instant}};
-const REPO:&str="https://api.github.com/repos/DeadSoulf/TuyaServer/releases?per_page=100";
+const REPO:&str="https://api.github.com/repositories/1475212160/releases?per_page=100";
 type Checked=std::result::Result<Value,&'static str>;
 static CACHE:Mutex<Option<(Instant,Checked)>>=Mutex::new(None);
 #[derive(Deserialize)]
@@ -31,7 +31,7 @@ fn fetch()->Checked{
     let client=reqwest::blocking::Client::builder().https_only(true).no_proxy()
         .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(10))
-        .user_agent(concat!("TuyaServer/",env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("HomeAiServer/",env!("CARGO_PKG_VERSION")))
         .build().map_err(|_|"Не удалось настроить HTTPS для GitHub")?;
     let response=client.get(REPO).header("Accept","application/vnd.github+json")
         .send().map_err(|_|"Нет связи с GitHub. Проверьте интернет и DNS.")?;

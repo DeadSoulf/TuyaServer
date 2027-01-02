@@ -1,4 +1,6 @@
-# TuyaServer Android
+# HomeAiServer Android
+
+Ранее TuyaServer. Переименование выполняется поэтапно с сохранением установок и ключей. [План перехода](https://github.com/DeadSoulf/TuyaServer/blob/main/docs/RENAME_HOMEAISERVER.md).
 
 ## Подключение Tuya через Edge · кандидат 0.5.97
 

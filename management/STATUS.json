@@ -662,5 +662,24 @@
     "helper_blob": "665e79977939453c50a89fcbcd5822d48e268061",
     "hardware_acceptance": "pending",
     "ordinary_restore_regression": "pass_installed_helper_no_optional_flags"
+  },
+  "rebrand": {
+    "display_name": "HomeAiServer",
+    "legacy_name": "TuyaServer",
+    "repository_id": 1475212160,
+    "core_candidate": "1.1.90",
+    "android_candidate": "0.5.99",
+    "repository_renamed": false,
+    "production_changed": false,
+    "compatibility": "stable_numeric_api_exact_old_and_new_assets",
+    "ci": "pending",
+    "phone_acceptance": "pending",
+    "isolated_checks": {
+      "api_by_id_http": 200,
+      "web": "19/19 pass",
+      "android_source": "pass",
+      "jvm_update_policy": "pass",
+      "build_plan_syntax": "pass"
+    }
   }
 }

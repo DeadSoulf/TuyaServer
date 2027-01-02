@@ -32,7 +32,7 @@ final class UpdateScreen{
  }
  void showGate(String message,boolean retry){
   gate=panel();gate.setBackgroundColor(BG);gate.setGravity(Gravity.CENTER_VERTICAL);
-  line(gate,"TuyaServer",28,GOLD);line(gate,message,17,TEXT);
+  line(gate,"HomeAiServer",28,GOLD);line(gate,message,17,TEXT);
   if(retry)button(gate,"Повторить проверку",true,()->check(true));
   else {ProgressBar bar=new ProgressBar(a);gate.addView(bar,new LinearLayout.LayoutParams(a.dp(40),a.dp(40)));}
   button(gate,"Выйти",false,a::finish);
@@ -61,7 +61,7 @@ final class UpdateScreen{
   if(!required.isEmpty()&&available!=null&&UpdatePolicy.compare(available.version,required)>=0){
    if(dialog==null)offerWhenSafe();return;
   }
-  if(!started)check(true);else if(!required.isEmpty()&&dialog==null)blocked("Требуется TuyaServer v"+required+". Проверьте подключение.");
+  if(!started)check(true);else if(!required.isEmpty()&&dialog==null)blocked("Требуется HomeAiServer v"+required+". Проверьте подключение.");
  }
  void onPause(){a.handler.removeCallbacks(periodic);a.handler.removeCallbacks(pendingOffer);}
  void close(){onPause();closeDialog();}
@@ -97,14 +97,14 @@ final class UpdateScreen{
      return;
     }
     if(r==null||UpdatePolicy.compare(r.version,required)<0){
-     available=null;blocked("Требуется TuyaServer v"+required+". Выпуск пока недоступен. Проверьте связь.");return;
+     available=null;blocked("Требуется HomeAiServer v"+required+". Выпуск пока недоступен. Проверьте связь.");return;
     }
     available=r;
     offerWhenSafe();
    });
   }catch(Exception ex){a.handler.post(()->{
    a.updateBusy=false;if(!alive())return;if(started&&!required.isEmpty())closeDialog();
-   if(!required.isEmpty())blocked("Требуется TuyaServer v"+required+". Не удалось проверить обновления. Проверьте связь.");
+   if(!required.isEmpty())blocked("Требуется HomeAiServer v"+required+". Не удалось проверить обновления. Проверьте связь.");
    else if(!started){lastCheck=0;allowEntry("Не удалось проверить обновления. Проверка повторится позже.");}
    else if(manual)status("Не удалось проверить обновления. Проверьте связь.");
   });}});
@@ -119,15 +119,15 @@ final class UpdateScreen{
  }
  void offer(AppUpdate.Release r){
   if(!alive()||!a.visible)return;
-  LinearLayout p=panel();line(p,"Требуется обновление",22,TEXT);line(p,"TuyaServer v"+r.version,16,GOLD);line(p,"Чтобы продолжить работу, установите новую версию.",14,MUTED);line(p,"Что нового",16,TEXT);
-  ScrollView scroll=new ScrollView(a);TextView notes=a.text(r.notes.trim().isEmpty()?"Новая стабильная версия TuyaServer.":r.notes,14,MUTED);scroll.addView(notes);p.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(a.dp(180),a.dp(60)+a.dp(18)*(1+r.notes.length()/38))));
+  LinearLayout p=panel();line(p,"Требуется обновление",22,TEXT);line(p,"HomeAiServer v"+r.version,16,GOLD);line(p,"Чтобы продолжить работу, установите новую версию.",14,MUTED);line(p,"Что нового",16,TEXT);
+  ScrollView scroll=new ScrollView(a);TextView notes=a.text(r.notes.trim().isEmpty()?"Новая стабильная версия HomeAiServer.":r.notes,14,MUTED);scroll.addView(notes);p.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(a.dp(180),a.dp(60)+a.dp(18)*(1+r.notes.length()/38))));
   line(p,String.format(java.util.Locale.forLanguageTag("ru-RU"),"Размер: %.1f МБ",r.size/1048576.0),14,MUTED);
   button(p,"Обновить",true,()->{closeDialog();download(r);});button(p,"Выйти",false,a::finish);show(p);
  }
  void download(AppUpdate.Release r){
   if(a.updateBusy||!alive()||!a.visible)return;
   if(Build.VERSION.SDK_INT>=26&&!a.getPackageManager().canRequestPackageInstalls()){
-   LinearLayout p=panel();line(p,"Разрешение Android",20,TEXT);line(p,"Разрешите установку обновлений TuyaServer из этого источника.",14,MUTED);
+   LinearLayout p=panel();line(p,"Разрешение Android",20,TEXT);line(p,"Разрешите установку обновлений HomeAiServer из этого источника.",14,MUTED);
    button(p,"Открыть настройки",true,()->{
     permissionRelease=r;closeDialog();
     try{a.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+a.getPackageName())));}
@@ -136,7 +136,7 @@ final class UpdateScreen{
    button(p,"Выйти",false,a::finish);show(p);return;
   }
   a.updateBusy=true;
-  LinearLayout p=panel();line(p,"Загрузка обновления",22,TEXT);line(p,"TuyaServer v"+r.version,16,GOLD);
+  LinearLayout p=panel();line(p,"Загрузка обновления",22,TEXT);line(p,"HomeAiServer v"+r.version,16,GOLD);
   ProgressBar bar=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(100);bar.setProgressTintList(android.content.res.ColorStateList.valueOf(GOLD));p.addView(bar,new LinearLayout.LayoutParams(-1,a.dp(12)));TextView percent=a.text("0%",14,MUTED);p.addView(percent);line(p,"Данные и настройки сохраняются.",14,MUTED);show(p);
   a.updateExecutor.execute(()->{
    try{

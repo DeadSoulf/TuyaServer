@@ -3,9 +3,9 @@ async function uiSettings(){const box=$('uiSettingsSummary');box.replaceChildren
 let githubNoticeBusy=false,uiReleaseInfo=null,uiOfferedVersion='',uiOfferCandidate=null,uiReloadAfterUpdate=false;
 function updateOffer(m){
  const d=$('updateDialog');if(d.open||uiUpdateTarget)return;uiOfferCandidate=m;uiReloadAfterUpdate=false;
- $('updateDialogTitle').textContent='Доступно обновление';$('updateDialogVersion').textContent='TuyaServer v'+m.version;
+ $('updateDialogTitle').textContent='Доступно обновление';$('updateDialogVersion').textContent='HomeAiServer v'+m.version;
  const info=uiReleaseInfo?.latest_version===m.version?uiReleaseInfo:null;
- $('updateNotes').textContent=info?.notes?.trim()||'Новая стабильная версия TuyaServer.';
+ $('updateNotes').textContent=info?.notes?.trim()||'Новая стабильная версия HomeAiServer.';
  $('updateSize').textContent=Number.isFinite(m.bytes)?'Размер: '+(m.bytes/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ':'';
  $('updateNotesBox').hidden=false;$('uiUpdateProgress').hidden=true;$('updateDialogInstall').hidden=false;$('updateDialogInstall').disabled=false;
  $('updateDialogLater').hidden=false;$('updateDialogLater').textContent='Позже';d.showModal();
