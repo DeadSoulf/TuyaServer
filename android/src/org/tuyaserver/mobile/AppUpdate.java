@@ -9,7 +9,7 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class AppUpdate{
- static final String VERSION="0.5.100";
+ static final String VERSION="0.5.101";
  static final String ASSET="TuyaServer.apk"; // Existing private cache/provider path; do not migrate.
  static final long MAX_APK=32L*1024*1024;
  static final class Release{

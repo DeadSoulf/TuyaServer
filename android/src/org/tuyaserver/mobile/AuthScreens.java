@@ -72,7 +72,6 @@ final class AuthScreens{
   if(a.vault.hasPattern())link("Графический ключ",()->{if(!a.busy){entered.setLength(0);paint.run();a.unlockMethods.patternUnlock();}});
   link("Другой аккаунт / забыли PIN",()->{if(!a.busy)new AlertDialog.Builder(a).setTitle("Удалить сохранённый вход?").setMessage("Потребуется логин и пароль. Данные на сервере сохранятся.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{a.vault.clear();a.loginScreen("");}).show();});
   if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
-  link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
   if(message.isEmpty()&&a.vault.hasBio()){autoBio=true;if(a.visible)onResume();}
  }
  void login(String message){
@@ -102,7 +101,6 @@ final class AuthScreens{
   add(button("Вход по отпечатку пальца",false,()->new AlertDialog.Builder(a).setTitle("Быстрый вход").setMessage("Первый вход требует логин и пароль. Оставьте включённым быстрый вход, создайте PIN и подтвердите отпечаток Android.").setPositiveButton("Понятно",null).show()));
   center("Защищённое соединение",13,MUTED);
   if(a.noiseStore.pairedAddress()!=null)link("Настройки подключения",()->connectionSettings());
-  link("Проверить обновления · "+AppUpdate.VERSION,()->a.checkUpdate(true));
  }
  void setupPin(JSONObject saved,boolean replace){
   if(a.token==null)return;int g=a.generation;

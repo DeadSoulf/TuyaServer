@@ -117,3 +117,11 @@ assert '"Позже"' not in update and 'a.startActivity(i);downloaded=null' not
 assert 'AppUpdate.download(a,r' in update and 'if(!required.isEmpty())blocked' in update
 assert 'if(AppUpdate.file(a).isFile()){if(dialog==null)showReady();return;}' in update
 print("ANDROID MANDATORY UPDATE LIFECYCLE PASS: launch, deep link, persistent gate, cancellation, package installer")
+
+# Pre-auth screens contain no redundant manual update action.
+for preauth in (auth.split(" void pin(",1)[1].split(" void login(",1)[0],auth.split(" void login(",1)[1].split(" void setupPin(",1)[0]):
+    assert "checkUpdate(" not in preauth and "Проверить обновления" not in preauth
+assert 'settingsButton("Проверить обновление приложения"' in main
+assert 'if(!started)check(true)' in update and 'check(false)' in update
+assert 'button(gate,"Повторить проверку",true,()->check(true))' in update
+print("ANDROID LOGIN UPDATE BUTTON PASS: PIN/password clean, settings and mandatory gate retained")
