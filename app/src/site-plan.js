@@ -64,8 +64,8 @@ const site=(()=>{
  function restore(stack,other){if(!editorMode||busy||!stack.length)return;other.push(snapshot());const d=JSON.parse(stack.pop());objects=d.objects;planName=d.name;baseline=snapshot();dirty=true;selected=null;draw();panel();status()}
  function mode(v){editorMode=v;$('sitemap').classList.toggle('site-editor',v);$('siteTitle').textContent=v?'Графический редактор плана':'План дома';$('siteSubtitle').textContent=v?'Перемещение объектов; выберите камеру и потяните ручку ↻ для поворота направления':'Текущие показания и управление устройствами';for(const e of $('sitemap').querySelectorAll('[data-site-editor]'))e.hidden=!v;if(!v){for(const k of Object.keys(names))layers.add(k);for(const c of $('obsMapLayers').querySelectorAll('input'))c.checked=true;selected=null}setEdit(v);selectPlan();draw();panel()}
  function mount(id){
-  const embedded=id==='overview'&&isAdmin(),visible=isAdmin()&&(embedded||id==='sitemap'||id==='siteEditor'),host=$(embedded?'overviewPlanMount':'sitePage'),map=$('sitemap');
-  if(map.parentNode!==host)host.append(map);$('overviewPlanMount').hidden=!embedded;map.hidden=!visible;
+  const visible=isAdmin()&&(id==='sitemap'||id==='siteEditor'),host=$('sitePage'),map=$('sitemap');
+  if(map.parentNode!==host)host.append(map);map.hidden=!visible;
   if(visible){resetAccount();mode(id==='siteEditor')}
   return visible
  }
@@ -360,8 +360,8 @@ const site=(()=>{
  finally{relayBusy=false;inventoryValid=false;if(who===activeUser){try{await loadDevices();inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch{}draw();panel()}}
  }
  function resetAccount(){if(account!==activeUser){mapReadGeneration++;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;account=activeUser;seq++;busy=false;loaded=false;dirty=false;plans=[];objects=[];planId=null;revision=0;planName='Новый план';writable=false;selectPlan();resetView()}}
- async function open(inventoryReady=false){if(!isAdmin()||$('sitemap').hidden)return;resetAccount();
- inventoryValid=false;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();if(!inventoryReady)await loadDevices();if(who!==activeUser)return;inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel();await refreshMapReadings()}
+ async function open(){if(!isAdmin()||$('sitemap').hidden)return;resetAccount();
+ inventoryValid=false;mapReadings.clear();mapCameras.clear();cameraStatusAt=0;draw();panel();const who=activeUser;if(!loaded||!dirty)await pull(false);if(who!==activeUser||!isAdmin())return;try{const [registry,stats]=await Promise.all([api('cameras'),api('frigate/status').catch(()=>null)]);if(who!==activeUser||!isAdmin())return;const states=new Map((stats?.cameras||[]).map(c=>[c.id,c.state]));for(const c of registry.cameras||[])if(!c.archived&&/^cam_[0-9a-f]{32}$/.test(c.id)){const online=!!c.enabled&&states.get(c.id)==='receiving';mapCameras.set('camera:'+c.id,{type:'camera',kind:'camera',raw:c,name:c.name,location:'',online,status:!c.enabled?'Отключена':online?'Видео поступает':states.has(c.id)?'Видео не подтверждено':'Нет данных'});}cameraStatusAt=Date.now();}catch{}try{await espRefresh();await loadDevices();if(who!==activeUser)return;inventoryValid=!loadingDevices&&$('deviceInventoryWarning').hidden}catch(e){inventoryValid=false}draw();panel();await refreshMapReadings()}
  $('siteRefresh').onclick=()=>run(()=>open());
  // Check only revisions until the visible plan changes. Never replace an edit in flight.
  let polling=false,offline=false;
@@ -392,5 +392,5 @@ const site=(()=>{
  }
  setInterval(syncPlan,5000);
  setInterval(()=>{if(isAdmin()&&!$('panel').hidden&&!$('sitemap').hidden&&!document.hidden&&!busy&&!drag){draw();void refreshMapReadings()}},20000);
- return {open,mode,mount,allowNavigation,updateEsp(){if(!edit&&!busy&&!drag){draw();panel()}}};
+ return {open,mode,mount,allowNavigation,updateEsp(){if(!$('sitemap').hidden&&!edit&&!busy&&!drag){draw();panel()}}};
 })();

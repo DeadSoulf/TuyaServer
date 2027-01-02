@@ -14,7 +14,7 @@ setInterval(()=>{if(!$('panel').hidden&&!document.hidden)refreshSystem()},10000)
 $('menuToggle').onclick=()=>setMobileMenu(!$('nav').classList.contains('mobile-open'));
 window.addEventListener('resize',()=>{if(matchMedia('(max-width:760px)').matches)positionMobileMenu();else setMobileMenu(false)});
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('nav').classList.contains('mobile-open')){setMobileMenu(false);$('menuToggle').focus()}});
-$('overviewRefresh').onclick=()=>run(async()=>{await loadDevices();await refreshZigbeeCounts();await refreshSystem();await loadOverviewLive(true);if(isAdmin()&&!$('overview').hidden)await site.open(true)});
+$('overviewRefresh').onclick=()=>run(async()=>{await loadDevices();await refreshZigbeeCounts();await refreshSystem();await loadOverviewLive(true)});
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>run(()=>page(b.dataset.go)));
 let energyData={devices:[]},energyRequest=0;
 const ruUnit=u=>({'kWh':'кВт·ч','W':'Вт','V':'В','A':'А','Hz':'Гц'}[u]||u);

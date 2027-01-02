@@ -39,7 +39,8 @@ assert.equal(reading({...ya(2),fresh:false}),'— °C · — %');
 assert.equal(reading({...p,metrics:[{...t,id:'102',label:'Уставка'}]}),'— °C');
 console.log('MAP READINGS PASS: fresh, stale, missing, zero, negative, cloud cache and case temperature');
 
-assert(s.indexOf('id="overviewPlanMount"')<s.indexOf('class="overview-stats"'));
+assert(!s.includes('overviewPlanMount'));
+assert(s.includes('data-page="sitemap"'));
 assert(s.includes("await page('overview')"));
 assert(s.includes("const showPlan=site.mount(id)"));
 const rotated={id:'r',kind:'room',name:'Room',x:200,y:100,w:100,h:80,angle:90};
@@ -91,7 +92,8 @@ async function editorSmoke(){
  const fragment=s.slice(s.indexOf('function siteMapReading('),s.indexOf('\nlet uiEvents='));
  const site=Function(...Object.keys(deps),fragment+';return site')(...Object.values(deps));
  const hasText=(n,t)=>n.textContent===t||n.children.some(c=>c instanceof E&&hasText(c,t));
- assert(site.mount('overview'));assert.equal($('sitemap').parentNode,$('overviewPlanMount'));assert(!$('overviewPlanMount').hidden&&!$('sitemap').hidden);await site.open();
+ assert(!site.mount('overview'));assert($('sitemap').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));await site.open();await poll();assert.equal(detailReads,0);assert.equal(writes,0);
+ assert(site.mount('sitemap'));assert(!$('sitemap').hidden);await site.open();
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(!$('siteEdit').hidden&&!$('siteEdit').disabled);await $('siteEdit').onclick();assert.equal(targetPage,'siteEditor');
  assert(hasText($('siteWorld'),'23,5 °C'));
@@ -115,14 +117,15 @@ async function editorSmoke(){
  assert(hasText($('siteWorld'),'23,5 °C'));
  assert(!$('siteWorld').children.some(n=>n.tag==='image'));
  assert.equal(writes,0);
- assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert($('overviewPlanMount').hidden);await site.open();
+ assert(site.mount('siteEditor'));assert.equal($('sitemap').parentNode,$('sitePage'));assert(!$('sitemap').hidden);await site.open();
  assert(!$('siteNew').hidden&&!$('siteAdd').hidden&&$('siteEdit').hidden);
  $('siteAdd').onclick({target:{closest:()=>({dataset:{siteAdd:'wall'}})}});
  assert(hasText($('siteWorld'),'Стена'));
  $('siteUndo').onclick();assert(!hasText($('siteWorld'),'Стена'));
  $('siteRedo').onclick();assert(hasText($('siteWorld'),'Стена'));
  await $('siteCommit').onclick();assert.equal(writes,1);assert(stored.objects.some(o=>o.kind==='wall'));
- assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert.equal($('sitemap').parentNode,$('overviewPlanMount'));
+ assert(site.allowNavigation('overview'));assert(!site.mount('overview'));assert($('sitemap').hidden);const hiddenReads=detailReads;await site.open();await poll();assert.equal(detailReads,hiddenReads);assert.equal($('sitemap').parentNode,$('sitePage'));
+ assert(site.mount('sitemap'));await site.open();
  assert($('siteNew').hidden&&$('siteAdd').hidden&&$('siteCommit').hidden);
  assert(stored.objects.some(o=>o.kind==='wall'));assert.equal(writes,1);
  const before=detailReads;await poll();assert.equal(detailReads,before);
@@ -244,7 +247,8 @@ async function editorSmoke(){
  assert.equal(writes,prevWrites+6);assert.equal(stored.objects.length,beforeMoveCount);assert.equal(stored.objects[0].name,'Кухня (четвёртая подпись)');
  const afterMove=stored.objects.find(o=>o.device===key);assert.equal(afterMove.id,beforeMove.id);assert(afterMove.x!==beforeMove.x||afterMove.y!==beforeMove.y);
  assert.equal(afterMove.room,roomAt(stored.objects,afterMove.x,afterMove.y));
- assert(site.allowNavigation('overview'));assert(site.mount('overview'));await site.open();assert(!handle());
+ assert(site.allowNavigation('overview'));assert(!site.mount('overview'));assert($('sitemap').hidden);
+ assert(site.mount('sitemap'));await site.open();assert(!handle());
  assert(site.mount('siteEditor'));await site.open();selectCamera();r=eventAt();
  writable=false;await site.open();assert(!handle());h.pointerdown(r.start);await h.pointerup(r.turn(90));assert.equal(writes,prevWrites+6);assert.equal(cameraStored().angle,40);
  console.log('CAMERA ROTATION PASS: direct handle, 360° wrap, reload, cancel, clean/draft save, conflict, viewer/writable controls and no duplicate');
@@ -254,8 +258,9 @@ async function editorSmoke(){
  console.log('WEB SYNC PASS: revision polling, drag autosave, cancellation, conflict, draft protection');
  writable=false;await site.open();assert($('siteEdit').hidden&&$('siteEdit').disabled);const beforeDenied=writes;
  h.pointerdown(upStart);h.pointermove({...upStart,clientY:120});await h.pointerup({...upStart,type:'pointerup'});assert.equal(writes,beforeDenied);
- assert(!site.mount('energy'));assert($('sitemap').hidden&&$('overviewPlanMount').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
- deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('overviewPlanMount').hidden&&$('sitemap').hidden);
+ assert(!site.mount('energy'));assert($('sitemap').hidden);assert.equal($('sitemap').parentNode,$('sitePage'));
+ deps.activeUser.role='viewer';assert(!site.mount('overview'));assert($('sitemap').hidden);assert(!site.mount('sitemap'));assert($('sitemap').hidden);
+ console.log('OVERVIEW PLAN PASS: hidden and no plan API/polling on Overview, separate viewer/editor and ACL retained');
  console.log('MAP EDITOR PASS: saved viewer, live readings, settings edit, undo/redo, revision save and return to viewer');
 }
 editorSmoke().catch(e=>{console.error(e);process.exitCode=1});

@@ -95,7 +95,6 @@ button.primary{background:#7142ce;border-color:#a78bfa}
 #map-layout section{margin:0;min-width:0}
 #sitemap:not(.site-editor) #map-layout{grid-template-columns:minmax(0,1fr)}
 #sitemap:not(.site-editor) #siteSvg{height:clamp(360px,72vh,800px)}
-#overviewPlanMount{margin:0 0 18px;min-width:0}#overviewPlanMount #siteTitle{font-size:22px}#overviewPlanMount #siteSvg{height:clamp(300px,62vh,650px)}
 #sitePalette{display:grid;gap:5px;max-height:230px;overflow:auto}
 #sitePalette button{text-align:left;white-space:normal}
 #siteSvg [data-resize]{cursor:nwse-resize}

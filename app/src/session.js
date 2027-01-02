@@ -30,7 +30,7 @@ function applyAccess(){
  if(!isAdmin()){edgeEpoch++;$('edgeFound').replaceChildren();$('edgeScope').replaceChildren()}
  if(!isAdmin()){$('scanRows').replaceChildren();$('esphomeRows').replaceChildren()}
  if(!isAdmin())edgeResetMonitor();
- $('obsBulkOpen').hidden=!canOperate();if(!isAdmin()){$('overviewPlanMount').hidden=true;$('sitemap').hidden=true;}
+ $('obsBulkOpen').hidden=!canOperate();if(!isAdmin())$('sitemap').hidden=true;
  $('obsSessionManagement').hidden=!isAdmin();$('frigatePanel').hidden=!activeUser;$('videoTabsettings').hidden=!isAdmin();$('frigateRefresh').hidden=!isAdmin();$('videoStorage').hidden=!isAdmin();if(!isAdmin()&&videoTab==='settings')videoMode('live');if(!isAdmin()){stopLive();stopArchive();cameraDiscoveryView=null;$('onvifDevices').replaceChildren();$('onvifStatus').textContent='';$('cameraRegistry').replaceChildren();$('cameraManagerStatus').textContent='';if($('cameraEditDialog').open)$('cameraEditDialog').close();}
  $('accountInfo').hidden=!activeUser;$('accountInfo').textContent=activeUser?activeUser.username+' · '+roleName(activeUser.role,activeUser.owner):'';
  for(const b of document.querySelectorAll('#nav button[data-page],#sectionTabs button[data-tab-page],button[data-go]'))b.hidden=!allowedPage(b.dataset.page||b.dataset.tabPage||b.dataset.go);
